@@ -12,15 +12,13 @@ Open questions the spec doesn't cover. Each has options and a recommendation; wo
 - ~~MCP transport for Calendar/Notion~~ (25/08/26) — resolved: official public servers for both (`mcp.notion.com`, `calendarmcp.googleapis.com`). See DECISIONS.md for the OAuth/refresh-token model and the Developer Preview risk note.
 - ~~Operator OAuth consent for Notion + Calendar MCP (first attempt)~~ (26/08/26) — the first Calendar grant redeemed successfully but is now known to be underscoped for `list_calendars`; the first Notion grant was revoked; see open items below.
 
-## 1. Operator action needed: write the fresh Notion refresh token into Secret Manager
+## 1. Operator action needed: re-run the hardened Notion OAuth setup script
 
-**What happened:** the first Notion OAuth grant from earlier on 26/08/26 was revoked by stale-token reuse (see DECISIONS.md 26/08/26 "MCP OAuth token lifecycle"). The operator then re-ran `python3 scripts/oauth_setup_notion.py` later on Wednesday, August 26, 2026 and successfully minted a fresh grant again. The new DCR-issued `client_id` was complete in chat and has already been written to Secret Manager as version `2` of `tucson-notion-mcp-client-id`. The fresh `refresh_token` was only pasted to chat in truncated form, so `tucson-notion-mcp-refresh-token` still holds the revoked old value.
+**What happened:** the first Notion OAuth grant from earlier on 26/08/26 was revoked by stale-token reuse (see DECISIONS.md 26/08/26 "MCP OAuth token lifecycle"). A subsequent consent result was copied through `delete.env`; its parsed `refresh_token` was added as secret version `2`, then rejected by Notion as `invalid_grant: Invalid token format`. The file was removed immediately after use. The setup script is now hardened to store a new DCR `client_id` and refresh token itself, via `gcloud` stdin, without printing token material.
 
 **Blocks:** live Notion MCP verification through committed code. `notion_client.py` is now implemented and tested locally, but any real hosted-server call will still fail until the refresh token secret is updated.
 
-**What's needed from the operator:** either:
-1. add the full fresh `refresh_token` from the successful 26/08/26 run as a new Secret Manager version for `tucson-notion-mcp-refresh-token`, or
-2. re-run `python3 scripts/oauth_setup_notion.py` and immediately write the new `refresh_token` (and, if the `client_id` changes again, the new `client_id`) into Secret Manager before any other probe or code path redeems it.
+**What's needed from the operator:** run `python3 scripts/oauth_setup_notion.py` from this checkout. It now stores both values directly as new versions of `tucson-notion-mcp-client-id` and `tucson-notion-mcp-refresh-token`; do not copy the response into chat or a local file.
 
 **Recommendation:** do not probe the live Notion server ad hoc outside of committed code again. The rotation-safe token logic now exists in `mcp/_oauth_tokens.py`; use that path once the secret is live.
 

@@ -121,6 +121,18 @@ This keeps write frequency bounded by the access token's 8h lifetime × cold-sta
 
 ---
 
+## 26/08/26 — Notion OAuth setup persists credentials directly, and the runtime manages Secret Manager versions
+
+**Context:** A second Notion consent result was copied into a temporary local file and parsed into Secret Manager. The resulting refresh token was rejected by Notion as `invalid_grant: Invalid token format`; its structural shape also differed from the valid Notion token format. Copying bearer credentials through terminal output, chat, or temporary files is both fragile and unnecessary.
+
+**Decision:** `scripts/oauth_setup_notion.py` writes its new DCR `client_id` and `refresh_token` directly to their existing Secret Manager secrets through `gcloud ... --data-file=-`, with the credential passed only on subprocess stdin. It prints secret-version metadata only. The user must re-run this hardened script once to establish a valid Notion grant. Separately, `infra/01_iam.sh` grants the Cloud Run runtime `roles/secretmanager.secretVersionManager`, which supplies the add/list/destroy permissions the existing rotation-safe token provider needs; this version-scoped role is narrower than a broad secret-admin role.
+
+**Rejected alternative:** manually paste the credentials into a shell command or a disposable file. Rejected because it already produced an invalid refresh token and unnecessarily exposes bearer credentials.
+
+**Files updated:** `scripts/oauth_setup_notion.py`, `infra/01_iam.sh`, `tucson_engine/tests/test_oauth_setup_notion.py`.
+
+---
+
 ## 25/08/26 — Stale Citadel-project files in the TUCSON repo
 
 **Context:** `CURRENT_TASK.md`, `PROMPT.md`, `DECISIONS_NEEDED.md`, `_dev/session_log.md`, `_dev/test_status.md` all contained content about a different project (Citadel Exigence/Palisade IAM), not TUCSON. No TUCSON git history existed (`git log` was empty), so this was very likely files copied into the wrong folder during setup, not intentional cross-reference.

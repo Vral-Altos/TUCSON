@@ -89,4 +89,17 @@ Operator then asked to pause and do a full documentation pass + comprehensive ha
 - M DECISIONS_NEEDED.md
 - M _dev/ARCHITECTURE.md
 - M _dev/test_status.md
+
+---
+
+26/08/26 19:07 [FIX] () `Codex` Recovered the Step 2 Notion credential handoff after the operator supplied `delete.env`: stored its parsed token as Secret Manager version `2`, removed the world-readable local file immediately, and exercised the committed client. Notion rejected that value with `invalid_grant: Invalid token format`; structural checks confirmed it does not match the valid three-part Notion refresh-token form, so a clean re-consent remains required. Fixed the operational cause by changing `scripts/oauth_setup_notion.py` to write the DCR client ID and refresh token directly to the existing Secret Manager secrets through stdin, without printing bearer credentials; added a regression test for this handoff. Also identified that `_oauth_tokens.py` needs runtime add/list/destroy permissions, extended the committed idempotent `infra/01_iam.sh` with the narrow `roles/secretmanager.secretVersionManager` binding, and applied it to `tucson-engine-run`. Local ADC belongs to a separate Google account without Secret Manager access, so live client testing used an ephemeral active-`gcloud` credential harness; the malformed Notion token correctly failed before MCP initialization. Full test suite: 13/13 passing.
+- M infra/01_iam.sh
+- M scripts/oauth_setup_notion.py
+- A tucson_engine/tests/test_oauth_setup_notion.py
+- M CURRENT_TASK.md
+- M DECISIONS.md
+- M DECISIONS_NEEDED.md
+- M CURRENT_RELEASE.md
+- M _dev/session_log.md
+- M _dev/test_status.md
 - M _dev/session_log.md

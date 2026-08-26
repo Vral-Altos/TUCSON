@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -42,6 +43,9 @@ from _oauth_common import open_browser, pkce_pair, run_local_callback_server  # 
 MCP_SERVER_URL = "https://mcp.notion.com/mcp"
 REDIRECT_PORT = 8766
 REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}/callback"
+GCP_PROJECT = "project-tucson"
+NOTION_CLIENT_ID_SECRET = "tucson-notion-mcp-client-id"
+NOTION_REFRESH_TOKEN_SECRET = "tucson-notion-mcp-refresh-token"
 
 # Notion's edge blocks the literal default urllib User-Agent ("Python-urllib/3.x")
 # with a 403 before any application/OAuth logic runs — confirmed via curl
@@ -67,6 +71,29 @@ def _post_json(url: str, body: dict, headers: dict | None = None) -> dict:
         req.add_header(k, v)
     with urllib.request.urlopen(req) as resp:
         return json.loads(resp.read())
+
+
+def _store_secret_version(secret_name: str, value: str) -> str:
+    """Write credential material via stdin so it never reaches shell history."""
+    result = subprocess.run(
+        [
+            "gcloud",
+            "secrets",
+            "versions",
+            "add",
+            secret_name,
+            "--data-file=-",
+            f"--project={GCP_PROJECT}",
+        ],
+        input=value,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip() or "unknown gcloud failure"
+        raise RuntimeError(f"Could not store {secret_name}: {detail}")
+    return result.stdout.strip()
 
 
 def discover_protected_resource_metadata_url() -> str:
@@ -198,25 +225,20 @@ def main() -> None:
     with urllib.request.urlopen(req) as resp:
         tokens = json.loads(resp.read())
 
-    print("\n--- Token response ---")
-    print(json.dumps(tokens, indent=2))
-    print("\n--- Client registration (needed to refresh tokens later) ---")
-    print(json.dumps(reg, indent=2))
-    print("\nStore these in Secret Manager, then discard them from your terminal history, e.g.:")
-    print(
-        "  echo -n '<refresh_token or access_token>' | gcloud secrets create "
-        "tucson-notion-mcp-refresh-token --data-file=- --project=project-tucson "
-        "--replication-policy=automatic"
-    )
-    print(
-        "  echo -n '<client_id>' | gcloud secrets create tucson-notion-mcp-client-id "
-        "--data-file=- --project=project-tucson --replication-policy=automatic"
-    )
-    if client_secret:
-        print(
-            "  echo -n '<client_secret>' | gcloud secrets create tucson-notion-mcp-client-secret "
-            "--data-file=- --project=project-tucson --replication-policy=automatic"
-        )
+    refresh_token = tokens.get("refresh_token")
+    if not refresh_token:
+        sys.exit("Token response did not contain a refresh_token; no Secret Manager changes made.")
+
+    try:
+        client_result = _store_secret_version(NOTION_CLIENT_ID_SECRET, client_id)
+        refresh_result = _store_secret_version(NOTION_REFRESH_TOKEN_SECRET, refresh_token)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+
+    print("\nOAuth consent completed. New Secret Manager versions stored:")
+    print(f"  {NOTION_CLIENT_ID_SECRET}: {client_result}")
+    print(f"  {NOTION_REFRESH_TOKEN_SECRET}: {refresh_result}")
+    print("Refresh-token material was not printed; discard this terminal session normally.")
 
 
 if __name__ == "__main__":

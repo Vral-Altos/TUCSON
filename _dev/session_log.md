@@ -73,3 +73,20 @@ Operator then asked to pause and do a full documentation pass + comprehensive ha
 - A infra/lib/common.sh
 - M CURRENT_TASK.md
 - M _dev/test_status.md
+
+26/08/26 17:22 [FEAT] () `dev-pro-large` Step 2 resumed from the handoff and carried through to working code. Re-ran the Notion consent flow indirectly via the operator: a fresh grant was minted on Wednesday, August 26, 2026, but only the new `client_id` reached chat in full, so I stored that immediately as Secret Manager version `2` for `tucson-notion-mcp-client-id` while leaving `tucson-notion-mcp-refresh-token` untouched until the full new refresh token is available. Built `tucson_engine/src/tucson_engine/mcp/`: `_oauth_tokens.py` implements the rotation-safe Secret Manager lifecycle over ADC + Secret Manager REST; `_streamable_http.py` handles plain JSON responses plus SSE framing and optional `Mcp-Session-Id`; `calendar_client.py` wraps the Google Calendar hosted MCP server; `notion_client.py` wraps Notion with a conservative TUCSON allowlist boundary. Live probing also corrected one stale Calendar assumption from earlier docs: the published endpoint is now `https://calendarmcp.googleapis.com/mcp/v1` (Google docs updated 24/08/26), not `/mcp`, and the existing token is underscoped for Step 2 — `list_calendars` returns `403 Request had insufficient authentication scopes.` under the old `calendar.events`-only grant. Google documents the minimum scope set for read + write Calendar MCP use as `calendar.readonly`, `calendar.events`, and `calendar.calendars` (docs updated 18/08/26), so `scripts/oauth_setup_calendar.py` was updated accordingly and DECISIONS_NEEDED.md now asks for one more Calendar re-consent. Created `tests/test_oauth_tokens.py` and `tests/test_notion_allowlist.py`; then created `tucson_engine/.venv`, installed the project editable, and ran the full Python suite there: `python -m pytest` → 12/12 passing, including the pre-existing live Firestore tests. Current blockers are external-state only: the fresh Notion refresh token still needs to be written to Secret Manager, and Calendar needs one broader-scope re-consent before live Step 2 verification can finish.
+- A tucson_engine/src/tucson_engine/mcp/__init__.py
+- A tucson_engine/src/tucson_engine/mcp/_oauth_tokens.py
+- A tucson_engine/src/tucson_engine/mcp/_streamable_http.py
+- A tucson_engine/src/tucson_engine/mcp/calendar_client.py
+- A tucson_engine/src/tucson_engine/mcp/notion_client.py
+- A tucson_engine/tests/test_oauth_tokens.py
+- A tucson_engine/tests/test_notion_allowlist.py
+- M scripts/oauth_setup_calendar.py
+- M scripts/oauth_setup_notion.py
+- M CURRENT_TASK.md
+- M DECISIONS.md
+- M DECISIONS_NEEDED.md
+- M _dev/ARCHITECTURE.md
+- M _dev/test_status.md
+- M _dev/session_log.md

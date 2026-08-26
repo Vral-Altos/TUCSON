@@ -1,6 +1,6 @@
 # TUCSON — Architecture (Step 0 Scaffold Plan)
 
-Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar + Notion MCP) is in progress — OAuth done for both, `mcp/calendar_client.py` and `mcp/notion_client.py` not yet written.
+Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar + Notion MCP) is in progress — the `mcp/` package now exists (`_oauth_tokens.py`, `_streamable_http.py`, `calendar_client.py`, `notion_client.py`), but hosted-server verification is still blocked by missing operator-side secret updates (fresh Notion refresh token not stored yet; Calendar token needs a broader re-consent for `list_calendars`).
 
 Read alongside: `AGENTS.md` (spec), `DECISIONS.md` (all dated entries — this is the append-only decision log, check it before making any architecture call), `DECISIONS_NEEDED.md` (open items, if any).
 

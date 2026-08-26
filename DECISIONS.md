@@ -106,6 +106,21 @@ This keeps write frequency bounded by the access token's 8h lifetime × cold-sta
 
 ---
 
+## 26/08/26 — Google Calendar MCP uses `/mcp/v1`, and Step 2 needs broader OAuth scopes than the original setup
+
+**Context:** The earlier Step 2 notes and handoff material treated the Google Calendar MCP endpoint as `https://calendarmcp.googleapis.com/mcp`, and `scripts/oauth_setup_calendar.py` only requested `https://www.googleapis.com/auth/calendar.events`, based on the earlier assumption that event-level write access covered the needed tools. On Wednesday, August 26, 2026, live probing and current Google documentation showed two things:
+
+- Google now publishes the Calendar MCP endpoint as `https://calendarmcp.googleapis.com/mcp/v1` (`Supported products | Google Cloud MCP servers`, last updated August 24, 2026).
+- Google documents the minimum scope set for read + write Calendar MCP usage as `calendar.readonly`, `calendar.events`, and `calendar.calendars` (`Google Calendar connector overview`, last updated August 18, 2026). Live probing confirmed the old token is underscoped: `list_calendars` returns `403 Request had insufficient authentication scopes.` under the existing `calendar.events`-only grant.
+
+**Decision:** TUCSON's Calendar MCP client targets `https://calendarmcp.googleapis.com/mcp/v1`, not `/mcp`. `scripts/oauth_setup_calendar.py` now requests the broader documented scope set (`calendar.readonly`, `calendar.events`, `calendar.calendars`) instead of only `calendar.events`. The existing token in `gcp_refresh_token_1` remains usable for some event-level calls, but it is not sufficient to declare Step 2 Calendar read-only support complete. The operator must re-consent Calendar once more with the updated scope set before `list_calendars` can be considered verified.
+
+**Rejected alternative:** silently narrow the Step 2 client to avoid `list_calendars` and keep the old scope. Rejected because `AGENTS.md` and the Step 2 task both explicitly include `list_calendars`, and hiding the scope gap would only defer a real integration failure into later scheduling/status work.
+
+**Files updated:** `scripts/oauth_setup_calendar.py`, `CURRENT_TASK.md`, `DECISIONS_NEEDED.md`.
+
+---
+
 ## 25/08/26 — Stale Citadel-project files in the TUCSON repo
 
 **Context:** `CURRENT_TASK.md`, `PROMPT.md`, `DECISIONS_NEEDED.md`, `_dev/session_log.md`, `_dev/test_status.md` all contained content about a different project (Citadel Exigence/Palisade IAM), not TUCSON. No TUCSON git history existed (`git log` was empty), so this was very likely files copied into the wrong folder during setup, not intentional cross-reference.

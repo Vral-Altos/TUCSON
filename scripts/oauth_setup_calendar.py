@@ -11,15 +11,23 @@ to the OAuth client in Cloud Console first (APIs & Services > Credentials
 > this client > Authorized redirect URIs) or Google will reject the
 request with redirect_uri_mismatch.
 
-Scope used is calendar.events (read/write events, not calendar/ACL
-settings) — the narrowest scope covering the MCP server's create_event /
-update_event / delete_event / respond_to_event tools. See DECISIONS.md,
-25/08/26, "MCP transport" entry.
+Scopes used are the minimum Google-documented set for Calendar MCP read +
+write access as of 18/08/26:
+
+- `https://www.googleapis.com/auth/calendar.readonly`
+- `https://www.googleapis.com/auth/calendar.events`
+- `https://www.googleapis.com/auth/calendar.calendars`
+
+The earlier single-scope `calendar.events` setup proved insufficient live on
+26/08/26: `list_calendars` returned `403 Request had insufficient
+authentication scopes.` against `https://calendarmcp.googleapis.com/mcp/v1`.
+These three scopes match Google's published requirements for read-only
+actions plus event creation and calendar metadata updates.
 
 This script only prints the refresh token; it does not write it anywhere.
 Store it in Secret Manager yourself, e.g.:
 
-    echo -n '<refresh_token>' | gcloud secrets create tucson-calendar-refresh-token \\
+    echo -n '<refresh_token>' | gcloud secrets create gcp_refresh_token_1 \\
         --data-file=- --project=project-tucson --replication-policy=automatic
 """
 
@@ -37,7 +45,11 @@ from _oauth_common import open_browser, pkce_pair, run_local_callback_server  # 
 CREDS_PATH = Path(__file__).parent.parent / "creds" / "gcp_webclient_1.json"
 REDIRECT_PORT = 8765
 REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}/oauth/callback"
-SCOPE = "https://www.googleapis.com/auth/calendar.events"
+SCOPES = [
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/calendar.calendars",
+]
 
 
 def main() -> None:
@@ -57,7 +69,7 @@ def main() -> None:
         "client_id": client_id,
         "redirect_uri": REDIRECT_URI,
         "response_type": "code",
-        "scope": SCOPE,
+        "scope": " ".join(SCOPES),
         "access_type": "offline",
         "prompt": "consent",  # forces a refresh_token even on repeat runs
         "state": state,
@@ -104,7 +116,7 @@ def main() -> None:
     print(json.dumps(tokens, indent=2))
     print("\nStore the refresh_token in Secret Manager, then discard it from your terminal history:")
     print(
-        "  echo -n '<refresh_token>' | gcloud secrets create tucson-calendar-refresh-token "
+        "  echo -n '<refresh_token>' | gcloud secrets create gcp_refresh_token_1 "
         "--data-file=- --project=project-tucson --replication-policy=automatic"
     )
     print(

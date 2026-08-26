@@ -20,11 +20,10 @@ than silently doing the wrong thing. If it fails at the discovery or
 registration step, that's useful signal to bring back, not a bug to
 silently work around.
 
-When authorizing in the browser, Notion will ask which pages/databases to
-share with the connection — grant it only the Mission Control > MCV6 >
-TUCSON subtree, per the Notion scoping hard rule in AGENTS.md. The
-allowlist enforcement at the tool-adapter layer (Step 2) is defense in
-depth on top of this, not a substitute for it.
+Notion's real consent UI is workspace-level, not page-scoped — confirmed on
+26/08/26. Expect it to grant the whole "Mission Control" workspace again,
+with the TUCSON subtree boundary enforced entirely by the application-side
+allowlist in `notion_client.py` (AGENTS.md §4A, DECISIONS.md 25/08/26).
 """
 
 from __future__ import annotations

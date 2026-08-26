@@ -6,7 +6,7 @@ Run this yourself, locally, in a machine with a real browser:
 
 It reads the OAuth web-client JSON from creds/gcp_webclient_1.json (never
 committed — see .gitignore), walks you through the consent screen, and
-prints the resulting refresh token. The redirect URI below MUST be added
+stores the resulting refresh token directly in Secret Manager. The redirect URI below MUST be added
 to the OAuth client in Cloud Console first (APIs & Services > Credentials
 > this client > Authorized redirect URIs) or Google will reject the
 request with redirect_uri_mismatch.
@@ -24,11 +24,8 @@ authentication scopes.` against `https://calendarmcp.googleapis.com/mcp/v1`.
 These three scopes match Google's published requirements for read-only
 actions plus event creation and calendar metadata updates.
 
-This script only prints the refresh token; it does not write it anywhere.
-Store it in Secret Manager yourself, e.g.:
-
-    echo -n '<refresh_token>' | gcloud secrets create gcp_refresh_token_1 \\
-        --data-file=- --project=project-tucson --replication-policy=automatic
+The token response is never printed or written locally. The script passes the
+refresh token to Secret Manager only through `gcloud` subprocess stdin.
 """
 
 from __future__ import annotations
@@ -40,11 +37,18 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _oauth_common import open_browser, pkce_pair, run_local_callback_server  # noqa: E402
+from _oauth_common import (  # noqa: E402
+    open_browser,
+    pkce_pair,
+    run_local_callback_server,
+    store_secret_version,
+)
 
 CREDS_PATH = Path(__file__).parent.parent / "creds" / "gcp_webclient_1.json"
 REDIRECT_PORT = 8765
 REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}/oauth/callback"
+GCP_PROJECT = "project-tucson"
+GOOGLE_CALENDAR_REFRESH_TOKEN_SECRET = "gcp_refresh_token_1"
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/calendar.events",
@@ -105,24 +109,22 @@ def main() -> None:
     with urllib.request.urlopen(req) as resp:
         tokens = json.loads(resp.read())
 
-    if "refresh_token" not in tokens:
-        print(
-            "\nWARNING: no refresh_token in the response. This happens if you've already "
-            "granted consent before and Google didn't force a fresh grant. Revoke prior "
-            "access at https://myaccount.google.com/permissions and re-run this script."
-        )
+    refresh_token = tokens.get("refresh_token")
+    if not refresh_token:
+        sys.exit("Token response did not contain a refresh_token; no Secret Manager changes made.")
 
-    print("\n--- Token response ---")
-    print(json.dumps(tokens, indent=2))
-    print("\nStore the refresh_token in Secret Manager, then discard it from your terminal history:")
-    print(
-        "  echo -n '<refresh_token>' | gcloud secrets create gcp_refresh_token_1 "
-        "--data-file=- --project=project-tucson --replication-policy=automatic"
-    )
-    print(
-        "  echo -n '<client_secret>' | gcloud secrets create tucson-calendar-oauth-client-secret "
-        "--data-file=- --project=project-tucson --replication-policy=automatic"
-    )
+    try:
+        result = store_secret_version(
+            GCP_PROJECT,
+            GOOGLE_CALENDAR_REFRESH_TOKEN_SECRET,
+            refresh_token,
+        )
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+
+    print("\nOAuth consent completed. New Secret Manager version stored:")
+    print(f"  {GOOGLE_CALENDAR_REFRESH_TOKEN_SECRET}: {result}")
+    print("Token material was not printed; discard this terminal session normally.")
 
 
 if __name__ == "__main__":

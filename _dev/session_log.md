@@ -114,4 +114,19 @@ Operator then asked to pause and do a full documentation pass + comprehensive ha
 - M CURRENT_RELEASE.md
 - M _dev/session_log.md
 - M _dev/test_status.md
+
+---
+
+26/08/26 22:44 [FIX] () `Codex` Stored the operator's new broader-scope Calendar refresh token as Secret Manager version `2`, then verified through committed `CalendarClient` code that it redeems, initializes the hosted server, and discovers the read toolset. `list_calendars` is now blocked by the server's explicit project-level Developer Preview entitlement error, not OAuth scopes: project `407875560717` must be registered in the Google Workspace Developer Preview Program. Verified both Calendar MCP API enablement and Google's current official enrollment guidance; the old secret version was destroyed only after the new credential's live token redemption succeeded. Refactored the Calendar and Notion setup scripts onto `scripts/_oauth_common.py::store_secret_version`, so every future setup flow uses a single stdin-only Secret Manager handoff and prints no bearer token. Full suite remains 15/15 passing. Next external action is Preview enrollment and confirmation; do not re-run Calendar OAuth.
+- M scripts/_oauth_common.py
+- M scripts/oauth_setup_calendar.py
+- M scripts/oauth_setup_notion.py
+- M tucson_engine/tests/test_oauth_setup_notion.py
+- M CURRENT_TASK.md
+- M DECISIONS_NEEDED.md
+- M CURRENT_RELEASE.md
+- M HANDOFF.md
+- M _dev/ARCHITECTURE.md
+- M _dev/session_log.md
+- M _dev/test_status.md
 - M _dev/session_log.md

@@ -6,7 +6,7 @@ Note: this file previously held unrelated Citadel Exigence/Palisade task trackin
 
 ## Release · Feature · Task
 **Step 1 — Skeleton. COMPLETE (25/08/26).** Cloud Run + LangGraph hello-graph + custom Firestore checkpointer + Firebase Auth, deploy loop proven end-to-end.
-**Step 2 — Read-only Calendar + Notion MCP. IN PROGRESS (26/08/26).** Shared OAuth token management, hosted-MCP transport, Calendar client, Notion client, and Step 2 boundary tests are implemented. Notion is verified live; Calendar remains blocked by its underscoped OAuth grant.
+**Step 2 — Read-only Calendar + Notion MCP. IN PROGRESS (26/08/26).** Shared OAuth token management, hosted-MCP transport, Calendar client, Notion client, and Step 2 boundary tests are implemented. Notion is verified live; Calendar is blocked on Google Workspace Developer Preview enrollment.
 
 ## Status
 - `tucson_engine/` built: FastAPI app, `FirestoreSaver` (custom `BaseCheckpointSaver`, sync+async), hello-graph, Firebase ID-token auth + single-operator Firestore allowlist gate.
@@ -22,7 +22,7 @@ Note: this file previously held unrelated Citadel Exigence/Palisade task trackin
 - [ ] Full authenticated round-trip against the deployed service (deferred — see gap above)
 
 ## Status — Step 2
-- **Calendar OAuth: partially valid, but underscoped for Step 2.** The existing token in `gcp_refresh_token_1` still redeems successfully, and the official Google Calendar MCP endpoint is now confirmed live as `https://calendarmcp.googleapis.com/mcp/v1` (Google docs updated 24/08/26; live probed 26/08/26). However, the current token only has the earlier `calendar.events` consent, and live `list_calendars` calls now fail with `403 Request had insufficient authentication scopes.` Google documents the minimum scope set for read + write access as `calendar.readonly`, `calendar.events`, and `calendar.calendars` (docs updated 18/08/26). `scripts/oauth_setup_calendar.py` now requests that broader set, but **operator action is needed to re-run it** and write the refreshed token back into `gcp_refresh_token_1`. Client ID (not secret): `407875560717-6ofvjcvi4rmgmfq8m0vlur35dl9ms58p.apps.googleusercontent.com`.
+- **Calendar OAuth and transport are verified; project enrollment blocks tool use.** The new `gcp_refresh_token_1` version `2` contains the documented `calendar.readonly`, `calendar.events`, and `calendar.calendars` scopes. Through committed `CalendarClient` code, token redemption, MCP initialization, and tool discovery succeed. `list_calendars` then fails with the hosted server's explicit requirement: project `407875560717` must be enrolled in the Google Workspace Developer Preview Program. Both Calendar MCP and the token are live; this is a project-level entitlement, not another OAuth failure. The superseded secret version is destroyed, leaving version `2` enabled.
 - **Notion OAuth and client are live-verified.** The hardened setup script persisted a valid new DCR grant. Through committed `NotionClient` code, `tools/list` returns all 28 tools, `notion-fetch` retrieves the TUCSON root, and the first refresh-token redemption persisted a replacement then destroyed every superseded secret version, leaving exactly one enabled version. Do not copy credentials into chat or a file; use the setup script only.
 - **OAuth runtime IAM is complete.** `infra/01_iam.sh` now grants `tucson-engine-run` `roles/secretmanager.secretVersionManager` in addition to its existing accessor binding. This is required for `_oauth_tokens.py` to persist a rotated token then destroy old versions on Cloud Run, and it has been applied live.
 - **Notion allowlist is exercised live and fails closed.** Raw MCP text is scanned for page IDs, except Notion's non-readable `<ancestor-path>` metadata. The exact allowlist contains the TUCSON root and its existing `Sauron Blueprint` child. Fetching that child is correctly rejected because its content links to four external workspace pages. This is the expected safe behavior; parent pages remain forbidden fetch targets.
@@ -38,6 +38,6 @@ Note: this file previously held unrelated Citadel Exigence/Palisade task trackin
 - **Verification:** inside `tucson_engine/.venv`, `python -m pytest` passes `15/15`, including OAuth rotation/setup and Notion raw-payload allowlist coverage.
 
 ## Next task
-1. Operator action: re-run `python3 scripts/oauth_setup_calendar.py` with the updated broader-scope request (`calendar.readonly`, `calendar.events`, `calendar.calendars`) and write the refreshed token back into `gcp_refresh_token_1`.
-2. With the Calendar secret live, verify `CalendarClient` against the hosted server only through committed code.
+1. Operator action: apply to the Google Workspace Developer Preview Program with Workspace account and `project-tucson` / project number `407875560717`, then wait for Google's project-registration confirmation.
+2. With enrollment confirmed, verify `CalendarClient.list_calendars` through committed code.
 3. Wire the Step 2 `status_query` path end-to-end, returning a real Notion empty state until Step 3 creates `Milestones` and `Project Digest`.

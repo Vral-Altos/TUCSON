@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -38,7 +37,12 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from _oauth_common import open_browser, pkce_pair, run_local_callback_server  # noqa: E402
+from _oauth_common import (  # noqa: E402
+    open_browser,
+    pkce_pair,
+    run_local_callback_server,
+    store_secret_version,
+)
 
 MCP_SERVER_URL = "https://mcp.notion.com/mcp"
 REDIRECT_PORT = 8766
@@ -71,29 +75,6 @@ def _post_json(url: str, body: dict, headers: dict | None = None) -> dict:
         req.add_header(k, v)
     with urllib.request.urlopen(req) as resp:
         return json.loads(resp.read())
-
-
-def _store_secret_version(secret_name: str, value: str) -> str:
-    """Write credential material via stdin so it never reaches shell history."""
-    result = subprocess.run(
-        [
-            "gcloud",
-            "secrets",
-            "versions",
-            "add",
-            secret_name,
-            "--data-file=-",
-            f"--project={GCP_PROJECT}",
-        ],
-        input=value,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode:
-        detail = result.stderr.strip() or result.stdout.strip() or "unknown gcloud failure"
-        raise RuntimeError(f"Could not store {secret_name}: {detail}")
-    return result.stdout.strip()
 
 
 def discover_protected_resource_metadata_url() -> str:
@@ -230,8 +211,8 @@ def main() -> None:
         sys.exit("Token response did not contain a refresh_token; no Secret Manager changes made.")
 
     try:
-        client_result = _store_secret_version(NOTION_CLIENT_ID_SECRET, client_id)
-        refresh_result = _store_secret_version(NOTION_REFRESH_TOKEN_SECRET, refresh_token)
+        client_result = store_secret_version(GCP_PROJECT, NOTION_CLIENT_ID_SECRET, client_id)
+        refresh_result = store_secret_version(GCP_PROJECT, NOTION_REFRESH_TOKEN_SECRET, refresh_token)
     except RuntimeError as exc:
         sys.exit(str(exc))
 

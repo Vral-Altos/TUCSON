@@ -12,6 +12,7 @@ import base64
 import hashlib
 import http.server
 import secrets
+import subprocess
 import threading
 import urllib.parse
 import webbrowser
@@ -74,3 +75,26 @@ def open_browser(url: str) -> None:
     print(url)
     print()
     webbrowser.open(url)
+
+
+def store_secret_version(project_id: str, secret_name: str, value: str) -> str:
+    """Pass credential material to Secret Manager only through subprocess stdin."""
+    result = subprocess.run(
+        [
+            "gcloud",
+            "secrets",
+            "versions",
+            "add",
+            secret_name,
+            "--data-file=-",
+            f"--project={project_id}",
+        ],
+        input=value,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip() or "unknown gcloud failure"
+        raise RuntimeError(f"Could not store {secret_name}: {detail}")
+    return result.stdout.strip()

@@ -1,17 +1,15 @@
-"""Regression tests for the operator-facing Notion OAuth setup script."""
+"""Regression tests for operator OAuth setup credential handling."""
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 
-SCRIPT_PATH = Path(__file__).parents[2] / "scripts" / "oauth_setup_notion.py"
-SPEC = importlib.util.spec_from_file_location("oauth_setup_notion", SCRIPT_PATH)
-assert SPEC and SPEC.loader
-oauth_setup_notion = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(oauth_setup_notion)
+SCRIPTS_PATH = Path(__file__).parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS_PATH))
+import _oauth_common  # noqa: E402
 
 
 def test_store_secret_version_passes_credential_through_stdin(monkeypatch) -> None:
@@ -21,9 +19,13 @@ def test_store_secret_version_passes_credential_through_stdin(monkeypatch) -> No
         calls.append((args, kwargs))
         return SimpleNamespace(returncode=0, stdout="Created version [3].\n", stderr="")
 
-    monkeypatch.setattr(oauth_setup_notion.subprocess, "run", fake_run)
+    monkeypatch.setattr(_oauth_common.subprocess, "run", fake_run)
 
-    result = oauth_setup_notion._store_secret_version("example-secret", "test-refresh-token")
+    result = _oauth_common.store_secret_version(
+        "project-tucson",
+        "example-secret",
+        "test-refresh-token",
+    )
 
     assert result == "Created version [3]."
     assert calls == [

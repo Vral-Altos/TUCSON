@@ -8,6 +8,8 @@
 
 This update supersedes the historical pre-implementation state described below: Step 2's `mcp/` package is built; Notion OAuth and the committed client are live-verified; the refresh-token rotation path leaves exactly one enabled secret version; and raw text payloads are checked by the Notion allowlist. The TUCSON root's Part B has been read: it specifies the future project stores, but only `Sauron Blueprint` currently exists. The only external Step 2 blocker is Calendar's broader-scope re-consent for `list_calendars`.
 
+**Update — 26/08/26 22:44:** Calendar's broader-scope re-consent is complete and Secret Manager holds the new token. `CalendarClient` redeems it and discovers tools, but the hosted server rejects `list_calendars` until project `407875560717` is registered in the Google Workspace Developer Preview Program. This project-level enrollment is now the sole external Step 2 blocker.
+
 ---
 
 ## 1. What TUCSON is, in one paragraph

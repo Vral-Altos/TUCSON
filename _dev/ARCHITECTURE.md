@@ -1,8 +1,8 @@
 # TUCSON — Architecture (Step 0 Scaffold Plan)
 
-Status: **DRAFT — awaiting operator approval.** No application code or infra provisioning has been done beyond what's already present in the repo (`tucson_app/` Flutter default scaffold, `tucson_engine/prompts/context_stack/` doctrine docs) and the GCP project itself (`project-tucson`, pre-existing, Firebase APIs already enabled).
+Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar + Notion MCP) is in progress — OAuth done for both, `mcp/calendar_client.py` and `mcp/notion_client.py` not yet written.
 
-Read alongside: `AGENTS.md` (spec), `DECISIONS.md` (25/08/26 entries — no-solver decision, no-Terraform decision, two-tier model routing, stale-file reset), `DECISIONS_NEEDED.md` (open item #1, does not block this plan).
+Read alongside: `AGENTS.md` (spec), `DECISIONS.md` (all dated entries — this is the append-only decision log, check it before making any architecture call), `DECISIONS_NEEDED.md` (open items, if any).
 
 ---
 
@@ -52,8 +52,12 @@ TUCSON/                                  (this repo — monorepo, matches Citade
 │   │   │                                 the only implementation of the interface for v1 —
 │   │   │                                 no solver, see DECISIONS.md 25/08/26)
 │   │   ├── mcp/
-│   │   │   ├── calendar_client.py       Google Calendar tool client (see DECISIONS_NEEDED #2)
-│   │   │   └── notion_client.py         Notion tool client + allowlist enforcement (§4A, AGENTS.md)
+│   │   │   ├── calendar_client.py       Google Calendar tool client (official MCP server —
+│   │   │   │                            DECISIONS.md 25/08/26 "MCP transport")
+│   │   │   ├── notion_client.py         Notion tool client + allowlist enforcement (§4A, AGENTS.md;
+│   │   │   │                            DECISIONS.md 25/08/26 "MCP transport" + "Notion OAuth
+│   │   │   │                            grant is workspace-level")
+│   │   │   └── _oauth_tokens.py         shared refresh-token lifecycle — see §3A below
 │   │   ├── models/
 │   │   │   └── router.py                model-tier selection (haiku/sonnet only) per node
 │   │   ├── prompts/
@@ -113,6 +117,22 @@ Scripts are numbered for read/run order but each checks current state before act
 | `cost/` | Token/cost logging | Block a request on write failure — cost logging is best-effort, never gates a user-facing response |
 
 This mirrors AGENTS.md §4's requirement that scheduling logic sit behind `Scheduler` and never leak into graph nodes, and Behaviour 4 (approval gates every write) by making `commit_calendar` the only caller of any Calendar-writing MCP method.
+
+### 3A. MCP OAuth token lifecycle (added 26/08/26, see DECISIONS.md)
+
+Both MCP servers are OAuth-only (no service-account grant) — see DECISIONS.md 25/08/26 "MCP transport". `mcp/calendar_client.py` and `mcp/notion_client.py` both need a live access token per call, minted from a durable refresh token. This is trickier than typical because:
+
+- **Cloud Run is scale-to-zero** (`min-instances=0`) — nothing survives in memory between cold starts, so the refresh token has to be re-read from Secret Manager on every cold start, not cached process-lifetime-only from setup.
+- **Notion rotates its refresh token on every redemption** (Calendar's does not). A discovered-the-hard-way bug: an ad hoc probe script redeemed the Notion refresh token multiple times without persisting the newly-issued token each time; reusing the now-stale value on a later call triggered Notion's reuse-detection and **revoked the entire grant** (`invalid_grant: OAuth grant revoked`). This is why the pattern below is not optional.
+
+**Required pattern, shared by both clients via `mcp/_oauth_tokens.py`:**
+1. Read the current refresh token from Secret Manager (`gcp_refresh_token_1` for Calendar, `tucson-notion-mcp-refresh-token` for Notion).
+2. Redeem it at the token endpoint for an access token.
+3. **If the response includes a new `refresh_token` value, write it as a new Secret Manager version synchronously, before doing anything else with the access token** — not deferred, not batched, not cached-then-flushed-later (a non-graceful Cloud Run teardown between "cache" and "flush" loses the token permanently, same failure as above).
+4. Destroy the previous secret version immediately after the new one is confirmed live, so the secret holds ~1 active version at all times — keeps this inside Secret Manager's free tier for a single-operator usage pattern (a few redemptions/day, bounded by the 8h access-token lifetime and cold-start frequency, not by request volume) rather than accumulating a billed version per rotation.
+5. Cache the access token in memory for the life of the process; only repeat steps 1–4 when it's expired or absent (cold start).
+
+This is generic OAuth-client logic, not Calendar- or Notion-specific — hence one shared module rather than duplicating it in both clients.
 
 ---
 

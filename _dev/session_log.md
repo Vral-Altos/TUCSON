@@ -17,6 +17,23 @@ Note: this file previously contained an unrelated Citadel Exigence/Palisade sess
 
 ---
 
+26/08/26 08:xx [FEAT] () `dev-pro-large` Step 2 continued: live probing + a self-inflicted token revocation. Before writing `mcp/notion_client.py`, ran ad hoc scripts (scratchpad, not committed) against the live Notion MCP server to confirm real tool names and find the actual `Mission Control > MCV6 > TUCSON` page ID rather than guessing. Confirmed: 28 tools available (`notion-search`, `notion-fetch`, `notion-create-pages`, etc. — matches the `mcp__claude_ai_Notion__*` tool family exactly, same underlying server), session mechanics (`initialize` → `Mcp-Session-Id` header → subsequent calls), SSE-framed responses. Found TUCSON root page (`3c680c8d-827a-8069-915e-f72b3990b121`, under MCV6 under Mission Control) via `notion-search`, began reading it via `notion-fetch` — got through "PART A" (Sauron Blueprint content mirrored into Notion for the agent's context) but was cut off mid-"PART B" (TUCSON's own workspace scaffold — the part that actually matters for schema design) when the refresh token died.
+
+Root cause: each probe script redeemed the refresh token for an access token but discarded the newly-rotated `refresh_token` field instead of persisting it (Notion rotates on every redemption; Calendar doesn't — confirmed by testing both). A later probe reused the now-stale stored value, and Notion's reuse-detection revoked the entire grant (`invalid_grant: OAuth grant revoked`). Reported this to the operator immediately and accurately rather than glossing over it.
+
+Operator asked two sharp follow-up questions that shaped the actual design: (1) why not mint refresh tokens from the client secret directly — clarified neither server supports a service-account/client-credentials grant, so the client secret can only redeem an existing refresh token, never originate one; (2) Secret Manager write cost — addressed by bounding write frequency to rotation events (not requests, bounded by the 8h access-token lifetime × cold-start rate) and destroying superseded versions immediately, keeping the secret's active-version count near-constant and inside the free tier. Logged the full pattern as a decision (DECISIONS.md 26/08/26 "MCP OAuth token lifecycle") and as new architecture (`_dev/ARCHITECTURE.md` §3A) before writing any client code, specifically so `mcp/_oauth_tokens.py` gets built correctly the first time instead of repeating the bug in committed code.
+
+Operator then asked to pause and do a full documentation pass + comprehensive handoff doc before continuing — this entry, plus updates to AGENTS.md (stale scaffold-doc reference, HANDOFF.md pointer), DECISIONS.md, DECISIONS_NEEDED.md (reopened item #1: operator needs to re-run `oauth_setup_notion.py`), CURRENT_TASK.md, and a new root-level `HANDOFF.md`, are that pass. No `mcp/` client code has been written yet — that's still the next task, gated on the operator's Notion re-auth.
+- M AGENTS.md
+- M DECISIONS.md
+- M DECISIONS_NEEDED.md
+- M CURRENT_TASK.md
+- M _dev/ARCHITECTURE.md
+- M _dev/session_log.md
+- A HANDOFF.md
+
+---
+
 25/08/26 09:xx [FEAT] () `dev-pro-large` Step 0 kickoff. Found repo pre-populated with a TUCSON draft (`AGENTS.md`, `tucson_engine/prompts/context_stack/{L0_doctrine,L1_strategy}.md`, `tucson_app/` Flutter scaffold) alongside stale, unrelated Citadel Exigence/Palisade content in `CURRENT_TASK.md`, `PROMPT.md`, `DECISIONS_NEEDED.md`, and both `_dev` logs. Flagged both to operator: (1) draft architecture specified a deterministic scheduler, contradicting the kickoff brief's "no solver" instruction — operator confirmed no solver; (2) stale files — operator confirmed overwrite with TUCSON content, keep structure as template. Resolved and logged both in `DECISIONS.md`. Updated `AGENTS.md` §2/§4/§8 to remove the deterministic-scheduler architecture and align build order to the 0–9 numbering from the kickoff brief. Rewrote `PROMPT.md`, `CURRENT_TASK.md`, `DECISIONS_NEEDED.md` for TUCSON; reset both `_dev` logs. Next: write `_dev/ARCHITECTURE.md` (Step 0 deliverable) and stop for approval.
 - M AGENTS.md
 - A DECISIONS.md

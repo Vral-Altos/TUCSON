@@ -1,5 +1,5 @@
 # TUCSON — Project Summary & Development Brief
-*(For AGENTS.md. Read in full before any work. Companion files, treated as authoritative: `tucson_engine/prompts/context_stack/L0_doctrine.md` (= "tucson_system_prompt.md" in operator shorthand) and `tucson_engine/prompts/context_stack/L1_strategy.md` (= "tucson_context_pack.md"). A third referenced doc, `tucson_notion_workspace_scaffold.md`, does not exist yet — see DECISIONS_NEEDED.md.)*
+*(For AGENTS.md. Read in full before any work. Companion files, treated as authoritative: `tucson_engine/prompts/context_stack/L0_doctrine.md` (= "tucson_system_prompt.md" in operator shorthand) and `tucson_engine/prompts/context_stack/L1_strategy.md` (= "tucson_context_pack.md"). The third referenced doc, "tucson_notion_workspace_scaffold.md", was never a local file — it's the live Notion page tree rooted at `Mission Control > MCV6 > TUCSON`, read directly via the Notion MCP client — see DECISIONS.md 25/08/26 "Notion workspace scaffold already exists in Notion". Starting a new session? Read `HANDOFF.md` at repo root first.)*
 
 ## 1. What TUCSON is
 

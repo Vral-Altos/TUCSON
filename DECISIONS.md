@@ -83,6 +83,29 @@ Resolved architecture/scope decisions, dated. Check here before making an archit
 
 ---
 
+## 26/08/26 — MCP OAuth token lifecycle: synchronous write-back on rotation, immediate old-version cleanup
+
+**Context:** While probing the live Notion MCP server (to confirm tool names and find the real `Mission Control > MCV6 > TUCSON` page ID before writing `notion_client.py`), several ad hoc scripts redeemed the stored refresh token for an access token but only captured `access_token` from the response, discarding the `refresh_token` field. Notion rotates its refresh token on every redemption (Calendar's does not — confirmed by testing both). Reusing the now-stale value on a later probe triggered Notion's reuse-detection and **revoked the entire grant**: `invalid_grant: OAuth grant revoked`. `tucson-notion-mcp-refresh-token` in Secret Manager is now dead; operator must re-run `scripts/oauth_setup_notion.py` (see DECISIONS_NEEDED.md #1, reopened).
+
+Operator then asked why not just store the client secret and mint tokens from that — clarified: a client secret cannot mint a *refresh* token on its own (no `client_credentials`/service-account grant is supported by either server — see 25/08/26 "MCP transport" entry); it can only redeem an *existing* refresh token for an access token. The refresh token itself has no substitute source other than a human consent click, so it's the one value that must survive Cloud Run's scale-to-zero cold starts.
+
+Operator also flagged Secret Manager write cost as a concern given writing on every rotation.
+
+**Decision:** `mcp/_oauth_tokens.py` (shared by both clients) implements:
+1. Read refresh token from Secret Manager on cold start / when the cached access token is expired or absent.
+2. Redeem for an access token.
+3. If the response contains a new `refresh_token`, write it as a new Secret Manager version **synchronously, immediately, before using the access token for anything** — never deferred/batched (a non-graceful Cloud Run teardown between caching and flushing would lose the token permanently, reproducing the exact failure above).
+4. Destroy the previous secret version right after the new one is live, so the secret holds ~1 active version at all times.
+5. Cache the access token in memory for the process lifetime; only repeat 1–4 on expiry/cold start.
+
+This keeps write frequency bounded by the access token's 8h lifetime × cold-start frequency (not request volume) and keeps active-version count near-constant, both of which keep this inside Secret Manager's free tier for single-operator usage — addressing the cost concern without accepting the token-loss risk of deferring writes.
+
+**Rejected alternative:** cache the rotated refresh token in memory and flush to Secret Manager periodically or on shutdown, to reduce write count. Rejected — Cloud Run gives no strong guarantee of a clean shutdown window on a scale-to-zero instance, and the cost of losing the token (full manual re-auth) vastly exceeds the cost of a synchronous write (fractions of a cent, low frequency).
+
+**Files updated:** `_dev/ARCHITECTURE.md` §3A (new), repo layout (`mcp/_oauth_tokens.py` added).
+
+---
+
 ## 25/08/26 — Stale Citadel-project files in the TUCSON repo
 
 **Context:** `CURRENT_TASK.md`, `PROMPT.md`, `DECISIONS_NEEDED.md`, `_dev/session_log.md`, `_dev/test_status.md` all contained content about a different project (Citadel Exigence/Palisade IAM), not TUCSON. No TUCSON git history existed (`git log` was empty), so this was very likely files copied into the wrong folder during setup, not intentional cross-reference.

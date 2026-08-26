@@ -61,7 +61,7 @@ There is no heavy/manual-trigger tier. Sonnet handles the full range from a 48-h
 If no feasible arrangement exists under the hard constraints (Tier 1 events, sleep floor, shift rota), the LLM must say so explicitly and present the choice (drop/defer/shorten/renegotiate) — never silently overrun a constraint.
 
 ### 4A. Notion scoping — hard security boundary
-TUCSON's Notion access is rooted at `Mission Control > MCV6 > TUCSON` and its nested sub-pages only. Enforce with an **allowlist of page/database IDs, checked in the tool-adapter layer on every call** — never by prompting alone. A request that would escape the subtree must fail loudly and be logged (not silently refused). Unit-test this explicitly (Step 2 DoD).
+TUCSON's Notion access is rooted at `Mission Control > MCV6 > TUCSON` and its nested sub-pages only. **The OAuth grant itself is workspace-level, not page-scoped** (Notion's consent UI offered no per-page picker — see DECISIONS.md, 25/08/26) — so this is not defense-in-depth on top of a Notion-side limit, it is the *only* enforced boundary. Enforce with an **allowlist of page/database IDs, checked in the tool-adapter layer on every call** — never by prompting alone. A request that would escape the subtree must fail loudly and be logged (not silently refused). Unit-test this explicitly (Step 2 DoD) — this test is load-bearing, not a nice-to-have.
 
 ## 5. Knowledge & memory layers
 

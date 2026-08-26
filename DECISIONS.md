@@ -53,6 +53,36 @@ Resolved architecture/scope decisions, dated. Check here before making an archit
 
 ---
 
+## 25/08/26 — MCP transport: official public servers for both Calendar and Notion
+
+**Context:** `DECISIONS_NEEDED.md` #1 (formerly #2) left MCP transport for Calendar/Notion open, noting no trustworthy official server existed for Calendar. Operator instructed: use the official public servers for both.
+
+**What's actually available (verified 25/08/26):**
+- **Notion** — hosted remote MCP server at `https://mcp.notion.com/mcp`, Streamable HTTP, OAuth 2.0. Notion is prioritizing this over the local open-source server (`makenotion/notion-mcp-server`) — only the remote one gets active support.
+- **Google Calendar** — `https://calendarmcp.googleapis.com/mcp/v1`, part of the Google Workspace **Developer Preview Program**. Exposes `list_events`, `get_event`, `list_calendars`, `suggest_time`, `create_event`, `update_event`, `delete_event`, `respond_to_event`, `search_events` — matches TUCSON's needs directly. Confirmed `project-tucson` already has Developer Preview access: `gcloud services enable calendarmcp.googleapis.com` succeeded cleanly, no allowlist error.
+
+**Neither server supports service-account (machine-to-machine) auth — both are OAuth 2.0 only.** This is fine for TUCSON specifically: single operator, so the model is a **one-time interactive OAuth consent by the operator** (standard "offline access" flow) producing a long-lived refresh token, stored in Secret Manager, which `tucson_engine` then uses to mint short-lived access tokens for every subsequent automated call — no further browser interaction needed after initial setup. This is NOT the same as claiming unattended/service-account access works; it doesn't, and doesn't need to for a single-user system.
+
+**Risk flagged, not blocking:** Calendar MCP is Developer Preview — could change shape or be pulled with less notice than a GA API. Accepted given it's the operator's explicit instruction and access is already confirmed; if it becomes unstable, `mcp/calendar_client.py` sits behind the same module boundary as everything else (`_dev/ARCHITECTURE.md` §3), so swapping to the plain Calendar API v3 client library later is a contained change, not a redesign.
+
+**Action required from operator (cannot be done by the agent):** completing the interactive OAuth consent screen in a browser for both Notion and Google Calendar, to produce the initial refresh tokens. Everything downstream (client code, Secret Manager storage, allowlist enforcement) proceeds once those exist.
+
+**DECISIONS_NEEDED.md #1 closed.**
+
+---
+
+## 25/08/26 — Notion OAuth grant is workspace-level, not page-scoped; allowlist is the sole enforcement boundary
+
+**Context:** `AGENTS.md` §4A and the MCP transport decision above assumed a two-layer Notion boundary: Notion's own page-sharing picker limits what the OAuth token can see, plus an app-level allowlist as defense-in-depth. Operator ran the Notion OAuth consent flow (`scripts/oauth_setup_notion.py`, against the real `mcp.notion.com` DCR/PKCE flow) and reported the consent UI only offered a workspace-level grant ("Mission Control") — no per-page picker. Operator accepted this ("that's ok though").
+
+**Decision:** The Notion MCP token has read/write reach over the entire "Mission Control" workspace, not just `Mission Control > MCV6 > TUCSON`. The app-level allowlist (page/database ID allowlist enforced in the Notion tool-adapter layer, Step 2) is now the **only** enforced scoping boundary — not defense-in-depth on top of a Notion-side limit. This raises the bar on that allowlist: a bug there is not "TUCSON reads a neighboring page it shouldn't," it's "TUCSON can read/write anywhere in Mission Control." The Step 2 test verifying the allowlist blocks an out-of-scope page (`_dev/test_status.md`) is now load-bearing, not a nice-to-have.
+
+**Rejected alternative:** re-run consent looking for a narrower grant option, or build a separate internal-integration-per-page setup instead of the hosted MCP server. Operator judged the app-level allowlist sufficient and didn't want to burn more setup time on this — consistent with BAC's evidence-over-activity bias, but flagging here so the allowlist test gets real scrutiny in Step 2, not a token pass.
+
+**Files updated:** none yet — `AGENTS.md` §4A should get a one-line correction next time it's touched to stop implying Notion-side scoping exists.
+
+---
+
 ## 25/08/26 — Stale Citadel-project files in the TUCSON repo
 
 **Context:** `CURRENT_TASK.md`, `PROMPT.md`, `DECISIONS_NEEDED.md`, `_dev/session_log.md`, `_dev/test_status.md` all contained content about a different project (Citadel Exigence/Palisade IAM), not TUCSON. No TUCSON git history existed (`git log` was empty), so this was very likely files copied into the wrong folder during setup, not intentional cross-reference.

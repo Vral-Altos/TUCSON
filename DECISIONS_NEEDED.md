@@ -6,15 +6,10 @@ Note: this file previously held unrelated Citadel Exigence/Palisade content, cop
 
 Open questions the spec doesn't cover. Each has options and a recommendation; work continues on unblocked items while these are open.
 
-## Resolved (moved here from open items on 25/08/26 — see DECISIONS.md for full entries)
-- ~~Notion workspace scaffold missing~~ — resolved: it already exists as a live Notion page structure under `Mission Control > MCV6 > TUCSON`. Step 2 reads it directly via the Notion MCP client rather than working from a local spec doc.
-- ~~Terraform state backend~~ — moot: TUCSON doesn't use Terraform (see DECISIONS.md 25/08/26, "No Terraform; gcloud commands directly").
+## Resolved (moved here from open items — see DECISIONS.md for full entries)
+- ~~Notion workspace scaffold missing~~ (25/08/26) — resolved: exists as a live Notion page structure under `Mission Control > MCV6 > TUCSON`. Step 2 reads it directly.
+- ~~Terraform state backend~~ (25/08/26) — moot: TUCSON doesn't use Terraform.
+- ~~MCP transport for Calendar/Notion~~ (25/08/26) — resolved: official public servers for both (`mcp.notion.com`, `calendarmcp.googleapis.com`). See DECISIONS.md for the OAuth/refresh-token model and the Developer Preview risk note.
+- ~~Operator OAuth consent for Notion + Calendar MCP~~ (26/08/26) — resolved: both completed. Calendar via `scripts/oauth_setup_calendar.py`; Notion via `scripts/oauth_setup_notion.py` (had to fix a 403 caused by Notion's edge blocking the default urllib User-Agent — see script header comment). Tokens in Secret Manager: `gcp_refresh_token_1` (Calendar refresh token, operator-created name), `tucson-calendar-oauth-client-secret`, `tucson-notion-mcp-refresh-token`, `tucson-notion-mcp-client-id`. Notion's OAuth grant turned out to be workspace-level, not page-scoped — see DECISIONS.md 25/08/26 "Notion OAuth grant is workspace-level" entry; this makes the Step 2 allowlist test load-bearing, not defense-in-depth.
 
-## 1. MCP transport for Google Calendar and Notion
-"Tools via MCP" is decided stack, but *how* — subprocess MCP servers vs. direct API wrapped as LangChain/LangGraph tools with an MCP-compatible interface — isn't specified.
-
-**Options:**
-- (a) Use Notion's official MCP server (exists) as a subprocess/sidecar; write a custom minimal MCP-compliant server for Google Calendar (no trustworthy official one for server-side/service-account use as of this writing).
-- (b) Skip MCP transport entirely, call both APIs directly via typed Python clients, and only keep "MCP" as the *permission/allowlist boundary concept*, not the literal protocol.
-
-**Recommendation:** (a) for Notion (official server exists, gets us the allowlist boundary practically free at the tool layer), (b)-style direct typed client for Calendar unless a Google-maintained MCP server surfaces — evaluate concretely in Step 2, don't decide today. Flagging now so Step 2 doesn't stall on it.
+No open items — Step 2 is unblocked.

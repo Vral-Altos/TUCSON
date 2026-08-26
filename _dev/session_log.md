@@ -4,6 +4,19 @@ Note: this file previously contained an unrelated Citadel Exigence/Palisade sess
 
 ---
 
+26/08/26 08:xx [FEAT] () `dev-pro-large` Step 2 kickoff: MCP OAuth setup. Decided (per operator) to use the official public MCP servers for both Calendar and Notion rather than direct API clients — logged in DECISIONS.md. Wrote `scripts/oauth_setup_calendar.py` (standard Google OAuth2 + PKCE against the pre-created web client in `creds/gcp_webclient_1.json`) and `scripts/oauth_setup_notion.py` (full MCP Authorization spec flow: protected-resource discovery, authorization-server metadata, Dynamic Client Registration, PKCE, token exchange — no manual Notion app registration needed). Added `.gitignore` (creds/, .env, .DS_Store, standard build artifacts — neither had been committed). Operator hit a 403 running the Notion script; root-caused via curl to Notion's edge blocking the literal `Python-urllib/3.x` default User-Agent before any auth logic runs (confirmed: same request 403s with that UA, 200s with any other) — fixed by adding a normal UA header to all outbound requests in the script, and corrected the `resource` parameter to use the server's own declared canonical URI (`https://mcp.notion.com`) instead of a guessed one. Both OAuth flows completed live: Calendar refresh token and client secret in Secret Manager (`gcp_refresh_token_1`, `tucson-calendar-oauth-client-secret`); Notion refresh token and client_id in Secret Manager (`tucson-notion-mcp-refresh-token`, `tucson-notion-mcp-client-id`) — authorized against the correct "Mission Control" workspace. Notable finding: Notion's consent UI only offered a workspace-level grant, no per-page picker, so the OAuth token itself is not scoped to `Mission Control > MCV6 > TUCSON` — the operator accepted this, meaning the Step 2 allowlist (page/database ID check in the tool-adapter layer) is now the sole enforcement boundary rather than defense-in-depth. Logged in DECISIONS.md and AGENTS.md §4A. DECISIONS_NEEDED.md #1 closed — Step 2 is unblocked. Next: build `mcp/calendar_client.py` and `mcp/notion_client.py`.
+- A .gitignore
+- A scripts/_oauth_common.py
+- A scripts/oauth_setup_calendar.py
+- A scripts/oauth_setup_notion.py
+- M DECISIONS.md
+- M DECISIONS_NEEDED.md
+- M AGENTS.md
+- M CURRENT_TASK.md
+- M _dev/session_log.md
+
+---
+
 25/08/26 09:xx [FEAT] () `dev-pro-large` Step 0 kickoff. Found repo pre-populated with a TUCSON draft (`AGENTS.md`, `tucson_engine/prompts/context_stack/{L0_doctrine,L1_strategy}.md`, `tucson_app/` Flutter scaffold) alongside stale, unrelated Citadel Exigence/Palisade content in `CURRENT_TASK.md`, `PROMPT.md`, `DECISIONS_NEEDED.md`, and both `_dev` logs. Flagged both to operator: (1) draft architecture specified a deterministic scheduler, contradicting the kickoff brief's "no solver" instruction — operator confirmed no solver; (2) stale files — operator confirmed overwrite with TUCSON content, keep structure as template. Resolved and logged both in `DECISIONS.md`. Updated `AGENTS.md` §2/§4/§8 to remove the deterministic-scheduler architecture and align build order to the 0–9 numbering from the kickoff brief. Rewrote `PROMPT.md`, `CURRENT_TASK.md`, `DECISIONS_NEEDED.md` for TUCSON; reset both `_dev` logs. Next: write `_dev/ARCHITECTURE.md` (Step 0 deliverable) and stop for approval.
 - M AGENTS.md
 - A DECISIONS.md

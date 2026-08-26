@@ -1,6 +1,6 @@
 # TUCSON — Architecture (Step 0 Scaffold Plan)
 
-Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar + Notion MCP) is in progress — the `mcp/` package now exists (`_oauth_tokens.py`, `_streamable_http.py`, `calendar_client.py`, `notion_client.py`), but hosted-server verification is still blocked by missing operator-side secret updates (fresh Notion refresh token not stored yet; Calendar token needs a broader re-consent for `list_calendars`).
+Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar + Notion MCP) is in progress: Notion is verified live, including rotation-safe secret cleanup and raw-payload allowlist enforcement; Calendar still needs the documented broader-scope re-consent for `list_calendars`.
 
 Read alongside: `AGENTS.md` (spec), `DECISIONS.md` (all dated entries — this is the append-only decision log, check it before making any architecture call), `DECISIONS_NEEDED.md` (open items, if any).
 
@@ -133,6 +133,8 @@ Both MCP servers are OAuth-only (no service-account grant) — see DECISIONS.md 
 5. Cache the access token in memory for the life of the process; only repeat steps 1–4 when it's expired or absent (cold start).
 
 This is generic OAuth-client logic, not Calendar- or Notion-specific — hence one shared module rather than duplicating it in both clients.
+
+`tucson-engine-run` therefore needs `roles/secretmanager.secretVersionManager` as well as `roles/secretmanager.secretAccessor`; `infra/01_iam.sh` applies both. The Notion adapter scans raw tool text for page IDs in addition to structured fields, excluding only Notion's non-readable `<ancestor-path>` metadata, so the application allowlist remains the hard subtree boundary even for text-form responses.
 
 ---
 

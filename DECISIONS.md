@@ -133,6 +133,18 @@ This keeps write frequency bounded by the access token's 8h lifetime × cold-sta
 
 ---
 
+## 26/08/26 — Notion raw tool text is part of the allowlist boundary
+
+**Context:** Live retrieval of the TUCSON root showed that `notion-fetch` can return XML-like text rather than structured JSON. The initial response-ID scanner only inspected dictionary ID fields, so a page ID embedded in raw tool text could have bypassed the adapter boundary. Notion also embeds ancestor page URLs inside an `<ancestor-path>` metadata block; those parents are not fetched or readable content.
+
+**Decision:** Scan every raw MCP text payload for Notion IDs and reject any that are not explicitly allowlisted. Exclude only `<ancestor-path>` metadata from this response scan; parent pages remain forbidden request targets. The initial exact allowlist contains the TUCSON root and its one existing child, `Sauron Blueprint`. A live fetch of that child was rejected because it links to external workspace pages, proving the adapter fails closed instead of exposing linked content.
+
+**Rejected alternative:** allow the TUCSON root to imply any descendant, or allow parent IDs to make root fetches succeed. Both would let the client fetch pages outside the explicit boundary, violating AGENTS.md §4A.
+
+**Files updated:** `tucson_engine/src/tucson_engine/mcp/notion_client.py`, `tucson_engine/tests/test_notion_allowlist.py`.
+
+---
+
 ## 25/08/26 — Stale Citadel-project files in the TUCSON repo
 
 **Context:** `CURRENT_TASK.md`, `PROMPT.md`, `DECISIONS_NEEDED.md`, `_dev/session_log.md`, `_dev/test_status.md` all contained content about a different project (Citadel Exigence/Palisade IAM), not TUCSON. No TUCSON git history existed (`git log` was empty), so this was very likely files copied into the wrong folder during setup, not intentional cross-reference.

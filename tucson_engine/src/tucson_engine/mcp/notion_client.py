@@ -21,11 +21,18 @@ logger = logging.getLogger(__name__)
 
 NOTION_MCP_URL = "https://mcp.notion.com/mcp"
 NOTION_TUCSON_ROOT_ID = "3c680c8d-827a-8069-915e-f72b3990b121"
+NOTION_SAURON_BLUEPRINT_ID = "3c680c8d-827a-8078-a1b9-fafda657d6b8"
+NOTION_TUCSON_ALLOWED_IDS = frozenset(
+    {
+        NOTION_TUCSON_ROOT_ID,
+        NOTION_SAURON_BLUEPRINT_ID,
+    }
+)
 NOTION_CLIENT_ID_SECRET = "tucson-notion-mcp-client-id"
 NOTION_REFRESH_TOKEN_SECRET = "tucson-notion-mcp-refresh-token"
-_NOTION_ID_KEYS = {"id", "page_id", "database_id", "data_source_id", "parent_id"}
 _NOTION_IGNORE_ID_KEYS = {"workspace_id", "user_id", "bot_id"}
 _UUID_RE = re.compile(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_ANCESTOR_PATH_RE = re.compile(r"<ancestor-path>.*?</ancestor-path>", re.DOTALL)
 
 
 class NotionScopeViolation(RuntimeError):
@@ -39,26 +46,28 @@ def _normalize_notion_id(value: str) -> str:
     return value.replace("-", "").lower()
 
 
-def _extract_notion_ids(value: Any, *, key: str | None = None) -> set[str]:
+def _extract_notion_ids(value: Any) -> set[str]:
     found: set[str] = set()
     if isinstance(value, dict):
         for child_key, child_value in value.items():
             if child_key in _NOTION_IGNORE_ID_KEYS:
                 continue
-            found.update(_extract_notion_ids(child_value, key=child_key))
+            found.update(_extract_notion_ids(child_value))
         return found
 
     if isinstance(value, list):
         for item in value:
-            found.update(_extract_notion_ids(item, key=key))
+            found.update(_extract_notion_ids(item))
         return found
 
     if not isinstance(value, str):
         return found
 
-    if key in (_NOTION_ID_KEYS - {"parent_id"}) or key == "url":
-        for match in _UUID_RE.findall(value):
-            found.add(_normalize_notion_id(match))
+    # Notion includes non-readable ancestor references as page metadata. They
+    # do not grant access and are not valid TUCSON fetch targets.
+    without_ancestor_metadata = _ANCESTOR_PATH_RE.sub("", value)
+    for match in _UUID_RE.findall(without_ancestor_metadata):
+        found.add(_normalize_notion_id(match))
     return found
 
 
@@ -130,7 +139,7 @@ class NotionClient:
         scope: NotionScope | None = None,
     ) -> None:
         self._transport = transport
-        self._scope = scope or NotionScope({NOTION_TUCSON_ROOT_ID})
+        self._scope = scope or NotionScope(set(NOTION_TUCSON_ALLOWED_IDS))
 
     @classmethod
     def from_settings(cls) -> "NotionClient":

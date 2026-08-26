@@ -102,4 +102,16 @@ Operator then asked to pause and do a full documentation pass + comprehensive ha
 - M CURRENT_RELEASE.md
 - M _dev/session_log.md
 - M _dev/test_status.md
+
+---
+
+26/08/26 19:28 [FIX] () `Codex` Completed live Notion verification after the operator re-ran the hardened OAuth setup script. The new credential had the expected three-part shape; committed `NotionClient` listed 28 hosted tools, fetched the TUCSON root, and rotated the refresh secret safely, destroying all superseded versions and leaving exactly one enabled version. Read Part B of the live root: it defines Milestones, Task Inbox, Schedule Versions, Override Log, Learned Preferences, Decision Log, Session Log, and Project Digest, but only Sauron Blueprint exists today. Live output also caught a load-bearing scope bug: raw MCP text was not scanned for IDs. Hardened the adapter to scan raw text while excluding non-readable `<ancestor-path>` metadata, added the root's only child to the exact allowlist, and added regression tests. Root retrieval remains allowed; Sauron Blueprint correctly fails closed because its content links to four out-of-scope pages. Full suite: 15/15 passing. Calendar broader-scope re-consent is the sole remaining external blocker for Step 2 live verification.
+- M tucson_engine/src/tucson_engine/mcp/notion_client.py
+- M tucson_engine/tests/test_notion_allowlist.py
+- M CURRENT_TASK.md
+- M DECISIONS.md
+- M DECISIONS_NEEDED.md
+- M CURRENT_RELEASE.md
+- M _dev/session_log.md
+- M _dev/test_status.md
 - M _dev/session_log.md

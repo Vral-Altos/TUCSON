@@ -1,4 +1,4 @@
-"""One-time operator OAuth consent flow for Google Calendar MCP.
+"""One-time operator OAuth consent flow for Google Calendar API v3.
 
 Run this yourself, locally, in a machine with a real browser:
 
@@ -11,18 +11,14 @@ to the OAuth client in Cloud Console first (APIs & Services > Credentials
 > this client > Authorized redirect URIs) or Google will reject the
 request with redirect_uri_mismatch.
 
-Scopes used are the minimum Google-documented set for Calendar MCP read +
-write access as of 18/08/26:
+Scopes used are the minimum direct Calendar API set for TUCSON's event writes
+and calendar-list reads:
 
-- `https://www.googleapis.com/auth/calendar.readonly`
 - `https://www.googleapis.com/auth/calendar.events`
-- `https://www.googleapis.com/auth/calendar.calendars`
+- `https://www.googleapis.com/auth/calendar.calendarlist.readonly`
 
-The earlier single-scope `calendar.events` setup proved insufficient live on
-26/08/26: `list_calendars` returned `403 Request had insufficient
-authentication scopes.` against `https://calendarmcp.googleapis.com/mcp/v1`.
-These three scopes match Google's published requirements for read-only
-actions plus event creation and calendar metadata updates.
+The Calendar MCP Preview path is not available to a consumer Google account,
+so TUCSON calls Calendar API v3 directly behind `CalendarClient` instead.
 
 The token response is never printed or written locally. The script passes the
 refresh token to Secret Manager only through `gcloud` subprocess stdin.
@@ -50,9 +46,8 @@ REDIRECT_URI = f"http://localhost:{REDIRECT_PORT}/oauth/callback"
 GCP_PROJECT = "project-tucson"
 GOOGLE_CALENDAR_REFRESH_TOKEN_SECRET = "gcp_refresh_token_1"
 SCOPES = [
-    "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/calendar.events",
-    "https://www.googleapis.com/auth/calendar.calendars",
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 ]
 
 

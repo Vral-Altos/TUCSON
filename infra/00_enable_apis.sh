@@ -13,6 +13,7 @@ gcloud services enable \
   cloudscheduler.googleapis.com \
   artifactregistry.googleapis.com \
   cloudbuild.googleapis.com \
+  calendar-json.googleapis.com \
   --project="$PROJECT_ID"
 
 log "Done."

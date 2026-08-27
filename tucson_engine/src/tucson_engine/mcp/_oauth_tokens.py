@@ -1,10 +1,10 @@
-"""Shared OAuth token lifecycle for hosted MCP servers.
+"""Shared OAuth token lifecycle for Calendar API v3 and Notion MCP.
 
-Both the Google Calendar and Notion hosted MCP servers are OAuth-only, and
-Notion rotates refresh tokens on redemption. This module centralizes the
-one safe pattern for TUCSON: read the current refresh token from Secret
-Manager, redeem it, synchronously persist any rotated refresh token before
-the access token is used, then destroy superseded secret versions.
+Both integrations use user-delegated OAuth, and Notion rotates refresh tokens
+on redemption. This module centralizes the one safe pattern for TUCSON: read
+the current refresh token from Secret Manager, redeem it, synchronously
+persist any rotated refresh token before the access token is used, then
+destroy superseded secret versions.
 """
 
 from __future__ import annotations

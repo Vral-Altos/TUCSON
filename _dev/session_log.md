@@ -129,4 +129,15 @@ Operator then asked to pause and do a full documentation pass + comprehensive ha
 - M _dev/ARCHITECTURE.md
 - M _dev/session_log.md
 - M _dev/test_status.md
+
+---
+
+27/08/26 09:15 [FIX] () `Codex` Replaced the Calendar MCP Preview integration with direct Google Calendar API v3 after confirming the operator's consumer Gmail account cannot enroll in the Workspace-only Preview program. `CalendarClient` keeps the graph-facing read surface while issuing authenticated REST calls through the existing shared OAuth lifecycle. Enabled `calendar-json.googleapis.com` using the committed provisioning script, added an idempotent script that disables the obsolete Preview service, and changed future consent to the direct API scope set. Live verification refreshed the Secret Manager token, listed 16 calendars, and completed a bounded event query without exposing calendar data. Full test suite: 16/16 passing; the next Step 2 task is the `status_query` graph path.
+- M tucson_engine/src/tucson_engine/mcp/calendar_client.py
+- A tucson_engine/tests/test_calendar_client.py
+- M infra/00_enable_apis.sh
+- A infra/06_disable_calendar_mcp.sh
+- M scripts/oauth_setup_calendar.py
+- M DECISIONS.md
+- M HANDOFF.md
 - M _dev/session_log.md

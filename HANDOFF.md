@@ -10,17 +10,19 @@ This update supersedes the historical pre-implementation state described below: 
 
 **Update — 26/08/26 22:44:** Calendar's broader-scope re-consent is complete and Secret Manager holds the new token. `CalendarClient` redeems it and discovers tools, but the hosted server rejects `list_calendars` until project `407875560717` is registered in the Google Workspace Developer Preview Program. This project-level enrollment is now the sole external Step 2 blocker.
 
+**Update — 27/08/26:** The operator confirmed they use a consumer Gmail account and cannot enroll in the Workspace-only Preview. Calendar MCP was replaced with a direct Calendar API v3 adapter, live-verified by listing 16 calendars and completing a bounded event query. `calendar-json.googleapis.com` is enabled through `infra/00_enable_apis.sh`; Calendar MCP is retired through `infra/06_disable_calendar_mcp.sh`. There is no remaining external Step 2 blocker: wire `status_query` next.
+
 ---
 
 ## 1. What TUCSON is, in one paragraph
 
-A single-user personal scheduling agent: the operator sends a short chat message ("gym moved to 8"), TUCSON proposes a constraint-respecting Google Calendar change, the operator approves with one tap and never audits the arithmetic. Stack: Flutter PWA → Cloud Run (FastAPI + LangGraph, Python) → Google Calendar MCP + Notion MCP (official hosted servers, OAuth) + Firestore (checkpointer/state) + Secret Manager (credentials). No constraint solver — an LLM (Sonnet 5) does scheduling directly, gated by a mandatory diff/reason explanation and a human-approval interrupt before any write. Full detail: `AGENTS.md`.
+A single-user personal scheduling agent: the operator sends a short chat message ("gym moved to 8"), TUCSON proposes a constraint-respecting Google Calendar change, the operator approves with one tap and never audits the arithmetic. Stack: Flutter PWA → Cloud Run (FastAPI + LangGraph, Python) → Google Calendar API v3 + Notion MCP (OAuth) + Firestore (checkpointer/state) + Secret Manager (credentials). No constraint solver — an LLM (Sonnet 5) does scheduling directly, gated by a mandatory diff/reason explanation and a human-approval interrupt before any write. Full detail: `AGENTS.md`.
 
 ## 2. Where things stand right now
 
 - **Step 0 (scaffold plan):** approved, done. See `_dev/ARCHITECTURE.md` (frozen design doc — check `CURRENT_TASK.md` for live status, not this doc's own stale status lines).
 - **Step 1 (skeleton):** complete and deployed. Cloud Run + LangGraph hello-graph + custom Firestore checkpointer (`BaseCheckpointSaver`) + Firebase Auth, all tested against real infra (no mocks — this repo's convention).
-- **Step 2 (read-only Calendar + Notion MCP):** in progress. Notion is verified live; Calendar's existing OAuth grant remains underscoped for `list_calendars`.
+- **Step 2 (read-only Calendar API + Notion MCP):** in progress. Both adapters are verified live; only the `status_query` graph path remains.
 
 **Deployed service:** `https://tucson-engine-ejvokr4jba-uc.a.run.app` — `/health` returns 200, `/chat` requires a Firebase ID token (401 without one, confirmed live). No UI exists yet to obtain a real token, so the fully-authenticated round-trip against the deployed service is still unverified — deliberate, known gap, not urgent.
 
@@ -76,9 +78,7 @@ Notion's consent UI offered no per-page picker — the OAuth token has read/writ
 
 ## 8. The actual next task, in order
 
-1. **Operator re-runs** `python3 scripts/oauth_setup_calendar.py` with its documented broadened scope set and writes the new token to `gcp_refresh_token_1`.
-2. **Verify `CalendarClient`** with the committed code, including `list_calendars`.
-3. **Wire `status_query`** end-to-end per the graph shape in `AGENTS.md` §6 / `_dev/ARCHITECTURE.md` §4. It must return a real Notion empty state until Step 3 creates the Part B stores.
+1. **Wire `status_query`** end-to-end per the graph shape in `AGENTS.md` §6 / `_dev/ARCHITECTURE.md` §4. It must return a real Notion empty state until Step 3 creates the Part B stores.
 
 ## 9. Things NOT to redo / relitigate
 
@@ -87,7 +87,7 @@ These were deliberated and decided — check `DECISIONS.md` for full reasoning b
 - No Terraform for TUCSON (gcloud scripts only).
 - Notion workspace scaffold has no local file — it's read live from Notion.
 - Two-tier model routing (Haiku + Sonnet, no Opus) with a scope-escalation graph, not a fixed intent classifier.
-- MCP transport: official public servers for both Calendar and Notion, not direct API clients.
+- Calendar API v3 is the supported integration for the consumer account; Notion remains on its official hosted MCP server.
 - Notion's workspace-level OAuth grant is accepted, not something to keep trying to narrow.
 - MCP OAuth token lifecycle pattern (§8.2) — build it as specified, don't redesign around the Secret Manager cost concern again, it's already addressed.
 
@@ -95,7 +95,7 @@ These were deliberated and decided — check `DECISIONS.md` for full reasoning b
 
 - `AGENTS.md` — the spec, read in full before any work.
 - `DECISIONS.md` — append-only decision log, dated. Check before any architecture call.
-- `DECISIONS_NEEDED.md` — open questions blocking something. Calendar's broader-scope OAuth re-consent is the only current item.
+- `DECISIONS_NEEDED.md` — resolved questions and any future architecture decisions that cannot be derived from the spec.
 - `CURRENT_TASK.md` — the live status tracker, may be more current than this handoff if work continued after this was written.
 - `_dev/session_log.md` — full dated narrative history, most detail, use when you need "what exactly happened and why" for something this handoff summarized.
 - `_dev/ARCHITECTURE.md` — the frozen Step 0 design doc plus living architecture additions (like §3A, the token lifecycle pattern) added as real decisions land.

@@ -21,12 +21,12 @@ Flutter PWA (mobile-first chat)
         │  HTTPS + Firebase Auth (single user)
         ▼
 Cloud Run  ── LangGraph agent (Python)
-        ├── MCP: Google Calendar   (read/write, write gated by approval)
+        ├── Google Calendar API v3 (read/write, write gated by approval)
         ├── MCP: Notion            (allowlist-scoped to Mission Control > MCV6 > TUCSON — see §4A)
         ├── LLM-driven LETR scheduler (behind a Scheduler interface — see §4)
         └── Firestore (checkpointer, digests, preference log, audit log, version store)
 Cloud Scheduler ── nightly digest job ONLY (no automatic re-plan; re-plans are always manually triggered)
-Secret Manager  ── API keys, MCP credentials
+Secret Manager  ── API keys, OAuth credentials
 ```
 
 **Language decision (CONFIRM BEFORE BUILDING):** LangGraph exists for Python and JS only — there is no Dart implementation. Default plan is **Python engine + Flutter PWA UI**. If the operator prefers one language end-to-end, substitute LangGraph.js. Do not attempt a Dart LangGraph port.
@@ -70,7 +70,7 @@ TUCSON's Notion access is rooted at `Mission Control > MCV6 > TUCSON` and its ne
 | L0 Doctrine | Scheduling process, LETR, energy tiers, caffeine model, rota pattern, rules of engagement | Immutable | System prompt, cached |
 | L1 Strategy | Sauron blueprint, phases, standing order, priorities | Weeks–months | Cached block, refreshed daily from Notion |
 | L2 Project state | Per-project milestones, deliverables, current status | Days | **Compiled nightly** into a compact digest; never raw pages |
-| L3 Live state | Calendar ±14 days, today's actuals | Minutes | Fetched per turn via MCP |
+| L3 Live state | Calendar ±14 days, today's actuals | Minutes | Fetched per turn via Calendar API v3 |
 | L4 Episodic | Rolling situation log: recent changes, deferrals, what slipped and why | Per turn | Appended; last N summarised |
 | L5 Preferences | Every accepted/rejected proposal, distilled periodically into learned rules | Continuous | Cached block |
 
@@ -128,7 +128,7 @@ Flutter PWA, mobile-first, installable, offline-tolerant for reading. Desktop de
 
 0. **Scaffold plan:** repo layout, module boundaries, gcloud provisioning scripts, LangGraph node graph → `_dev/ARCHITECTURE.md`. Stop for approval before any app code.
 1. **Skeleton:** Cloud Run + LangGraph hello-graph + custom Firestore checkpointer + Firebase Auth. Prove the deploy loop end-to-end.
-2. **Read-only:** Calendar + scoped Notion MCP wired (schema read live from the existing Notion workspace, not a local spec); `status_query` works end-to-end. No writes yet. Verify the Notion allowlist blocks an out-of-scope page in a test.
+2. **Read-only:** Calendar API v3 + scoped Notion MCP wired (schema read live from the existing Notion workspace, not a local spec); `status_query` works end-to-end. No writes yet. Verify the Notion allowlist blocks an out-of-scope page in a test.
 3. **Digest job:** nightly L2 compilation from the Milestones DB into the Project Digest page; verify the agent answers project-state questions from digest alone.
 4. **Scheduling core:** LLM-driven LETR placement behind the `Scheduler` interface (§4). Unit-tested against handwritten fixtures: tier-5 rejection, conditional tier-4, shift-day restriction, contiguity for focus work, early-sleep caffeine degradation.
 5. **Propose/approve/commit loop:** interrupt, diff generation with reasons, versioned snapshot, idempotent commit, decision log.

@@ -121,6 +121,20 @@ This keeps write frequency bounded by the access token's 8h lifetime × cold-sta
 
 ---
 
+## 27/08/26 — Use direct Google Calendar API v3 for the consumer account
+
+**Context:** The Calendar MCP Preview server accepted the OAuth grant but rejected tool execution because the Google Cloud project must be enrolled in the Google Workspace Developer Preview Program. The operator uses a consumer Gmail account and has no Workspace tenancy, so that enrollment path is unavailable. The OAuth token itself successfully refreshes and has the Calendar API permissions needed by TUCSON.
+
+**Decision:** Replace the Calendar MCP transport with direct Google Calendar API v3 calls behind the existing `mcp/calendar_client.py` module boundary. Keep Notion on its official hosted MCP server. Enable `calendar-json.googleapis.com` in `infra/00_enable_apis.sh` and retire the unused preview service through the idempotent `infra/06_disable_calendar_mcp.sh`. The direct adapter preserves the graph-facing read operations (`list_calendars`, `list_events`, `get_event`, `search_events`); future writes remain reachable only through `commit_calendar` after the existing approval interrupt.
+
+**Verification:** The committed adapter refreshed the Secret Manager credential, listed 16 calendars, and completed a bounded event query. No calendar data was printed or committed.
+
+**Rejected alternative:** wait for or purchase a Workspace/Preview enrollment solely to use the hosted MCP service. Rejected because Calendar API v3 is a stable, supported direct API for the operator's existing account and the adapter boundary contains the implementation change.
+
+**Files updated:** `mcp/calendar_client.py`, `infra/00_enable_apis.sh`, `infra/06_disable_calendar_mcp.sh`, `scripts/oauth_setup_calendar.py`.
+
+---
+
 ## 26/08/26 — Notion OAuth setup persists credentials directly, and the runtime manages Secret Manager versions
 
 **Context:** A second Notion consent result was copied into a temporary local file and parsed into Secret Manager. The resulting refresh token was rejected by Notion as `invalid_grant: Invalid token format`; its structural shape also differed from the valid Notion token format. Copying bearer credentials through terminal output, chat, or temporary files is both fragile and unnecessary.

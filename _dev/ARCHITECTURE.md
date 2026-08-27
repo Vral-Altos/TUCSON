@@ -1,6 +1,6 @@
 # TUCSON — Architecture (Step 0 Scaffold Plan)
 
-Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar + Notion MCP) is in progress: Notion is verified live, including rotation-safe secret cleanup and raw-payload allowlist enforcement; Calendar OAuth and transport are verified, but Google Workspace Developer Preview project enrollment is still required for hosted tool calls.
+Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar API + Notion MCP) is in progress: both adapters are verified live; only `status_query` wiring remains.
 
 Read alongside: `AGENTS.md` (spec), `DECISIONS.md` (all dated entries — this is the append-only decision log, check it before making any architecture call), `DECISIONS_NEEDED.md` (open items, if any).
 
@@ -52,8 +52,7 @@ TUCSON/                                  (this repo — monorepo, matches Citade
 │   │   │                                 the only implementation of the interface for v1 —
 │   │   │                                 no solver, see DECISIONS.md 25/08/26)
 │   │   ├── mcp/
-│   │   │   ├── calendar_client.py       Google Calendar tool client (official MCP server —
-│   │   │   │                            DECISIONS.md 25/08/26 "MCP transport")
+│   │   │   ├── calendar_client.py       Google Calendar API v3 tool client
 │   │   │   ├── notion_client.py         Notion tool client + allowlist enforcement (§4A, AGENTS.md;
 │   │   │   │                            DECISIONS.md 25/08/26 "MCP transport" + "Notion OAuth
 │   │   │   │                            grant is workspace-level")
@@ -111,16 +110,16 @@ Scripts are numbered for read/run order but each checks current state before act
 |---|---|---|
 | `graph/` | Node wiring, control flow, the interrupt | Contain scheduling logic or MCP calls directly — calls `scheduler/` and `mcp/` |
 | `scheduler/` | LETR placement, candidate generation/ranking | Touch Firestore, MCP, or the graph state directly — takes/returns plain data (Candidate, Constraint) so a future solver can implement the same `interface.py` |
-| `mcp/` | Calendar + Notion I/O, Notion allowlist enforcement | Be called from anywhere except `graph/nodes/` — no direct scheduler→MCP calls |
+| `mcp/` | Calendar API + Notion MCP I/O, Notion allowlist enforcement | Be called from anywhere except `graph/nodes/` — no direct scheduler→integration calls |
 | `checkpointer/` | LangGraph state persistence | Know about scheduling or calendar semantics — it's a generic `BaseCheckpointSaver` |
 | `versioning/` | Calendar snapshots, rollback | Be reachable from anywhere but `commit_calendar`/`log_decision` nodes and the explicit rollback intent route |
 | `cost/` | Token/cost logging | Block a request on write failure — cost logging is best-effort, never gates a user-facing response |
 
-This mirrors AGENTS.md §4's requirement that scheduling logic sit behind `Scheduler` and never leak into graph nodes, and Behaviour 4 (approval gates every write) by making `commit_calendar` the only caller of any Calendar-writing MCP method.
+This mirrors AGENTS.md §4's requirement that scheduling logic sit behind `Scheduler` and never leak into graph nodes, and Behaviour 4 (approval gates every write) by making `commit_calendar` the only caller of any Calendar-writing API method.
 
-### 3A. MCP OAuth token lifecycle (added 26/08/26, see DECISIONS.md)
+### 3A. OAuth token lifecycle (added 26/08/26, revised 27/08/26; see DECISIONS.md)
 
-Both MCP servers are OAuth-only (no service-account grant) — see DECISIONS.md 25/08/26 "MCP transport". `mcp/calendar_client.py` and `mcp/notion_client.py` both need a live access token per call, minted from a durable refresh token. This is trickier than typical because:
+Calendar API v3 and Notion MCP both use user-delegated OAuth (no service-account grant) — see DECISIONS.md. `mcp/calendar_client.py` and `mcp/notion_client.py` both need a live access token per call, minted from a durable refresh token. This is trickier than typical because:
 
 - **Cloud Run is scale-to-zero** (`min-instances=0`) — nothing survives in memory between cold starts, so the refresh token has to be re-read from Secret Manager on every cold start, not cached process-lifetime-only from setup.
 - **Notion rotates its refresh token on every redemption** (Calendar's does not). A discovered-the-hard-way bug: an ad hoc probe script redeemed the Notion refresh token multiple times without persisting the newly-issued token each time; reusing the now-stale value on a later call triggered Notion's reuse-detection and **revoked the entire grant** (`invalid_grant: OAuth grant revoked`). This is why the pattern below is not optional.

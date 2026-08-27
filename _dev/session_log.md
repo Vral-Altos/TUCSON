@@ -140,4 +140,13 @@ Operator then asked to pause and do a full documentation pass + comprehensive ha
 - M scripts/oauth_setup_calendar.py
 - M DECISIONS.md
 - M HANDOFF.md
+
+---
+
+27/08/26 09:30 [FEAT] () `Codex` Completed Step 2 with a deliberately narrow literal `/status` graph. `route_request` refuses unsupported messages rather than pretending the skeleton is a scheduler; valid status commands fetch a bounded 14-day Calendar window and verify the allowlist-scoped Notion root, discard raw Notion content, and return the real no-project-data state until Step 3 creates Milestones and Project Digest. The path is read-only and keeps its turn count through the LangGraph checkpointer. Live invocation through the committed Calendar and Notion clients succeeded without printing source content. Full suite: 19/19 passing.
+- A tucson_engine/src/tucson_engine/graph/nodes/status.py
+- M tucson_engine/src/tucson_engine/graph/build.py
+- M tucson_engine/src/tucson_engine/graph/state.py
+- M tucson_engine/src/tucson_engine/main.py
+- M CURRENT_TASK.md
 - M _dev/session_log.md

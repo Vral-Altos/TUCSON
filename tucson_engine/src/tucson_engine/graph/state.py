@@ -1,4 +1,4 @@
-from typing import TypedDict
+from typing import Any, TypedDict
 
 
 class HelloState(TypedDict):
@@ -10,5 +10,18 @@ class HelloState(TypedDict):
     """
 
     message: str
+    reply: str
+    turn: int
+
+
+class StatusState(TypedDict, total=False):
+    """State required by the narrow Step 2 status-query graph."""
+
+    message: str
+    route: str
+    calendar_events: list[dict[str, Any]]
+    calendar_error: bool
+    project_state_available: bool
+    notion_error: bool
     reply: str
     turn: int

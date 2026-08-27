@@ -4,7 +4,8 @@ from pydantic import BaseModel
 from tucson_engine.auth import require_operator
 from tucson_engine.checkpointer import FirestoreSaver
 from tucson_engine.config import settings
-from tucson_engine.graph import build_hello_graph
+from tucson_engine.graph import build_status_graph
+from tucson_engine.mcp import CalendarClient, NotionClient
 
 app = FastAPI(title="tucson-engine")
 
@@ -19,7 +20,11 @@ def _get_graph():
     global _graph
     if _graph is None:
         saver = FirestoreSaver.from_project(settings.gcp_project, settings.firestore_database)
-        _graph = build_hello_graph(saver)
+        _graph = build_status_graph(
+            saver,
+            calendar=CalendarClient.from_settings(),
+            notion=NotionClient.from_settings(),
+        )
     return _graph
 
 
@@ -41,10 +46,7 @@ async def health() -> dict:
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest, uid: str = Depends(require_operator)) -> ChatResponse:
-    """Step 1 skeleton endpoint — proves the full deploy loop, not real chat.
-
-    Replaced by the real scope-escalation graph entrypoint in later steps.
-    """
+    """Step 2 literal status-query endpoint; all scheduling remains unavailable."""
     config = {"configurable": {"thread_id": req.thread_id}}
     result = await _get_graph().ainvoke({"message": req.message}, config)
     return ChatResponse(reply=result["reply"], turn=result["turn"])

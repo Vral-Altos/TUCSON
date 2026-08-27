@@ -6,7 +6,7 @@ Note: this file previously held unrelated Citadel Exigence/Palisade task trackin
 
 ## Release · Feature · Task
 **Step 1 — Skeleton. COMPLETE (25/08/26).** Cloud Run + LangGraph hello-graph + custom Firestore checkpointer + Firebase Auth, deploy loop proven end-to-end.
-**Step 2 — Read-only Calendar API + Notion MCP. IN PROGRESS (27/08/26).** Shared OAuth token management, Calendar API v3 client, Notion MCP client, and Step 2 boundary tests are implemented and live-verified. `status_query` remains to be wired end-to-end.
+**Step 2 — Read-only Calendar API + Notion MCP. COMPLETE (27/08/26).** Shared OAuth token management, Calendar API v3 client, scoped Notion MCP client, and literal `/status` graph path are implemented and live-verified.
 
 ## Status
 - `tucson_engine/` built: FastAPI app, `FirestoreSaver` (custom `BaseCheckpointSaver`, sync+async), hello-graph, Firebase ID-token auth + single-operator Firestore allowlist gate.
@@ -34,8 +34,9 @@ Note: this file previously held unrelated Citadel Exigence/Palisade task trackin
   - `calendar_client.py` — wrappers for `list_events`, `get_event`, `list_calendars`, and `search_events`.
   - `notion_client.py` — wrappers for `notion-fetch` / `notion-search`, plus a conservative TUCSON allowlist boundary that blocks out-of-scope requests before network I/O and rejects out-of-scope identifiers in responses.
 - **Real integration facts:** Calendar API v3 provides calendar-list and events resources through a stable REST interface; `CalendarClient` preserves the graph-facing operations `list_calendars`, `list_events`, `get_event`, and `search_events`. Notion MCP exposes 28 tools; its read tools are `notion-search` and `notion-fetch`, responses can be SSE-framed, and the transport handles optional sessions. TUCSON root ID is `3c680c8d-827a-8069-915e-f72b3990b121`; only nested `Sauron Blueprint` (`3c680c8d-827a-8078-a1b9-fafda657d6b8`) exists. Part B has been read and defines the future Notion stores.
+- **`/status` is live end-to-end.** Its Step 2 graph routes the literal command through a bounded 14-day Calendar read and a scoped Notion-root reachability check, then answers with live calendar items and the explicit project-data empty state. It discards raw Notion content and performs no writes. Other messages report that scheduling, capture, and undo are not built yet; they are not sent through the former skeleton greeting.
 - `creds/gcp_webclient_1.json` (OAuth web client) and `.env` are gitignored — added `.gitignore` this session.
-- **Verification:** inside `tucson_engine/.venv`, `python -m pytest` passes `15/15`, including OAuth rotation/setup and Notion raw-payload allowlist coverage.
+- **Verification:** inside `tucson_engine/.venv`, `python -m pytest` passes `19/19`, including OAuth rotation/setup, Notion raw-payload allowlist coverage, and status graph routing. A live `/status` invocation through committed Calendar and Notion clients completed without exposing source content.
 
 ## Next task
-1. Wire the Step 2 `status_query` path end-to-end, returning a real Notion empty state until Step 3 creates `Milestones` and `Project Digest`.
+1. Begin Step 3: provision the scoped Notion project stores and build the nightly L2 digest job from `Milestones` into `Project Digest`.

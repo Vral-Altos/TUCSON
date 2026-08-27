@@ -12,6 +12,8 @@ This update supersedes the historical pre-implementation state described below: 
 
 **Update — 27/08/26:** The operator confirmed they use a consumer Gmail account and cannot enroll in the Workspace-only Preview. Calendar MCP was replaced with a direct Calendar API v3 adapter, live-verified by listing 16 calendars and completing a bounded event query. `calendar-json.googleapis.com` is enabled through `infra/00_enable_apis.sh`; Calendar MCP is retired through `infra/06_disable_calendar_mcp.sh`. There is no remaining external Step 2 blocker: wire `status_query` next.
 
+**Update — 27/08/26 (later):** Step 2 is complete. The literal `/status` path is live through the committed Calendar API and scoped Notion clients: it reads a bounded 14-day Calendar window, verifies the TUCSON root is reachable, discards raw Notion content, and reports the real empty project-data state until Step 3 provisions `Milestones` and `Project Digest`. Scheduling, capture, and undo remain explicitly unavailable; there is no fallback skeleton response.
+
 ---
 
 ## 1. What TUCSON is, in one paragraph
@@ -22,7 +24,7 @@ A single-user personal scheduling agent: the operator sends a short chat message
 
 - **Step 0 (scaffold plan):** approved, done. See `_dev/ARCHITECTURE.md` (frozen design doc — check `CURRENT_TASK.md` for live status, not this doc's own stale status lines).
 - **Step 1 (skeleton):** complete and deployed. Cloud Run + LangGraph hello-graph + custom Firestore checkpointer (`BaseCheckpointSaver`) + Firebase Auth, all tested against real infra (no mocks — this repo's convention).
-- **Step 2 (read-only Calendar API + Notion MCP):** in progress. Both adapters are verified live; only the `status_query` graph path remains.
+- **Step 2 (read-only Calendar API + Notion MCP):** complete. Both adapters and literal `/status` are verified live.
 
 **Deployed service:** `https://tucson-engine-ejvokr4jba-uc.a.run.app` — `/health` returns 200, `/chat` requires a Firebase ID token (401 without one, confirmed live). No UI exists yet to obtain a real token, so the fully-authenticated round-trip against the deployed service is still unverified — deliberate, known gap, not urgent.
 
@@ -78,7 +80,7 @@ Notion's consent UI offered no per-page picker — the OAuth token has read/writ
 
 ## 8. The actual next task, in order
 
-1. **Wire `status_query`** end-to-end per the graph shape in `AGENTS.md` §6 / `_dev/ARCHITECTURE.md` §4. It must return a real Notion empty state until Step 3 creates the Part B stores.
+1. **Begin Step 3:** provision the scoped Notion project stores, then compile `Milestones` into a nightly `Project Digest`.
 
 ## 9. Things NOT to redo / relitigate
 

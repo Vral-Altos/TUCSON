@@ -1,6 +1,6 @@
 # TUCSON — Architecture (Step 0 Scaffold Plan)
 
-Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar API + Notion MCP) is in progress: both adapters are verified live; only `status_query` wiring remains.
+Status: **APPROVED (25/08/26) and largely built.** This doc is the frozen Step 0 plan — for live state (what's actually done, deployed, and next) see `CURRENT_TASK.md` and `_dev/session_log.md`, or `HANDOFF.md` at repo root for a full session-transition snapshot. Step 1 (skeleton: Cloud Run + LangGraph + Firestore checkpointer + Firebase Auth) is complete and deployed. Step 2 (read-only Calendar API + Notion MCP) is complete: both adapters and the literal `/status` route are verified live.
 
 Read alongside: `AGENTS.md` (spec), `DECISIONS.md` (all dated entries — this is the append-only decision log, check it before making any architecture call), `DECISIONS_NEEDED.md` (open items, if any).
 

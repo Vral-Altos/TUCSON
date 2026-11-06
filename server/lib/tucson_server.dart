@@ -421,7 +421,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     Future<void> walk(String blockId, String indent, int depth) async {
       for (final b in await notion.children(ws, blockId)) {
         lines.add('$indent${blockLine(b)}');
-        if (b['has_children'] == true && depth < 2 && b['type'] != 'child_page' && b['type'] != 'child_database') {
+        // A table's rows are its children: always read them, however deep.
+        final deeper = depth < 2 || b['type'] == 'table';
+        if (b['has_children'] == true && deeper && b['type'] != 'child_page' && b['type'] != 'child_database') {
           await walk(b['id'] as String, '$indent  ', depth + 1);
         }
         if (lines.length > 1500) return;

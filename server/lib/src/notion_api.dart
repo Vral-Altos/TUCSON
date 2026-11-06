@@ -386,6 +386,7 @@ String blockLine(Map<String, dynamic> block) {
     'paragraph' || 'quote' || 'callout' || 'toggle' => text,
     'code' => '```\n$text\n```',
     'divider' => '---',
+    'table_row' => '| ${[for (final c in (body['cells'] as List? ?? const [])) richText(c)].join(' | ')} |',
     _ => text.isEmpty ? '[$type]' : text,
   };
 }

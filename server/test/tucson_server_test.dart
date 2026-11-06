@@ -328,6 +328,32 @@ void main() {
       expect(dbInfo['type'], 'database');
     });
 
+    test('reads table rows, even in a table nested deep in toggles', () async {
+      Map<String, dynamic> text(String t) => {'plain_text': t};
+      Map<String, dynamic> row(String id, String a, String b) => {
+            'id': id,
+            'type': 'table_row',
+            'table_row': {
+              'cells': [
+                [text(a)],
+                [text(b)],
+              ],
+            },
+          };
+      apis.notionChildren['ssss'] = [
+        {'id': 't1', 'type': 'toggle', 'has_children': true, 'toggle': {'rich_text': [text('Orders')]}},
+      ];
+      apis.notionChildren['t1'] = [
+        {'id': 't2', 'type': 'toggle', 'has_children': true, 'toggle': {'rich_text': [text('Current')]}},
+      ];
+      apis.notionChildren['t2'] = [
+        {'id': 'tb', 'type': 'table', 'has_children': true, 'table': {'table_width': 2}},
+      ];
+      apis.notionChildren['tb'] = [row('r1', 'Rank', 'Project'), row('r2', '1', 'Letterpress')];
+      final page = await ok('notion_read', {'id': 'ssss'});
+      expect(page['content'], 'Orders\n  Current\n    [table]\n      | Rank | Project |\n      | 1 | Letterpress |');
+    });
+
     test('writes beneath the root; refuses everywhere else', () async {
       final created = await ok('notion_create_page', {
         'parentId': 'dbdb', 'title': '06/11 session', 'content': '# Summary\n- moved gym',

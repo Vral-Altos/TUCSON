@@ -67,8 +67,16 @@ class FakeApis {
   final notion = <String, Map<String, dynamic>>{};
   final notionChildren = <String, List<Map<String, dynamic>>>{};
 
-  void addNotionPage(String id, String title, {String? parentPage, String? parentDatabase}) {
+  /// Access tokens → workspace; refresh tokens (single-use) → workspace.
+  final notionTokens = <String, String>{};
+  final notionRefresh = <String, String>{};
+  final usedRefresh = <String>{};
+  int notionRefreshes = 0;
+  bool notionRevoked = false;
+
+  void addNotionPage(String id, String title, {String? parentPage, String? parentDatabase, String ws = 'wsA'}) {
     notion[NotionApi.normalizeId(id)] = {
+      '_ws': ws,
       'object': 'page',
       'id': id,
       'url': 'https://notion.so/$id',
@@ -83,8 +91,9 @@ class FakeApis {
     };
   }
 
-  void addNotionDatabase(String id, String title, {required String parentPage}) {
+  void addNotionDatabase(String id, String title, {required String parentPage, String ws = 'wsA'}) {
     notion[NotionApi.normalizeId(id)] = {
+      '_ws': ws,
       'object': 'database',
       'id': id,
       'title': [{'plain_text': title}],
@@ -119,13 +128,16 @@ class FakeApis {
           (status, reply) = _calendar(req.method, path.substring('/calendar/v3'.length), req.uri.queryParameters,
               body.isEmpty ? null : jsonDecode(body) as Map<String, dynamic>);
         }
+      } else if (path == '/notion/v1/oauth/token') {
+        (status, reply) = _notionToken(req.headers.value('authorization'), jsonDecode(body) as Map<String, dynamic>);
       } else if (path.startsWith('/notion/v1')) {
-        if (req.headers.value('authorization') != 'Bearer secret_notion' ||
-            req.headers.value('notion-version') != NotionApi.version) {
+        final auth = req.headers.value('authorization') ?? '';
+        final ws = notionTokens[auth.replaceFirst('Bearer ', '')];
+        if (ws == null || notionRevoked || req.headers.value('notion-version') != NotionApi.version) {
           status = 401;
           reply = {'message': 'unauthorized'};
         } else {
-          (status, reply) = _notion(req.method, path.substring('/notion/v1'.length),
+          (status, reply) = _notion(ws, req.method, path.substring('/notion/v1'.length),
               body.isEmpty ? null : jsonDecode(body) as Map<String, dynamic>);
         }
       } else {
@@ -208,11 +220,33 @@ class FakeApis {
     return (405, null);
   }
 
-  (int, Object?) _notion(String method, String path, Map<String, dynamic>? body) {
+  (int, Object?) _notionToken(String? auth, Map<String, dynamic> body) {
+    if (auth != 'Basic ${base64.encode(utf8.encode('notion-client:notion-secret'))}') {
+      return (401, {'error': 'invalid_client'});
+    }
+    if (body['grant_type'] != 'refresh_token') return (400, {'error': 'unsupported_grant_type'});
+    final refresh = body['refresh_token'] as String;
+    if (usedRefresh.contains(refresh)) {
+      notionRevoked = true; // Reuse looks like theft: the whole grant goes.
+      return (400, {'error': 'invalid_grant'});
+    }
+    final ws = notionRefresh.remove(refresh);
+    if (ws == null) return (400, {'error': 'invalid_grant'});
+    usedRefresh.add(refresh);
+    notionRefreshes++;
+    final access = 'acc-$ws-$notionRefreshes';
+    final next = 'ref-$ws-$notionRefreshes';
+    notionTokens.removeWhere((_, w) => w == ws);
+    notionTokens[access] = ws;
+    notionRefresh[next] = ws;
+    return (200, {'access_token': access, 'refresh_token': next, 'expires_in': 3600, 'workspace_id': ws});
+  }
+
+  (int, Object?) _notion(String ws, String method, String path, Map<String, dynamic>? body) {
     final parts = path.split('/').where((p) => p.isNotEmpty).toList();
     Map<String, dynamic>? find(String id, String object) {
       final o = notion[NotionApi.normalizeId(id)];
-      return o != null && o['object'] == object ? o : null;
+      return o != null && o['object'] == object && o['_ws'] == ws ? o : null;
     }
     (int, Object?) missing(String id) => (404, {'object': 'error', 'message': 'Could not find $id'});
     switch ((method, parts)) {
@@ -223,7 +257,7 @@ class FakeApis {
         return (200, {
           'results': [
             for (final o in notion.values)
-              if (o['object'] != 'block' && pageTitle(o).toLowerCase().contains(query)) o,
+              if (o['_ws'] == ws && o['object'] != 'block' && pageTitle(o).toLowerCase().contains(query)) o,
           ],
           'has_more': false,
         });
@@ -235,7 +269,7 @@ class FakeApis {
         return o == null ? missing(id) : (200, o);
       case ('GET', ['blocks', final id]):
         final o = notion[NotionApi.normalizeId(id)];
-        return o == null ? missing(id) : (200, o);
+        return o == null || o['_ws'] != ws ? missing(id) : (200, o);
       case ('GET', ['blocks', final id, 'children']):
         return (200, {'results': notionChildren[NotionApi.normalizeId(id)] ?? const [], 'has_more': false});
       case ('PATCH', ['blocks', final id, 'children']):
@@ -246,6 +280,7 @@ class FakeApis {
         final parent = (body!['parent'] as Map).cast<String, dynamic>();
         final nid = 'page${++_seq}';
         notion[nid] = {
+          '_ws': ws,
           'object': 'page',
           'id': nid,
           'url': 'https://notion.so/$nid',
@@ -276,7 +311,7 @@ class FakeApis {
         return (200, {
           'results': [
             for (final o in notion.values)
-              if ((o['parent'] as Map?)?['database_id'] == id) o,
+              if (o['_ws'] == ws && (o['parent'] as Map?)?['database_id'] == id) o,
           ],
           'has_more': false,
         });

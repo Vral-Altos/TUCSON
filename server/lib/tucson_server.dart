@@ -130,11 +130,16 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       _tool('tucson_preferences', 'Learned scheduling rules (not retired unless asked).', {
         'includeRetired': Schema.bool(),
       }, readOnly: true): _preferences,
-      _tool('notion_search', 'Searches the Notion pages and databases shared with TUCSON\'s integration.', {
-        'query': Schema.string(),
+      _tool('notion_workspaces',
+          'The Notion workspaces that granted TUCSON\'s connection, and each one\'s write root (none = read-only).',
+          {}, readOnly: true): _notionWorkspaces,
+      _tool('notion_search',
+          'Searches the Notion pages and databases TUCSON can see, in every connected workspace unless one is named.', {
+        'query': Schema.string(description: 'Text to match in titles; empty lists everything visible.'),
+        'workspace': Schema.string(description: 'Workspace name or id (optional).'),
         'type': Schema.string(description: 'page | database (optional).'),
         'limit': Schema.int(description: 'Default 20.'),
-      }, required: ['query'], readOnly: true): _notionSearch,
+      }, readOnly: true): _notionSearch,
       _tool('notion_read',
           'A page (properties and content as text, with child pages listed) or a database (its schema).', {
         'id': Schema.string(description: 'Page or database id.'),
@@ -146,18 +151,18 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         'limit': Schema.int(description: 'Default 100.'),
       }, required: ['databaseId'], readOnly: true): _notionQuery,
       _tool('notion_create_page',
-          'Creates a page under a page or database beneath the TUCSON root (refused elsewhere).', {
+          'Creates a page under a page or database beneath its workspace\'s write root (refused elsewhere).', {
         'parentId': Schema.string(),
         'title': Schema.string(),
         'content': Schema.string(description: 'Text; # headings, - bullets, [ ] to-dos.'),
         'properties': Schema.object(description: 'Extra Notion API properties for a database row.'),
       }, required: ['parentId', 'title']): _notionCreate,
-      _tool('notion_append', 'Appends text to a page beneath the TUCSON root (refused elsewhere).', {
+      _tool('notion_append', 'Appends text to a page beneath its workspace\'s write root (refused elsewhere).', {
         'pageId': Schema.string(),
         'content': Schema.string(description: 'Text; # headings, - bullets, [ ] to-dos.'),
       }, required: ['pageId', 'content']): _notionAppend,
       _tool('notion_update_properties',
-          'Updates properties of a page beneath the TUCSON root (refused elsewhere). Notion API property values.', {
+          'Updates properties of a page beneath its workspace\'s write root (refused elsewhere). Notion API property values.', {
         'pageId': Schema.string(),
         'properties': Schema.object(),
       }, required: ['pageId', 'properties']): _notionUpdate,
@@ -370,29 +375,42 @@ base class TucsonServer extends MCPServer with ToolsSupport {
 
   // ---- Notion
 
-  Future<Object?> _notionSearch(Map<String, Object?> a) async => [
-    for (final r in await notion.search(_str(a, 'query'), type: a['type'] as String?, limit: _int(a, 'limit', 20, 100)))
-      {
-        'id': r['id'],
-        'type': r['object'],
-        'title': pageTitle(r),
-        'url': r['url'],
-        'lastEdited': r['last_edited_time'],
-      },
-  ];
+  Future<Object?> _notionWorkspaces(Map<String, Object?> a) async {
+    final all = await notion.workspaces();
+    if (all.isEmpty) throw NotConnected(NotionApi.notConnected);
+    return [for (final w in all) {'id': w.id, 'name': w.name, 'writeRoot': w.root}];
+  }
+
+  Future<Object?> _notionSearch(Map<String, Object?> a) async {
+    final only = a['workspace'] is String ? await notion.workspace(a['workspace'] as String) : null;
+    return [
+      for (final r in await notion.search(a['query'] as String? ?? '',
+          type: a['type'] as String?, limit: _int(a, 'limit', 20, 100), only: only))
+        {
+          'id': r.hit['id'],
+          'type': r.hit['object'],
+          'title': pageTitle(r.hit),
+          'workspace': r.ws.name,
+          'url': r.hit['url'],
+          'lastEdited': r.hit['last_edited_time'],
+        },
+    ];
+  }
 
   Future<Object?> _notionRead(Map<String, Object?> a) async {
     final id = _str(a, 'id');
+    final ws = await notion.locate(id);
     Map<String, dynamic> page;
     try {
-      page = await notion.page(id);
+      page = await notion.page(ws, id);
     } on ApiException catch (e) {
       if (e.status != 400 && e.status != 404) rethrow;
-      final db = await notion.database(id);
+      final db = await notion.database(ws, id);
       return {
         'type': 'database',
         'id': db['id'],
         'title': pageTitle(db),
+        'workspace': ws.name,
         'url': db['url'],
         'properties': {
           for (final e in ((db['properties'] as Map?) ?? const {}).entries) e.key: (e.value as Map)['type'],
@@ -401,7 +419,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     }
     final lines = <String>[];
     Future<void> walk(String blockId, String indent, int depth) async {
-      for (final b in await notion.children(blockId)) {
+      for (final b in await notion.children(ws, blockId)) {
         lines.add('$indent${blockLine(b)}');
         if (b['has_children'] == true && depth < 2 && b['type'] != 'child_page' && b['type'] != 'child_database') {
           await walk(b['id'] as String, '$indent  ', depth + 1);
@@ -414,6 +432,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       'type': 'page',
       'id': page['id'],
       'title': pageTitle(page),
+      'workspace': ws.name,
       'url': page['url'],
       'lastEdited': page['last_edited_time'],
       'properties': {
@@ -421,38 +440,47 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           e.key: propertyValue((e.value as Map).cast<String, dynamic>()),
       },
       'content': lines.join('\n'),
-      'writable': await notion.underRoot(id),
+      'writable': await notion.underRoot(ws, id),
     };
   }
 
-  Future<Object?> _notionQuery(Map<String, Object?> a) async => [
-    for (final r in await notion.queryDatabase(_str(a, 'databaseId'),
-        filter: a['filter'], sorts: a['sorts'], limit: _int(a, 'limit', 100, 1000)))
-      {
-        'id': r['id'],
-        'url': r['url'],
-        'lastEdited': r['last_edited_time'],
-        for (final e in ((r['properties'] as Map?) ?? const {}).entries)
-          e.key as String: propertyValue((e.value as Map).cast<String, dynamic>()),
-      },
-  ];
+  Future<Object?> _notionQuery(Map<String, Object?> a) async {
+    final id = _str(a, 'databaseId');
+    final ws = await notion.locate(id);
+    return [
+      for (final r in await notion.queryDatabase(ws, id,
+          filter: a['filter'], sorts: a['sorts'], limit: _int(a, 'limit', 100, 1000)))
+        {
+          'id': r['id'],
+          'url': r['url'],
+          'lastEdited': r['last_edited_time'],
+          for (final e in ((r['properties'] as Map?) ?? const {}).entries)
+            e.key as String: propertyValue((e.value as Map).cast<String, dynamic>()),
+        },
+    ];
+  }
 
-  Future<void> _mustBeUnderRoot(String id) async {
-    if (!await notion.underRoot(id)) {
-      throw ScheduleError('Refused: $id is not the TUCSON root page or beneath it. TUCSON writes only there.');
+  /// The workspace holding [id], when [id] is beneath its write root.
+  Future<NotionWorkspace> _writable(String id) async {
+    final ws = await notion.locate(id);
+    if (!await notion.underRoot(ws, id)) {
+      throw ScheduleError(ws.root == null
+          ? 'Refused: workspace ${ws.name} is read-only for TUCSON (no write root).'
+          : 'Refused: $id is not beneath the write root of ${ws.name}. TUCSON writes only there.');
     }
+    return ws;
   }
 
   Future<Object?> _notionCreate(Map<String, Object?> a) async {
     final parentId = _str(a, 'parentId');
-    await _mustBeUnderRoot(parentId);
+    final ws = await _writable(parentId);
     final title = [
       {'type': 'text', 'text': {'content': _str(a, 'title')}},
     ];
     final extra = (a['properties'] as Map?)?.cast<String, dynamic>() ?? const {};
     Map<String, dynamic> body;
     try {
-      final db = await notion.database(parentId);
+      final db = await notion.database(ws, parentId);
       final titleProp = ((db['properties'] as Map).entries
           .firstWhere((e) => (e.value as Map)['type'] == 'title')).key as String;
       body = {
@@ -467,26 +495,26 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     }
     final content = a['content'] as String?;
     if (content != null) body['children'] = textToBlocks(content).take(100).toList();
-    final page = await notion.createPage(body);
-    return {'id': page['id'], 'url': page['url']};
+    final page = await notion.createPage(ws, body);
+    return {'id': page['id'], 'url': page['url'], 'workspace': ws.name};
   }
 
   Future<Object?> _notionAppend(Map<String, Object?> a) async {
     final id = _str(a, 'pageId');
-    await _mustBeUnderRoot(id);
+    final ws = await _writable(id);
     final blocks = textToBlocks(_str(a, 'content'));
     for (var i = 0; i < blocks.length; i += 100) {
-      await notion.appendChildren(id, blocks.sublist(i, i + 100 > blocks.length ? blocks.length : i + 100));
+      await notion.appendChildren(ws, id, blocks.sublist(i, i + 100 > blocks.length ? blocks.length : i + 100));
     }
     return {'appended': blocks.length};
   }
 
   Future<Object?> _notionUpdate(Map<String, Object?> a) async {
     final id = _str(a, 'pageId');
-    await _mustBeUnderRoot(id);
     final props = a['properties'];
     if (props is! Map) throw const FormatException('properties must be an object');
-    final page = await notion.updatePage(id, props.cast<String, dynamic>());
+    final ws = await _writable(id);
+    final page = await notion.updatePage(ws, id, props.cast<String, dynamic>());
     return {'id': page['id'], 'lastEdited': page['last_edited_time']};
   }
 

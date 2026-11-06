@@ -2,7 +2,7 @@ import 'package:service_mesh/service_mesh.dart';
 
 /// The Secret Manager secret holding TUCSON's credentials, one JSON object.
 /// Terraform creates the container; `tucson_mcp login-calendar` and
-/// `tucson_mcp set-notion` add the values. Never in a file.
+/// `tucson_mcp login-notion` add the values. Never in a file.
 const credentialsSecret = 'tucson-credentials';
 
 /// Keys of the credentials object.
@@ -10,7 +10,11 @@ abstract final class CredentialKeys {
   static const calendarClientId = 'calendarClientId';
   static const calendarClientSecret = 'calendarClientSecret';
   static const calendarRefreshToken = 'calendarRefreshToken';
-  static const notionToken = 'notionToken';
+  static const notionClientId = 'notionClientId';
+  static const notionClientSecret = 'notionClientSecret';
+
+  /// JSON: workspace id → [NotionWorkspace] (tokens, name, write root).
+  static const notionWorkspaces = 'notionWorkspaces';
 }
 
 /// Where the credentials come from: Secret Manager in production, a map in

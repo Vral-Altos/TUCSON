@@ -10,8 +10,10 @@ This repo holds its MCP server.
   (only after the operator approves; all or nothing; refused if an event
   changed since); every commit is a version; `calendar_rollback` restores
   exactly.
-- **Notion REST API** (internal integration): reads what is shared; writes
-  only on the TUCSON root page and beneath it.
+- **Notion REST API** via a public OAuth connection (any workspace; one
+  grant per workspace, single-use refresh tokens stored before use): reads
+  what each workspace shares; writes only beneath that workspace's write
+  root (the TUCSON root in Mission Control; others read-only by default).
 - **Learning log**: overrides and learned preferences.
 - State lives in the platform Firestore (`tucson_proposals`,
   `tucson_versions`, `tucson_overrides`, `tucson_preferences`); credentials
@@ -20,7 +22,9 @@ This repo holds its MCP server.
 One-time setup (operator):
 
     server/build/tucson_mcp login-calendar --client <downloaded-client.json>
-    server/build/tucson_mcp set-notion        # paste the integration token
+    server/build/tucson_mcp login-notion       # once per workspace; secret from
+                                              # NOTION_CONNECTOR_SECRET (Vral_Altos/.env)
+    server/build/tucson_mcp notion-root <workspace> [page-id]   # optional
     server/build/tucson_mcp check
 
 Build: `cd server && dart compile exe bin/tucson_mcp.dart -o build/tucson_mcp`.

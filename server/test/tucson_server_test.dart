@@ -31,7 +31,7 @@ void main() {
     TucsonServer(
       pipe.foreign,
       calendar: CalendarApi(credentials, apiBase: apis.calendarBase, tokenEndpoint: apis.tokenEndpoint),
-      notion: NotionApi(credentials, apiBase: apis.notionBase, root: root),
+      notion: NotionApi(credentials, apiBase: apis.notionBase),
       db: db,
     );
     server = MCPClient(Implementation(name: 'test', version: '0')).connectServer(pipe.local);
@@ -50,8 +50,16 @@ void main() {
       CredentialKeys.calendarClientId: 'client',
       CredentialKeys.calendarClientSecret: 'shh',
       CredentialKeys.calendarRefreshToken: 'refresh-1',
-      CredentialKeys.notionToken: 'secret_notion',
+      CredentialKeys.notionClientId: 'notion-client',
+      CredentialKeys.notionClientSecret: 'notion-secret',
+      CredentialKeys.notionWorkspaces: jsonEncode({
+        'wsA': NotionWorkspace(id: 'wsA', name: 'Mission Control', accessToken: 'acc-wsA-0',
+            refreshToken: 'ref-wsA-0', root: root).toJson(),
+        'wsB': NotionWorkspace(id: 'wsB', name: 'Uni', accessToken: 'acc-wsB-0', refreshToken: 'ref-wsB-0').toJson(),
+      }),
     });
+    apis.notionTokens.addAll({'acc-wsA-0': 'wsA', 'acc-wsB-0': 'wsB'});
+    apis.notionRefresh.addAll({'ref-wsA-0': 'wsA', 'ref-wsB-0': 'wsB'});
   });
 
   tearDown(() async {
@@ -315,11 +323,40 @@ void main() {
       await fails('notion_update_properties', {'pageId': 'ssss', 'properties': {}});
     });
 
+    test('spans workspaces; a workspace without a write root is read-only', () async {
+      apis.addNotionPage('uuuu', 'Uni timetable', ws: 'wsB');
+      final ws = (await ok('notion_workspaces'))['list'] as List;
+      expect({for (final w in ws) w['name']: w['writeRoot']}, {'Mission Control': root, 'Uni': null});
+      final hits = (await ok('notion_search', {'query': ''}))['list'] as List;
+      expect(hits.map((h) => h['workspace']).toSet(), {'Mission Control', 'Uni'});
+      final onlyUni = (await ok('notion_search', {'query': '', 'workspace': 'uni'}))['list'] as List;
+      expect(onlyUni.single['title'], 'Uni timetable');
+      final page = await ok('notion_read', {'id': 'uuuu'});
+      expect(page['workspace'], 'Uni');
+      final refused = await fails('notion_append', {'pageId': 'uuuu', 'content': 'x'});
+      expect(refused['error'], contains('read-only'));
+    });
+
+    test('an expired token is refreshed once, and the rotated refresh token is stored', () async {
+      apis.notionTokens.remove('acc-wsA-0'); // Notion expired it.
+      await ok('notion_read', {'id': 'aaaa'});
+      expect(apis.notionRefreshes, 1);
+      final stored = (jsonDecode(secret.values[CredentialKeys.notionWorkspaces]!) as Map)['wsA'] as Map;
+      expect(stored['refreshToken'], 'ref-wsA-1');
+      expect(stored['accessToken'], 'acc-wsA-1');
+      // Concurrent calls after another expiry still redeem only once.
+      apis.notionTokens.remove('acc-wsA-1');
+      await Future.wait([for (var i = 0; i < 3; i++) ok('notion_read', {'id': 'aaaa'})]);
+      expect(apis.notionRefreshes, 2);
+      expect(apis.notionRevoked, isFalse);
+    });
+
     test('says plainly when Notion is not connected', () async {
       await server.shutdown();
       await connect({});
       final r = await fails('notion_search', {'query': 'x'});
       expect(r['error'], contains('Notion is not connected'));
+      expect((await fails('notion_workspaces'))['error'], contains('login-notion'));
     });
   });
 }

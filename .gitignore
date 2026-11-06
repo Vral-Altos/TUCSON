@@ -27,3 +27,8 @@ tucson_app/.packages
 # Editors
 .vscode/
 .idea/
+
+# TUCSON (Dart rewrite)
+.dart_tool/
+# OAuth client files downloaded for `tucson_mcp login-calendar`.
+*client_secret*.json

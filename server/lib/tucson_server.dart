@@ -1,0 +1,508 @@
+/// TUCSON's MCP server: the operator's Google Calendar (read, propose,
+/// commit, rollback), Notion (read what is shared; write only beneath the
+/// TUCSON root) and TUCSON's override/preference log, for the TUCSON agent
+/// on the Mac and in the cloud. Stdio only; opens no port.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:dart_mcp/server.dart';
+import 'package:service_mesh/service_mesh.dart';
+
+import 'src/calendar_api.dart';
+import 'src/credentials.dart';
+import 'src/http_json.dart';
+import 'src/notion_api.dart';
+import 'src/schedule.dart';
+
+export 'src/calendar_api.dart';
+export 'src/credentials.dart';
+export 'src/http_json.dart';
+export 'src/notion_api.dart';
+export 'src/schedule.dart';
+
+base class TucsonServer extends MCPServer with ToolsSupport {
+  TucsonServer(
+    super.channel, {
+    required this.calendar,
+    required this.notion,
+    required this.db,
+    this.telemetry,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now,
+       schedule = Schedule(calendar, db, clock: clock),
+       super.fromStreamChannel(
+         implementation: Implementation(name: 'tucson', version: '0.1.0'),
+         instructions:
+             "The operator's Google Calendar and Notion, for TUCSON. Calendar "
+             'writes go through calendar_propose (validated, stored, nothing '
+             'written) then calendar_commit only after the operator approves. '
+             'Every commit is a version: calendar_versions and calendar_rollback.',
+       ) {
+    final tools = <Tool, Future<Object?> Function(Map<String, Object?>)>{
+      _tool('calendar_list_calendars', 'The calendars of the operator\'s account (id, name, time zone, access).',
+          {}, readOnly: true): _listCalendars,
+      _tool('calendar_list_events',
+          'Events between timeMin and timeMax (ISO 8601 with offset), recurring events expanded, in start order.',
+          {
+            'timeMin': Schema.string(description: 'Start of the window, e.g. 2026-11-06T00:00:00+08:00.'),
+            'timeMax': Schema.string(description: 'End of the window.'),
+            'calendarIds': Schema.list(items: Schema.string(), description: 'Default: ["primary"].'),
+            'query': Schema.string(description: 'Free-text filter.'),
+          }, required: ['timeMin', 'timeMax'], readOnly: true): _listEvents,
+      _tool('calendar_get_event', 'One event in full.', {
+        'calendarId': Schema.string(description: 'Default primary.'),
+        'eventId': Schema.string(),
+      }, required: ['eventId'], readOnly: true): _getEvent,
+      _tool('calendar_changes_since',
+          'Events created, edited or deleted since a time, each marked byTucson (written by a TUCSON commit) or not '
+          '(the operator, or someone else). Use it to notice manual overrides (§6C).',
+          {
+            'since': Schema.string(description: 'ISO 8601 time.'),
+            'calendarIds': Schema.list(items: Schema.string(), description: 'Default: ["primary"].'),
+          }, required: ['since'], readOnly: true): _changesSince,
+      _tool('calendar_propose',
+          'Validates a set of changes against the live calendar and stores them as one pending proposal. Writes '
+          'NOTHING to the calendar. Returns the proposalId and a diff. Show the operator the diff, why, and the cost; '
+          'commit only after they approve.',
+          {
+            'summary': Schema.string(description: 'One line: what changes.'),
+            'reason': Schema.string(description: 'Why, tied to a constraint, deadline, priority or energy tier.'),
+            'trigger': Schema.string(description: "The operator's message that prompted it."),
+            'changes': Schema.list(
+              description: 'Applied together, in order, all or nothing.',
+              items: Schema.object(properties: {
+                'action': Schema.string(description: 'create | update | delete'),
+                'calendarId': Schema.string(description: 'Default primary.'),
+                'eventId': Schema.string(description: 'For update and delete.'),
+                'event': Schema.object(
+                  description: 'Calendar API event fields. create: summary, start, end (and optional description, '
+                      'location, colorId, transparency, reminders). update: only the fields to change. '
+                      'Times as {"dateTime": "...+08:00", "timeZone": "Asia/Singapore"} or {"date": "YYYY-MM-DD"}.',
+                ),
+                'why': Schema.string(description: 'The reason for this block.'),
+              }, required: ['action']),
+            ),
+          }, required: ['summary', 'reason', 'changes']): _propose,
+      _tool('calendar_commit',
+          'Applies an approved proposal, all or nothing, and records it as a version. Only call it after the operator '
+          'explicitly approved this proposal. Refuses if any event changed since the proposal.',
+          {
+            'proposalId': Schema.string(),
+            'approval': Schema.string(description: "The operator's approving words, quoted."),
+          }, required: ['proposalId', 'approval']): _commit,
+      _tool('calendar_versions', 'Committed schedule versions, newest first: what each changed and why.', {
+        'limit': Schema.int(description: 'Default 20.'),
+      }, readOnly: true): _versions,
+      _tool('calendar_rollback',
+          'Restores the calendar to exactly how it was before a version ("undo the last change"). Roll back several '
+          'versions newest first. The rollback is itself a version. Refuses when the events were changed since, '
+          'unless force (only with the operator\'s say-so).',
+          {
+            'versionId': Schema.string(),
+            'reason': Schema.string(description: "Why, in the operator's words."),
+            'force': Schema.bool(description: 'Overwrite later changes. Default false.'),
+          }, required: ['versionId', 'reason']): _rollback,
+      _tool('tucson_log_override',
+          'Records an override (§6C): the situation, what TUCSON proposed, what the operator did instead, and the '
+          'rationale (stated by them, or inferred).',
+          {
+            'situation': Schema.string(),
+            'proposed': Schema.string(),
+            'actual': Schema.string(),
+            'rationale': Schema.string(),
+            'rationaleSource': Schema.string(description: 'stated | inferred'),
+            'proposalId': Schema.string(),
+          }, required: ['situation', 'proposed', 'actual', 'rationale', 'rationaleSource']): _logOverride,
+      _tool('tucson_overrides', 'Recorded overrides, newest first.', {
+        'limit': Schema.int(description: 'Default 50.'),
+      }, readOnly: true): _overrides,
+      _tool('tucson_set_preference',
+          'Adds or updates a learned scheduling rule. candidate = one data point; confirmed = the operator agreed; '
+          'retired = no longer holds.',
+          {
+            'id': Schema.string(description: 'Existing rule id to update; omit for a new rule.'),
+            'rule': Schema.string(),
+            'evidence': Schema.string(description: 'Override ids or what supports it.'),
+            'status': Schema.string(description: 'candidate | confirmed | retired'),
+          }, required: ['rule', 'status']): _setPreference,
+      _tool('tucson_preferences', 'Learned scheduling rules (not retired unless asked).', {
+        'includeRetired': Schema.bool(),
+      }, readOnly: true): _preferences,
+      _tool('notion_search', 'Searches the Notion pages and databases shared with TUCSON\'s integration.', {
+        'query': Schema.string(),
+        'type': Schema.string(description: 'page | database (optional).'),
+        'limit': Schema.int(description: 'Default 20.'),
+      }, required: ['query'], readOnly: true): _notionSearch,
+      _tool('notion_read',
+          'A page (properties and content as text, with child pages listed) or a database (its schema).', {
+        'id': Schema.string(description: 'Page or database id.'),
+      }, required: ['id'], readOnly: true): _notionRead,
+      _tool('notion_query_database', 'Rows of a Notion database, properties as plain values.', {
+        'databaseId': Schema.string(),
+        'filter': Schema.object(description: 'Notion API filter object (optional).'),
+        'sorts': Schema.list(items: Schema.object(), description: 'Notion API sorts (optional).'),
+        'limit': Schema.int(description: 'Default 100.'),
+      }, required: ['databaseId'], readOnly: true): _notionQuery,
+      _tool('notion_create_page',
+          'Creates a page under a page or database beneath the TUCSON root (refused elsewhere).', {
+        'parentId': Schema.string(),
+        'title': Schema.string(),
+        'content': Schema.string(description: 'Text; # headings, - bullets, [ ] to-dos.'),
+        'properties': Schema.object(description: 'Extra Notion API properties for a database row.'),
+      }, required: ['parentId', 'title']): _notionCreate,
+      _tool('notion_append', 'Appends text to a page beneath the TUCSON root (refused elsewhere).', {
+        'pageId': Schema.string(),
+        'content': Schema.string(description: 'Text; # headings, - bullets, [ ] to-dos.'),
+      }, required: ['pageId', 'content']): _notionAppend,
+      _tool('notion_update_properties',
+          'Updates properties of a page beneath the TUCSON root (refused elsewhere). Notion API property values.', {
+        'pageId': Schema.string(),
+        'properties': Schema.object(),
+      }, required: ['pageId', 'properties']): _notionUpdate,
+    };
+    tools.forEach((tool, handler) => registerTool(tool, _wrap(tool.name, handler)));
+  }
+
+  final CalendarApi calendar;
+  final NotionApi notion;
+  final Firestore db;
+  final Schedule schedule;
+  final Telemetry? telemetry;
+  final DateTime Function() _clock;
+
+  static Tool _tool(String name, String description, Map<String, Schema> properties,
+          {List<String>? required, bool readOnly = false}) =>
+      Tool(
+        name: name,
+        description: description,
+        inputSchema: Schema.object(properties: properties, required: required),
+        annotations: ToolAnnotations(readOnlyHint: readOnly, destructiveHint: !readOnly),
+      );
+
+  /// Turns results and known failures into tool results; logs each call.
+  Future<CallToolResult> Function(CallToolRequest) _wrap(
+    String tool,
+    Future<Object?> Function(Map<String, Object?>) handler,
+  ) => (request) async {
+    final started = DateTime.now();
+    CallToolResult result;
+    try {
+      result = _json(await handler(request.arguments ?? const {}));
+    } on ScheduleError catch (e) {
+      result = _error({'error': e.message, 'details': ?e.details});
+    } on NotConnected catch (e) {
+      result = _error({'error': e.message});
+    } on ApiException catch (e) {
+      result = _error({'error': e.message});
+    } on FormatException catch (e) {
+      result = _error({'error': 'Bad input: ${e.message}'});
+    } catch (e) {
+      telemetry?.error('tools', '$tool failed', {'tool': tool, 'error': '$e'});
+      telemetry?.count('tool_errors');
+      await telemetry?.flush();
+      rethrow;
+    }
+    final failed = result.isError ?? false;
+    telemetry?.log(failed ? Severity.warning : Severity.info, 'tools', '$tool${failed ? ' returned an error' : ''}', {
+      'tool': tool,
+      'durationMs': DateTime.now().difference(started).inMilliseconds,
+    });
+    telemetry?.count('tool_calls');
+    await telemetry?.flush();
+    return result;
+  };
+
+  static String _str(Map<String, Object?> a, String key, {String? or}) {
+    final v = a[key];
+    if (v is String && v.isNotEmpty) return v;
+    if (or != null) return or;
+    throw FormatException('$key is required');
+  }
+
+  static DateTime _time(Map<String, Object?> a, String key) {
+    final t = DateTime.tryParse(_str(a, key));
+    if (t == null) throw FormatException('$key is not an ISO 8601 time');
+    return t;
+  }
+
+  static List<String> _calendars(Map<String, Object?> a) {
+    final ids = [for (final x in (a['calendarIds'] as List? ?? const [])) '$x'];
+    return ids.isEmpty ? const ['primary'] : ids;
+  }
+
+  static int _int(Map<String, Object?> a, String key, int fallback, int max) =>
+      ((a[key] as num?)?.toInt() ?? fallback).clamp(1, max);
+
+  static Map<String, Object?> _brief(Map<String, dynamic> e) => {
+    'id': e['id'],
+    'summary': e['summary'],
+    'start': e['start'],
+    'end': e['end'],
+    'status': ?(e['status'] == 'confirmed' ? null : e['status']),
+    'location': ?e['location'],
+    'description': ?e['description'],
+    'transparency': ?e['transparency'],
+    'recurringEventId': ?e['recurringEventId'],
+    'colorId': ?e['colorId'],
+  };
+
+  // ---- Calendar
+
+  Future<Object?> _listCalendars(Map<String, Object?> a) async => [
+    for (final c in await calendar.listCalendars())
+      {
+        'id': c['id'],
+        'name': c['summaryOverride'] ?? c['summary'],
+        'timeZone': c['timeZone'],
+        'accessRole': c['accessRole'],
+        'primary': c['primary'] == true,
+      },
+  ];
+
+  Future<Object?> _listEvents(Map<String, Object?> a) async {
+    final min = _time(a, 'timeMin');
+    final max = _time(a, 'timeMax');
+    if (!max.isAfter(min)) throw const FormatException('timeMax must be after timeMin');
+    if (max.difference(min) > const Duration(days: 62)) {
+      throw const FormatException('the window is at most 62 days');
+    }
+    return {
+      for (final id in _calendars(a))
+        id: [
+          for (final e in await calendar.listEvents(id, timeMin: min, timeMax: max, query: a['query'] as String?))
+            _brief(e),
+        ],
+    };
+  }
+
+  Future<Object?> _getEvent(Map<String, Object?> a) async {
+    final id = _str(a, 'calendarId', or: 'primary');
+    final e = await calendar.getEvent(id, _str(a, 'eventId'));
+    if (e == null) throw ScheduleError('No event ${a['eventId']} on $id.');
+    return e;
+  }
+
+  Future<Object?> _changesSince(Map<String, Object?> a) async {
+    final since = _time(a, 'since');
+    final own = await schedule.ownWrites();
+    return {
+      for (final id in _calendars(a))
+        id: [
+          for (final e in await calendar.listEvents(id, updatedMin: since, showDeleted: true))
+            {
+              ..._brief(e),
+              'updated': e['updated'],
+              'byTucson': own.etags.contains(e['etag']) ||
+                  (e['status'] == 'cancelled' && own.deleted.contains(e['id'])),
+            },
+        ],
+    };
+  }
+
+  Future<Object?> _propose(Map<String, Object?> a) async {
+    final changes = a['changes'];
+    if (changes is! List) throw const FormatException('changes must be a list');
+    return schedule.propose(
+      summary: _str(a, 'summary'),
+      reason: _str(a, 'reason'),
+      trigger: a['trigger'] as String?,
+      changes: [for (final c in changes) Change.fromJson((c as Map).cast<String, dynamic>())],
+    );
+  }
+
+  Future<Object?> _commit(Map<String, Object?> a) =>
+      schedule.commit(_str(a, 'proposalId'), approval: _str(a, 'approval'));
+
+  Future<Object?> _versions(Map<String, Object?> a) => schedule.versions(limit: _int(a, 'limit', 20, 200));
+
+  Future<Object?> _rollback(Map<String, Object?> a) =>
+      schedule.rollback(_str(a, 'versionId'), reason: _str(a, 'reason'), force: a['force'] == true);
+
+  // ---- The override and preference log
+
+  Future<Object?> _logOverride(Map<String, Object?> a) async {
+    final source = _str(a, 'rationaleSource');
+    if (source != 'stated' && source != 'inferred') throw const FormatException('rationaleSource: stated | inferred');
+    final doc = await db.add(TucsonCollections.overrides, {
+      'situation': _str(a, 'situation'),
+      'proposed': _str(a, 'proposed'),
+      'actual': _str(a, 'actual'),
+      'rationale': _str(a, 'rationale'),
+      'rationaleSource': source,
+      'proposalId': ?a['proposalId'] as String?,
+      'at': _clock(),
+    });
+    return {'overrideId': doc.id};
+  }
+
+  Future<Object?> _overrides(Map<String, Object?> a) async {
+    final docs = await db.list(TucsonCollections.overrides);
+    docs.sort((x, y) => (y.data['at'] as DateTime).compareTo(x.data['at'] as DateTime));
+    return [for (final d in docs.take(_int(a, 'limit', 50, 500))) {'id': d.id, ...d.data}];
+  }
+
+  Future<Object?> _setPreference(Map<String, Object?> a) async {
+    final status = _str(a, 'status');
+    if (!const {'candidate', 'confirmed', 'retired'}.contains(status)) {
+      throw const FormatException('status: candidate | confirmed | retired');
+    }
+    final data = {
+      'rule': _str(a, 'rule'),
+      'status': status,
+      'evidence': ?a['evidence'] as String?,
+      'updatedAt': _clock(),
+    };
+    final id = a['id'] as String?;
+    if (id == null) return {'id': (await db.add(TucsonCollections.preferences, data)).id};
+    if (id.contains('/') || await db.get('${TucsonCollections.preferences}/$id') == null) {
+      throw ScheduleError('No preference "$id".');
+    }
+    await db.set('${TucsonCollections.preferences}/$id', data, mask: data.keys.toList());
+    return {'id': id};
+  }
+
+  Future<Object?> _preferences(Map<String, Object?> a) async => [
+    for (final d in await db.list(TucsonCollections.preferences))
+      if (a['includeRetired'] == true || d.data['status'] != 'retired') {'id': d.id, ...d.data},
+  ];
+
+  // ---- Notion
+
+  Future<Object?> _notionSearch(Map<String, Object?> a) async => [
+    for (final r in await notion.search(_str(a, 'query'), type: a['type'] as String?, limit: _int(a, 'limit', 20, 100)))
+      {
+        'id': r['id'],
+        'type': r['object'],
+        'title': pageTitle(r),
+        'url': r['url'],
+        'lastEdited': r['last_edited_time'],
+      },
+  ];
+
+  Future<Object?> _notionRead(Map<String, Object?> a) async {
+    final id = _str(a, 'id');
+    Map<String, dynamic> page;
+    try {
+      page = await notion.page(id);
+    } on ApiException catch (e) {
+      if (e.status != 400 && e.status != 404) rethrow;
+      final db = await notion.database(id);
+      return {
+        'type': 'database',
+        'id': db['id'],
+        'title': pageTitle(db),
+        'url': db['url'],
+        'properties': {
+          for (final e in ((db['properties'] as Map?) ?? const {}).entries) e.key: (e.value as Map)['type'],
+        },
+      };
+    }
+    final lines = <String>[];
+    Future<void> walk(String blockId, String indent, int depth) async {
+      for (final b in await notion.children(blockId)) {
+        lines.add('$indent${blockLine(b)}');
+        if (b['has_children'] == true && depth < 2 && b['type'] != 'child_page' && b['type'] != 'child_database') {
+          await walk(b['id'] as String, '$indent  ', depth + 1);
+        }
+        if (lines.length > 1500) return;
+      }
+    }
+    await walk(id, '', 0);
+    return {
+      'type': 'page',
+      'id': page['id'],
+      'title': pageTitle(page),
+      'url': page['url'],
+      'lastEdited': page['last_edited_time'],
+      'properties': {
+        for (final e in ((page['properties'] as Map?) ?? const {}).entries)
+          e.key: propertyValue((e.value as Map).cast<String, dynamic>()),
+      },
+      'content': lines.join('\n'),
+      'writable': await notion.underRoot(id),
+    };
+  }
+
+  Future<Object?> _notionQuery(Map<String, Object?> a) async => [
+    for (final r in await notion.queryDatabase(_str(a, 'databaseId'),
+        filter: a['filter'], sorts: a['sorts'], limit: _int(a, 'limit', 100, 1000)))
+      {
+        'id': r['id'],
+        'url': r['url'],
+        'lastEdited': r['last_edited_time'],
+        for (final e in ((r['properties'] as Map?) ?? const {}).entries)
+          e.key as String: propertyValue((e.value as Map).cast<String, dynamic>()),
+      },
+  ];
+
+  Future<void> _mustBeUnderRoot(String id) async {
+    if (!await notion.underRoot(id)) {
+      throw ScheduleError('Refused: $id is not the TUCSON root page or beneath it. TUCSON writes only there.');
+    }
+  }
+
+  Future<Object?> _notionCreate(Map<String, Object?> a) async {
+    final parentId = _str(a, 'parentId');
+    await _mustBeUnderRoot(parentId);
+    final title = [
+      {'type': 'text', 'text': {'content': _str(a, 'title')}},
+    ];
+    final extra = (a['properties'] as Map?)?.cast<String, dynamic>() ?? const {};
+    Map<String, dynamic> body;
+    try {
+      final db = await notion.database(parentId);
+      final titleProp = ((db['properties'] as Map).entries
+          .firstWhere((e) => (e.value as Map)['type'] == 'title')).key as String;
+      body = {
+        'parent': {'database_id': parentId},
+        'properties': {...extra, titleProp: {'title': title}},
+      };
+    } on ApiException {
+      body = {
+        'parent': {'page_id': parentId},
+        'properties': {'title': {'title': title}},
+      };
+    }
+    final content = a['content'] as String?;
+    if (content != null) body['children'] = textToBlocks(content).take(100).toList();
+    final page = await notion.createPage(body);
+    return {'id': page['id'], 'url': page['url']};
+  }
+
+  Future<Object?> _notionAppend(Map<String, Object?> a) async {
+    final id = _str(a, 'pageId');
+    await _mustBeUnderRoot(id);
+    final blocks = textToBlocks(_str(a, 'content'));
+    for (var i = 0; i < blocks.length; i += 100) {
+      await notion.appendChildren(id, blocks.sublist(i, i + 100 > blocks.length ? blocks.length : i + 100));
+    }
+    return {'appended': blocks.length};
+  }
+
+  Future<Object?> _notionUpdate(Map<String, Object?> a) async {
+    final id = _str(a, 'pageId');
+    await _mustBeUnderRoot(id);
+    final props = a['properties'];
+    if (props is! Map) throw const FormatException('properties must be an object');
+    final page = await notion.updatePage(id, props.cast<String, dynamic>());
+    return {'id': page['id'], 'lastEdited': page['last_edited_time']};
+  }
+
+  static CallToolResult _json(Object? value) => CallToolResult(content: [
+    TextContent(text: const JsonEncoder.withIndent(' ').convert(_plain(value))),
+  ]);
+
+  static CallToolResult _error(Object value) => CallToolResult(
+    content: [TextContent(text: const JsonEncoder.withIndent(' ').convert(_plain(value)))],
+    isError: true,
+  );
+
+  static Object? _plain(Object? v) => switch (v) {
+    DateTime t => t.toUtc().toIso8601String(),
+    Map m => {for (final e in m.entries) '${e.key}': _plain(e.value)},
+    Iterable l => [for (final x in l) _plain(x)],
+    _ => v,
+  };
+}

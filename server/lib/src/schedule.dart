@@ -15,9 +15,10 @@ abstract final class TucsonCollections {
 }
 
 /// Fields Calendar sets itself; dropped before writing a snapshot back.
+/// `sequence` only moves forward: an old snapshot's value is refused (400).
 const _readOnly = {
   'kind', 'etag', 'htmlLink', 'created', 'updated', 'creator', 'organizer',
-  'hangoutLink', 'privateCopy', 'locked',
+  'hangoutLink', 'privateCopy', 'locked', 'sequence',
 };
 
 Map<String, dynamic> writable(Map<String, dynamic> event, {bool forInsert = false}) => {
@@ -26,6 +27,18 @@ Map<String, dynamic> writable(Map<String, dynamic> event, {bool forInsert = fals
         e.key == 'recurringEventId' || e.key == 'originalStartTime')))
       e.key: e.value,
 };
+
+/// Whether two snapshots of an event say the same thing, ignoring what
+/// Calendar sets itself (so an event put back exactly by a rollback is not a
+/// later edit).
+bool _sameContent(Map<String, dynamic> a, Map<String, dynamic> b) =>
+    _canonical(writable(a)) == _canonical(writable(b));
+
+String _canonical(Object? v) => switch (v) {
+      Map() => '{${(v.keys.map((k) => '$k').toList()..sort()).map((k) => '${jsonEncode(k)}:${_canonical(v[k])}').join(',')}}',
+      List() => '[${v.map(_canonical).join(',')}]',
+      _ => jsonEncode(v),
+    };
 
 /// One change of a proposal, as the agent sends it.
 class Change {
@@ -330,10 +343,10 @@ class Schedule {
       if (e['action'] == 'delete') {
         if (alive) conflicts.add('${e['eventId']} was deleted by this version but exists again.');
       } else {
-        final after = (jsonDecode(e['after'] as String) as Map)['etag'];
+        final after = (jsonDecode(e['after'] as String) as Map).cast<String, dynamic>();
         if (!alive) {
           conflicts.add('${e['eventId']} has been deleted since.');
-        } else if (now['etag'] != after) {
+        } else if (now['etag'] != after['etag'] && !_sameContent(now, after)) {
           conflicts.add('${e['eventId']} was edited since (now ${describe(now)}).');
         }
       }

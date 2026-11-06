@@ -48,6 +48,7 @@ class FakeApis {
       'start': {'dateTime': start},
       'end': {'dateTime': end},
       'status': 'confirmed',
+      'sequence': 0,
       'etag': '"$id-${++_seq}"',
       'updated': DateTime.now().toUtc().toIso8601String(),
     };
@@ -175,7 +176,11 @@ class FakeApis {
         return (500, {'error': {'message': 'backend error'}});
       }
     }
-    Map<String, dynamic> touch(Map<String, dynamic> e) {
+    // Like Calendar: a write may not carry a sequence below the current one.
+    bool staleSequence(Map<String, dynamic> e) =>
+        body?['sequence'] is int && (body!['sequence'] as int) < ((e['sequence'] as int?) ?? 0);
+    Map<String, dynamic> touch(Map<String, dynamic> e, {int? was}) {
+      e['sequence'] = (was ?? (e['sequence'] as int?) ?? -1) + 1;
       e['etag'] = '"${e['id']}-${++_seq}"';
       e['updated'] = DateTime.now().toUtc().toIso8601String();
       return e;
@@ -194,7 +199,7 @@ class FakeApis {
       case ('POST', null):
         final nid = 'ev${++_seq}';
         final e = <String, dynamic>{...body!, 'id': nid, 'status': body['status'] ?? 'confirmed'};
-        cal[nid] = touch(e);
+        cal[nid] = touch(e, was: -1);
         return (200, e);
       case ('GET', final String id):
         final e = cal[id];
@@ -202,13 +207,16 @@ class FakeApis {
       case ('PATCH', final String id):
         final e = cal[id];
         if (e == null || e['status'] == 'cancelled') return (404, {'error': {'message': 'Not Found'}});
+        if (staleSequence(e)) return (400, {'error': {'message': 'Invalid sequence value.'}});
+        final was = e['sequence'] as int?;
         e.addAll(body!);
-        return (200, touch(e));
+        return (200, touch(e, was: was));
       case ('PUT', final String id):
         final e = cal[id];
         if (e == null) return (404, {'error': {'message': 'Not Found'}});
+        if (staleSequence(e)) return (400, {'error': {'message': 'Invalid sequence value.'}});
         final replaced = <String, dynamic>{...body!, 'id': id};
-        cal[id] = touch(replaced);
+        cal[id] = touch(replaced, was: e['sequence'] as int?);
         return (200, replaced);
       case ('DELETE', final String id):
         final e = cal[id];

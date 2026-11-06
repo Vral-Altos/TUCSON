@@ -244,6 +244,28 @@ void main() {
       expect(event(a['id'] as String)['summary'], 'Deep work');
     });
 
+    test('an event put back exactly is not a later edit: undo a move, then the create', () async {
+      final p1 = await ok('calendar_propose', {
+        'summary': 's', 'reason': 'r',
+        'changes': [{'action': 'create', 'event': {'summary': 'Test',
+          'start': {'dateTime': '2026-11-21T02:00:00+08:00'}, 'end': {'dateTime': '2026-11-21T02:30:00+08:00'}}}],
+      });
+      final v1 = await ok('calendar_commit', {'proposalId': p1['proposalId'], 'approval': 'ok'});
+      final id = (v1['applied'] as List).single['eventId'] as String;
+      final p2 = await ok('calendar_propose', {
+        'summary': 's', 'reason': 'r',
+        'changes': [{'action': 'update', 'eventId': id, 'event': {
+          'start': {'dateTime': '2026-11-21T03:00:00+08:00'}, 'end': {'dateTime': '2026-11-21T03:30:00+08:00'}}}],
+      });
+      final v2 = await ok('calendar_commit', {'proposalId': p2['proposalId'], 'approval': 'ok'});
+      // The create cannot be undone while the move stands.
+      await fails('calendar_rollback', {'versionId': v1['versionId'], 'reason': 'undo'});
+      await ok('calendar_rollback', {'versionId': v2['versionId'], 'reason': 'undo move'});
+      expect(event(id)['start'], {'dateTime': '2026-11-21T02:00:00+08:00'});
+      await ok('calendar_rollback', {'versionId': v1['versionId'], 'reason': 'undo create'});
+      expect(event(id)['status'], 'cancelled');
+    });
+
     test('changes_since tells TUCSON\'s edits from the operator\'s', () async {
       final since = DateTime.now().toUtc().subtract(const Duration(seconds: 1)).toIso8601String();
       final a = apis.addEvent('A', '2026-11-06T09:00:00+08:00', '2026-11-06T10:00:00+08:00');

@@ -11,9 +11,11 @@ import 'package:tucson_server/tucson_server.dart';
 /// `tucson_mcp` — TUCSON's MCP server over stdio (no arguments), plus the
 /// operator's one-time credential commands:
 ///
-///   tucson_mcp login-calendar --client `oauth-client.json`
-///       Google consent in the browser (loopback + PKCE); stores the client
-///       and refresh token in Secret Manager. The JSON file is not copied.
+///   tucson_mcp login-calendar
+///       Google consent in the browser (loopback + PKCE) with the Desktop
+///       OAuth client in vral-altos; the client secret comes from
+///       `GCP_DESKTOP_CLIENT_SECRET` (environment, else `$VA_ROOT/.env`).
+///       Stores the client and refresh token in Secret Manager.
 ///   tucson_mcp login-notion [--root PAGE_ID]
 ///       Notion consent in the browser for one workspace (repeat per
 ///       workspace). The client secret comes from `NOTION_CONNECTOR_SECRET`
@@ -49,9 +51,7 @@ Future<void> main(List<String> args) async {
         telemetry: Telemetry(source: 'tucson-mcp', db: db),
       );
     case 'login-calendar':
-      final i = args.indexOf('--client');
-      if (i < 0 || i + 1 >= args.length) _fail('usage: tucson_mcp login-calendar --client <oauth-client.json>');
-      await _loginCalendar(credentials, File(args[i + 1]));
+      await _loginCalendar(credentials);
       exit(0);
     case 'login-notion':
       final i = args.indexOf('--root');
@@ -103,12 +103,12 @@ String _random(int bytes) {
   return base64Url.encode([for (var i = 0; i < bytes; i++) r.nextInt(256)]).replaceAll('=', '');
 }
 
-Future<void> _loginCalendar(Credentials credentials, File clientFile) async {
-  final json = jsonDecode(await clientFile.readAsString()) as Map<String, dynamic>;
-  final client = (json['installed'] ?? json['web']) as Map<String, dynamic>?;
-  final id = client?['client_id'] as String?;
-  final secret = client?['client_secret'] as String?;
-  if (id == null || secret == null) _fail('Not an OAuth client file (no installed/web client_id and client_secret).');
+/// The Desktop OAuth client in vral-altos (Google Auth Platform).
+const _calendarClientId = '869655882631-kj697ls7p9fc0pvl5rl1bt750pfptas0.apps.googleusercontent.com';
+
+Future<void> _loginCalendar(Credentials credentials) async {
+  const id = _calendarClientId;
+  final secret = _envSecret('GCP_DESKTOP_CLIENT_SECRET');
 
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final redirect = 'http://127.0.0.1:${server.port}';
@@ -142,7 +142,8 @@ Future<void> _loginCalendar(Credentials credentials, File clientFile) async {
       good ? code.complete(q['code']) : code.completeError(StateError('consent failed: ${q['error']}'));
     }
   });
-  final authCode = await code.future.timeout(const Duration(minutes: 5));
+  final authCode = await code.future.timeout(const Duration(minutes: 15),
+      onTimeout: () => _fail('No answer from Google within 15 minutes; nothing was stored.'));
   await sub.cancel();
   await server.close(force: true);
 
@@ -174,29 +175,30 @@ const _notionClientId = '410d872b-594c-81dc-b9b9-003791526a29';
 const _notionPort = 8765;
 const _notionRedirect = 'http://localhost:$_notionPort/notion/callback';
 
-String? _notionSecret() {
-  final env = Platform.environment['NOTION_CONNECTOR_SECRET'];
+/// A secret from the environment, else from `$VA_ROOT/.env`; never stored in
+/// a file by this tool.
+String _envSecret(String key) {
+  final env = Platform.environment[key];
   if (env != null && env.isNotEmpty) return env;
   final root = Platform.environment['VA_ROOT'] ??
       '${Platform.environment['HOME']}/Downloads/Shelves/VSCode/Repositories/Vral_Altos';
   final file = File('$root/.env');
-  if (!file.existsSync()) return null;
-  for (final line in file.readAsLinesSync()) {
-    final m = RegExp(r'^\s*NOTION_CONNECTOR_SECRET\s*=\s*(.*?)\s*$').firstMatch(line);
-    if (m != null) {
+  if (file.existsSync()) {
+    for (final line in file.readAsLinesSync()) {
+      final m = RegExp('^\\s*${RegExp.escape(key)}\\s*=\\s*(.*?)\\s*\$').firstMatch(line);
+      if (m == null) continue;
       var v = m[1]!;
       if (v.length >= 2 && (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'"))) {
         v = v.substring(1, v.length - 1);
       }
-      return v;
+      if (v.isNotEmpty) return v;
     }
   }
-  return null;
+  _fail('$key is not set (environment or Vral_Altos/.env).');
 }
 
 Future<void> _loginNotion(Credentials credentials, NotionApi notion, {String? root}) async {
-  final secret = _notionSecret();
-  if (secret == null) _fail('NOTION_CONNECTOR_SECRET is not set (environment or Vral_Altos/.env).');
+  final secret = _envSecret('NOTION_CONNECTOR_SECRET');
   final client = {CredentialKeys.notionClientId: _notionClientId, CredentialKeys.notionClientSecret: secret};
 
   // localhost may resolve to either loopback address: listen on both.

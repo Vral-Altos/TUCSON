@@ -21,7 +21,7 @@ This repo holds its MCP server.
 
 One-time setup (operator):
 
-    server/build/tucson_mcp login-calendar --client <downloaded-client.json>
+    server/build/tucson_mcp login-calendar   # secret: GCP_DESKTOP_CLIENT_SECRET in .env
     server/build/tucson_mcp login-notion       # once per workspace; secret from
                                               # NOTION_CONNECTOR_SECRET (Vral_Altos/.env)
     server/build/tucson_mcp notion-root <workspace> [page-id]   # optional

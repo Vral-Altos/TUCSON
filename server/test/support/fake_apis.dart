@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:service_mesh/service_mesh.dart';
 import 'package:tucson_server/tucson_server.dart';
 
 class MemoryCredentials implements CredentialSource {

@@ -7,7 +7,6 @@ environment:
   sdk: ^3.9.0
 
 dependencies:
-  crypto: ^3.0.6
   dart_mcp: ^0.5.2
   service_mesh:
     path: ../../../meshes/service_mesh

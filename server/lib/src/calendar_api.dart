@@ -1,5 +1,6 @@
+import 'package:service_mesh/service_mesh.dart';
+
 import 'credentials.dart';
-import 'http_json.dart';
 
 /// Google Calendar API v3 (https://developers.google.com/calendar/api/v3/reference)
 /// for the operator's own account, with a user OAuth refresh token.
@@ -9,59 +10,27 @@ class CalendarApi {
     Uri? apiBase,
     Uri? tokenEndpoint,
   }) : _api = JsonHttp(apiBase ?? Uri.parse('https://www.googleapis.com/calendar/v3')),
-       _token = JsonHttp(tokenEndpoint ?? Uri.parse('https://oauth2.googleapis.com/token'));
+       _tokens = GoogleUserTokens(
+         credentials,
+         clientIdKey: CredentialKeys.calendarClientId,
+         clientSecretKey: CredentialKeys.calendarClientSecret,
+         refreshTokenKey: CredentialKeys.calendarRefreshToken,
+         notConnected: notConnected,
+         relogin: 'tucson_mcp login-calendar',
+         tokenEndpoint: tokenEndpoint,
+       );
 
   final Credentials credentials;
   final JsonHttp _api;
-  final JsonHttp _token;
-  String? _accessToken;
-  DateTime _expiry = DateTime.fromMillisecondsSinceEpoch(0);
+  final GoogleUserTokens _tokens;
 
   static const notConnected =
       'Google Calendar is not connected: no OAuth credentials in Secret Manager '
       '(tucson-credentials). The operator runs `tucson_mcp login-calendar`.';
 
-  /// A fresh access token, redeeming the refresh token when needed. A
-  /// rotated refresh token (Google rarely rotates) is stored before use.
-  Future<String> accessToken({bool force = false}) async {
-    if (!force && _accessToken != null && DateTime.now().isBefore(_expiry)) return _accessToken!;
-    final c = await credentials.values(fresh: force);
-    final id = c[CredentialKeys.calendarClientId];
-    final secret = c[CredentialKeys.calendarClientSecret];
-    final refresh = c[CredentialKeys.calendarRefreshToken];
-    if (id == null || secret == null || refresh == null) throw NotConnected(notConnected);
-    final r = await _token.send('POST', _token.base, form: Uri(queryParameters: {
-      'client_id': id,
-      'client_secret': secret,
-      'refresh_token': refresh,
-      'grant_type': 'refresh_token',
-    }).query);
-    if (!r.ok) {
-      final error = r.json['error'];
-      throw ApiException(r.status,
-          'Google token refresh failed ($error). If it is invalid_grant, the consent was '
-          'revoked or expired; the operator runs `tucson_mcp login-calendar` again.');
-    }
-    final rotated = r.json['refresh_token'] as String?;
-    if (rotated != null && rotated != refresh) {
-      await credentials.update((v) => v[CredentialKeys.calendarRefreshToken] = rotated);
-    }
-    _accessToken = r.json['access_token'] as String;
-    final seconds = (r.json['expires_in'] as num?)?.toInt() ?? 3600;
-    _expiry = DateTime.now().add(Duration(seconds: seconds - 60));
-    return _accessToken!;
-  }
-
   Future<ApiResponse> _call(String method, String path,
-      {Map<String, Object?> query = const {}, Object? json}) async {
-    var r = await _api.send(method, _api.url(path, query),
-        headers: {'Authorization': 'Bearer ${await accessToken()}'}, json: json);
-    if (r.status == 401) {
-      r = await _api.send(method, _api.url(path, query),
-          headers: {'Authorization': 'Bearer ${await accessToken(force: true)}'}, json: json);
-    }
-    return r;
-  }
+          {Map<String, Object?> query = const {}, Object? json}) =>
+      _tokens.call(_api, method, path, query: query, json: json);
 
   Future<Map<String, dynamic>> _ok(ApiResponse r, String what) async {
     if (r.ok) return r.json;

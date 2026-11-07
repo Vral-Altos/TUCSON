@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:dart_mcp/stdio.dart';
 import 'package:service_mesh/service_mesh.dart';
 import 'package:tucson_server/tucson_server.dart';
@@ -35,7 +34,7 @@ Future<void> main(List<String> args) async {
     project: Platform.environment['TUCSON_PROJECT'] ?? 'vral-altos',
     tokens: GoogleTokenProvider(),
   );
-  final credentials = Credentials(SecretCredentials(rest));
+  final credentials = Credentials(SecretCredentials(rest, credentialsSecret));
   final calendar = CalendarApi(credentials);
   final notion = NotionApi(credentials);
 
@@ -107,62 +106,20 @@ String _random(int bytes) {
 const _calendarClientId = '869655882631-kj697ls7p9fc0pvl5rl1bt750pfptas0.apps.googleusercontent.com';
 
 Future<void> _loginCalendar(Credentials credentials) async {
-  const id = _calendarClientId;
   final secret = _envSecret('GCP_DESKTOP_CLIENT_SECRET');
-
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  final redirect = 'http://127.0.0.1:${server.port}';
-  final state = _random(16);
-  final verifier = _random(48);
-  final challenge = base64Url.encode(sha256.convert(utf8.encode(verifier)).bytes).replaceAll('=', '');
-  final url = Uri.https('accounts.google.com', '/o/oauth2/v2/auth', {
-    'client_id': id,
-    'redirect_uri': redirect,
-    'response_type': 'code',
-    'scope': 'https://www.googleapis.com/auth/calendar',
-    'access_type': 'offline',
-    'prompt': 'consent',
-    'state': state,
-    'code_challenge': challenge,
-    'code_challenge_method': 'S256',
-  });
-  stderr.writeln('Opening Google consent in the browser. If it does not open, visit:\n$url');
-  if (Platform.isMacOS) await Process.run('open', [url.toString()]);
-
-  final code = Completer<String>();
-  final sub = server.listen((req) async {
-    final q = req.uri.queryParameters;
-    final good = q['state'] == state && q['code'] != null;
-    req.response.headers.contentType = ContentType.html;
-    req.response.write(good
-        ? '<p>TUCSON is connected to Google Calendar. You can close this tab.</p>'
-        : '<p>Consent failed: ${const HtmlEscape().convert(q['error'] ?? 'bad response')}.</p>');
-    await req.response.close();
-    if (!code.isCompleted) {
-      good ? code.complete(q['code']) : code.completeError(StateError('consent failed: ${q['error']}'));
-    }
-  });
-  final authCode = await code.future.timeout(const Duration(minutes: 15),
-      onTimeout: () => _fail('No answer from Google within 15 minutes; nothing was stored.'));
-  await sub.cancel();
-  await server.close(force: true);
-
-  final r = await JsonHttp(Uri.parse('https://oauth2.googleapis.com/token')).send(
-    'POST',
-    Uri.parse('https://oauth2.googleapis.com/token'),
-    form: Uri(queryParameters: {
-      'client_id': id,
-      'client_secret': secret,
-      'code': authCode,
-      'code_verifier': verifier,
-      'redirect_uri': redirect,
-      'grant_type': 'authorization_code',
-    }).query,
-  );
-  final refresh = r.json['refresh_token'] as String?;
-  if (!r.ok || refresh == null) _fail('Token exchange failed (HTTP ${r.status}): ${r.json['error'] ?? r.body}');
+  final String refresh;
+  try {
+    refresh = await googleLoopbackConsent(
+      clientId: _calendarClientId,
+      clientSecret: secret,
+      scopes: ['https://www.googleapis.com/auth/calendar'],
+      log: stderr.writeln,
+    );
+  } on Exception catch (e) {
+    _fail('$e');
+  }
   await credentials.update((v) {
-    v[CredentialKeys.calendarClientId] = id;
+    v[CredentialKeys.calendarClientId] = _calendarClientId;
     v[CredentialKeys.calendarClientSecret] = secret;
     v[CredentialKeys.calendarRefreshToken] = refresh;
   });
@@ -175,27 +132,9 @@ const _notionClientId = '410d872b-594c-81dc-b9b9-003791526a29';
 const _notionPort = 8765;
 const _notionRedirect = 'http://localhost:$_notionPort/notion/callback';
 
-/// A secret from the environment, else from `$VA_ROOT/.env`; never stored in
-/// a file by this tool.
-String _envSecret(String key) {
-  final env = Platform.environment[key];
-  if (env != null && env.isNotEmpty) return env;
-  final root = Platform.environment['VA_ROOT'] ??
-      '${Platform.environment['HOME']}/Downloads/Shelves/VSCode/Repositories/Vral_Altos';
-  final file = File('$root/.env');
-  if (file.existsSync()) {
-    for (final line in file.readAsLinesSync()) {
-      final m = RegExp('^\\s*${RegExp.escape(key)}\\s*=\\s*(.*?)\\s*\$').firstMatch(line);
-      if (m == null) continue;
-      var v = m[1]!;
-      if (v.length >= 2 && (v.startsWith('"') && v.endsWith('"') || v.startsWith("'") && v.endsWith("'"))) {
-        v = v.substring(1, v.length - 1);
-      }
-      if (v.isNotEmpty) return v;
-    }
-  }
-  _fail('$key is not set (environment or Vral_Altos/.env).');
-}
+/// A secret from the environment or Vral_Altos/.env; never stored in a file
+/// by this tool.
+String _envSecret(String key) => envValue(key) ?? _fail('$key is not set (environment or Vral_Altos/.env).');
 
 Future<void> _loginNotion(Credentials credentials, NotionApi notion, {String? root}) async {
   final secret = _envSecret('NOTION_CONNECTOR_SECRET');

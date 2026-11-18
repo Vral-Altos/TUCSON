@@ -22,7 +22,6 @@ class _CanvasTabsState extends ConsumerState<CanvasTabs> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final data = ref.watch(planProvider);
     final active = ref.watch(activeCanvasProvider);
     final canvases = data.orderedCanvases;
@@ -37,7 +36,7 @@ class _CanvasTabsState extends ConsumerState<CanvasTabs> {
         alignment: Alignment.centerLeft,
         child: Container(
           padding: const EdgeInsets.all(4),
-          decoration: panelDecoration(p, radius: 12),
+          decoration: vaOverlayDecoration(radius: 12),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -76,7 +75,7 @@ class _CanvasTabsState extends ConsumerState<CanvasTabs> {
                     PopupMenuItem(value: CanvasKind.flow, child: _KindRow(Icons.account_tree_outlined, 'Flow canvas', 'Break goals down; link and branch')),
                     PopupMenuItem(value: CanvasKind.timescale, child: _KindRow(Icons.view_timeline_outlined, 'Timescale canvas', 'Place things in time')),
                   ],
-                  child: Padding(padding: const EdgeInsets.all(7), child: Icon(Icons.add_rounded, size: 18, color: p.muted)),
+                  child: Padding(padding: const EdgeInsets.all(7), child: Icon(Icons.add_rounded, size: 18, color: VaColors.muted)),
                 ),
             ],
           ),
@@ -97,7 +96,7 @@ class _KindRow extends StatelessWidget {
     const SizedBox(width: 10),
     Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
       Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-      Text(sub, style: TextStyle(fontSize: 11, color: context.palette.muted)),
+      Text(sub, style: TextStyle(fontSize: 12, color: VaColors.muted)),
     ]),
   ]);
 }
@@ -127,7 +126,6 @@ class _TabState extends State<_Tab> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final c = widget.canvas;
     final icon = c.kind == CanvasKind.flow ? Icons.account_tree_outlined : Icons.view_timeline_outlined;
     return MouseRegion(
@@ -141,11 +139,11 @@ class _TabState extends State<_Tab> {
           margin: const EdgeInsets.symmetric(horizontal: 2),
           padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
           decoration: BoxDecoration(
-            color: widget.active ? p.accent.withValues(alpha: 0.13) : (hover ? p.border.withValues(alpha: 0.5) : null),
+            color: widget.active ? VaColors.accentText.withValues(alpha: 0.13) : (hover ? VaColors.border.withValues(alpha: 0.5) : null),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: 15, color: widget.active ? p.accent : p.muted),
+            Icon(icon, size: 15, color: widget.active ? VaColors.accentText : VaColors.muted),
             const SizedBox(width: 7),
             if (widget.renaming)
               SizedBox(
@@ -153,21 +151,21 @@ class _TabState extends State<_Tab> {
                 child: TextField(
                   autofocus: true,
                   controller: TextEditingController(text: c.name)..selection = TextSelection(baseOffset: 0, extentOffset: c.name.length),
-                  style: TextStyle(fontSize: 13, color: p.text),
+                  style: TextStyle(fontSize: 13, color: VaColors.text),
                   decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 4)),
                   onSubmitted: widget.onRenamed,
                   onTapOutside: (_) => widget.onRenamed(c.name),
                 ),
               )
             else
-              Text(c.name, style: TextStyle(fontSize: 13, fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500, color: widget.active ? p.text : p.muted)),
+              Text(c.name, style: TextStyle(fontSize: 13, fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500, color: widget.active ? VaColors.text : VaColors.muted)),
             SizedBox(
               width: 20,
               child: widget.showClose && hover
                   ? InkWell(
                       onTap: widget.onClose,
                       borderRadius: BorderRadius.circular(5),
-                      child: Icon(Icons.close_rounded, size: 14, color: p.muted),
+                      child: Icon(Icons.close_rounded, size: 14, color: VaColors.muted),
                     )
                   : null,
             ),
@@ -194,18 +192,17 @@ class StatusBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.palette;
     final sync = ref.watch(syncStateProvider);
     final a = ref.watch(analysisProvider);
     final loaded = ref.watch(planStreamProvider).hasValue;
     final (Color dot, String text) = sync.error != null
-        ? (p.danger, 'Not connected')
+        ? (VaColors.danger, 'Not connected')
         : !loaded
-            ? (p.faint, 'Loading…')
+            ? (VaColors.faint, 'Loading…')
             : sync.pendingWrites
-                ? (p.warning, 'Saving…')
-                : (p.success, 'Saved');
-    final style = TextStyle(fontSize: 11.5, color: p.muted);
+                ? (VaColors.warning, 'Saving…')
+                : (VaColors.success, 'Saved');
+    final style = TextStyle(fontSize: 12, color: VaColors.muted);
     Widget link(String label, Color color, VoidCallback onTap) => InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(5),
@@ -213,7 +210,7 @@ class StatusBar extends ConsumerWidget {
     );
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: panelDecoration(p, radius: 10),
+      decoration: vaOverlayDecoration(radius: 10),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Tooltip(
           message: sync.error?.toString() ?? '',
@@ -223,17 +220,17 @@ class StatusBar extends ConsumerWidget {
             Text(text, style: style),
           ]),
         ),
-        ..._calendar(ref, p, style),
+        ..._calendar(ref, style),
         if (_recentAgentChanges(ref) case final n when n > 0) ...[
           const SizedBox(width: 8),
-          link('TUCSON: $n change${n == 1 ? '' : 's'}', p.accent, onTucson),
+          link('TUCSON: $n change${n == 1 ? '' : 's'}', VaColors.accentText, onTucson),
         ],
-        if (a.overdue.isNotEmpty) ...[const SizedBox(width: 8), link('${a.overdue.length} overdue', p.danger, onNext)],
-        if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', p.warning, onDecisions)],
+        if (a.overdue.isNotEmpty) ...[const SizedBox(width: 8), link('${a.overdue.length} overdue', VaColors.danger, onNext)],
+        if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', VaColors.warning, onDecisions)],
         const SizedBox(width: 8),
         _ChatButton(onTap: onChat, open: chatOpen),
         const SizedBox(width: 4),
-        link('?', p.muted, onHelp),
+        link('?', VaColors.muted, onHelp),
       ]),
     );
   }
@@ -247,7 +244,6 @@ class _ChatButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.palette;
     return Tooltip(
       message: open ? 'Close the chat (Esc)' : 'Chat with TUCSON (C)',
       child: InkWell(
@@ -256,13 +252,13 @@ class _ChatButton extends ConsumerWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
           decoration: BoxDecoration(
-            color: open ? p.accent.withValues(alpha: 0.16) : null,
+            color: open ? VaColors.accentText.withValues(alpha: 0.16) : null,
             borderRadius: BorderRadius.circular(6),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.forum_outlined, size: 13, color: p.accent),
+            Icon(Icons.forum_outlined, size: 13, color: VaColors.accentText),
             const SizedBox(width: 5),
-            Text('Chat', style: TextStyle(fontSize: 11.5, color: p.accent, fontWeight: FontWeight.w600)),
+            Text('Chat', style: TextStyle(fontSize: 12, color: VaColors.accentText, fontWeight: FontWeight.w600)),
           ]),
         ),
       ),
@@ -279,7 +275,7 @@ int _recentAgentChanges(WidgetRef ref) {
 }
 
 /// How fresh the calendar mirror is ("Calendar 4m"), or that it failed.
-List<Widget> _calendar(WidgetRef ref, Palette p, TextStyle style) {
+List<Widget> _calendar(WidgetRef ref, TextStyle style) {
   final sync = ref.watch(calendarSyncProvider).value;
   if (sync == null) return const [];
   final at = sync['at'] is DateTime ? sync['at'] as DateTime : null;
@@ -296,9 +292,9 @@ List<Widget> _calendar(WidgetRef ref, Palette p, TextStyle style) {
     Tooltip(
       message: error ?? 'Google Calendar mirrored ${sync['events'] ?? 0} events (every 10 minutes)',
       child: Row(children: [
-        Icon(Icons.calendar_month_rounded, size: 13, color: error != null ? p.danger : (stale ? p.warning : p.muted)),
+        Icon(Icons.calendar_month_rounded, size: 13, color: error != null ? VaColors.danger : (stale ? VaColors.warning : VaColors.muted)),
         const SizedBox(width: 4),
-        Text(label, style: style.copyWith(color: error != null ? p.danger : (stale ? p.warning : null))),
+        Text(label, style: style.copyWith(color: error != null ? VaColors.danger : (stale ? VaColors.warning : null))),
       ]),
     ),
   ];
@@ -355,20 +351,19 @@ class HelpSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Material(
       type: MaterialType.transparency,
       child: Container(
         width: 760,
         constraints: const BoxConstraints(maxHeight: 600),
         padding: const EdgeInsets.all(22),
-        decoration: panelDecoration(p, radius: 16),
+        decoration: vaOverlayDecoration(radius: 16),
         child: SingleChildScrollView(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              Text('Shortcuts', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: p.text)),
+              Text('Shortcuts', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: VaColors.text)),
               const Spacer(),
-              IconButton(onPressed: onClose, icon: Icon(Icons.close_rounded, color: p.muted)),
+              IconButton(onPressed: onClose, icon: Icon(Icons.close_rounded, color: VaColors.muted)),
             ]),
             const SizedBox(height: 8),
             Wrap(
@@ -379,14 +374,14 @@ class HelpSheet extends StatelessWidget {
                   SizedBox(
                     width: 340,
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(title.toUpperCase(), style: TextStyle(fontSize: 10.5, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: p.accent)),
+                      Text(title.toUpperCase(), style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: VaColors.accentText)),
                       const SizedBox(height: 8),
                       for (final (keys, what) in rows)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 6),
                           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            SizedBox(width: 140, child: Text(keys, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text))),
-                            Expanded(child: Text(what, style: TextStyle(fontSize: 12, color: p.muted))),
+                            SizedBox(width: 140, child: Text(keys, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: VaColors.text))),
+                            Expanded(child: Text(what, style: TextStyle(fontSize: 12, color: VaColors.muted))),
                           ]),
                         ),
                     ]),

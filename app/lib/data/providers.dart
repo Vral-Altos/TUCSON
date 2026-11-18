@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:plan_core/plan_core.dart';
@@ -249,17 +248,5 @@ class ToggleNotifier extends Notifier<bool> {
   void set(bool v) {
     state = v;
     Prefs.set(key, '$v');
-  }
-}
-
-final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
-
-class ThemeModeNotifier extends Notifier<ThemeMode> {
-  @override
-  ThemeMode build() => ThemeMode.values.firstWhere((m) => m.name == Prefs.get('theme'), orElse: () => ThemeMode.system);
-
-  void cycle() {
-    state = switch (state) { ThemeMode.system => ThemeMode.dark, ThemeMode.dark => ThemeMode.light, _ => ThemeMode.system };
-    Prefs.set('theme', state.name);
   }
 }

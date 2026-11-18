@@ -15,9 +15,10 @@ dependencies:
   flutter_markdown_plus: ^1.0.12
   flutter_riverpod: ^3.3.1
   freezed_annotation: ^3.1.0
-  google_fonts: ^8.2.1
   plan_core:
     path: ../plan_core
+  ui_mesh:
+    path: ../../../meshes/ui_mesh
   web: ^1.1.1
 
 dev_dependencies:

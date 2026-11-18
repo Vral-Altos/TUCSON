@@ -26,13 +26,12 @@ class ContextMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Material(
       type: MaterialType.transparency,
       child: Container(
         width: 232,
         padding: const EdgeInsets.symmetric(vertical: 5),
-        decoration: panelDecoration(p, radius: 10),
+        decoration: vaOverlayDecoration(radius: 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -41,11 +40,11 @@ class ContextMenu extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
                 child: Text(title!.toUpperCase(),
-                    style: TextStyle(fontSize: 10, letterSpacing: 0.8, fontWeight: FontWeight.w700, color: p.faint)),
+                    style: TextStyle(fontSize: 12, letterSpacing: 0.8, fontWeight: FontWeight.w700, color: VaColors.faint)),
               ),
             for (final item in items)
               if (item.isDivider)
-                Container(height: 1, color: p.border, margin: const EdgeInsets.symmetric(vertical: 4))
+                Container(height: 1, color: VaColors.border, margin: const EdgeInsets.symmetric(vertical: 4))
               else
                 _Row(item: item, onClose: onClose),
           ],
@@ -69,9 +68,8 @@ class _RowState extends State<_Row> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final item = widget.item;
-    final color = !item.enabled ? p.faint : (item.color ?? p.text);
+    final color = !item.enabled ? VaColors.faint : (item.color ?? VaColors.text);
     return MouseRegion(
       onEnter: (_) => setState(() => hover = true),
       onExit: (_) => setState(() => hover = false),
@@ -88,14 +86,14 @@ class _RowState extends State<_Row> {
           margin: const EdgeInsets.symmetric(horizontal: 5),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           decoration: BoxDecoration(
-            color: hover && item.enabled ? p.accent.withValues(alpha: 0.14) : null,
+            color: hover && item.enabled ? VaColors.accentText.withValues(alpha: 0.14) : null,
             borderRadius: BorderRadius.circular(6),
           ),
           child: Row(
             children: [
-              SizedBox(width: 22, child: item.icon == null ? null : Icon(item.icon, size: 15, color: item.color ?? p.muted)),
+              SizedBox(width: 22, child: item.icon == null ? null : Icon(item.icon, size: 15, color: item.color ?? VaColors.muted)),
               Expanded(child: Text(item.label, style: TextStyle(fontSize: 13, color: color))),
-              if (item.shortcut != null) Text(item.shortcut!, style: TextStyle(fontSize: 11, color: p.faint)),
+              if (item.shortcut != null) Text(item.shortcut!, style: TextStyle(fontSize: 12, color: VaColors.faint)),
             ],
           ),
         ),

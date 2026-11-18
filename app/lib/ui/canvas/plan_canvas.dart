@@ -1171,7 +1171,6 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   // ───────────────────────────── context menu ─────────────────────────────
 
   void _openMenu(Offset screen, Offset world) {
-    final p = context.palette;
     final hit = layout.value.hit(world);
     final edits = ref.read(editsProvider);
     List<MenuItem> items;
@@ -1198,7 +1197,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         const MenuItem.divider(),
         MenuItem('Remove from canvas', () => _apply(edits.unplace(widget.canvas.id, ids)), icon: Icons.visibility_off_outlined,
             enabled: ids.any((id) => _data.placements.containsKey(placementId(widget.canvas.id, id)))),
-        MenuItem('Delete', () => _apply(edits.deleteNodes(ids)), icon: Icons.delete_outline_rounded, shortcut: '⌫', color: p.danger,
+        MenuItem('Delete', () => _apply(edits.deleteNodes(ids)), icon: Icons.delete_outline_rounded, shortcut: '⌫', color: VaColors.danger,
             enabled: edits.deletable(ids).isNotEmpty),
       ];
     } else if (_linkAt(world) case final linkId?) {
@@ -1212,12 +1211,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         if (l.kind == LinkKind.branch) ...[
           const MenuItem.divider(),
           MenuItem('Edit condition', () => _startCondition(linkId), icon: Icons.edit_outlined, shortcut: '↵'),
-          MenuItem('Take this branch', () => _apply(edits.resolve(linkId, BranchOutcome.taken)), icon: Icons.check_rounded, shortcut: 'Y', color: p.success),
+          MenuItem('Take this branch', () => _apply(edits.resolve(linkId, BranchOutcome.taken)), icon: Icons.check_rounded, shortcut: 'Y', color: VaColors.success),
           MenuItem('Reject', () => _apply(edits.resolve(linkId, BranchOutcome.rejected)), icon: Icons.close_rounded),
           MenuItem('Back to pending', () => _apply(edits.resolve(linkId, BranchOutcome.pending)), icon: Icons.help_outline_rounded),
         ],
         const MenuItem.divider(),
-        MenuItem('Delete link', () => _apply(edits.deleteLinks({linkId})), icon: Icons.delete_outline_rounded, color: p.danger),
+        MenuItem('Delete link', () => _apply(edits.deleteLinks({linkId})), icon: Icons.delete_outline_rounded, color: VaColors.danger),
       ];
     } else {
       title = 'Add';
@@ -1248,8 +1247,6 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    labelFontFamily = Theme.of(context).textTheme.bodyMedium?.fontFamily;
     _repo = ref.watch(repositoryProvider);
     _editingFlag = ref.read(editingProvider.notifier);
     final data = ref.watch(planProvider);
@@ -1309,9 +1306,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final canvasLayers = Stack(
         fit: StackFit.expand,
         children: [
-          ColoredBox(color: p.canvas),
+          ColoredBox(color: VaColors.canvas),
           RepaintBoundary(
-            child: CustomPaint(painter: isTimescale ? TimeGridPainter(view, p, now) : FlowGridPainter(view, p)),
+            child: CustomPaint(painter: isTimescale ? TimeGridPainter(view, now) : FlowGridPainter(view)),
           ),
           RepaintBoundary(
             child: CustomPaint(
@@ -1322,7 +1319,6 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
                 analysis: analysis,
                 selected: selection.links,
                 hovered: _hoveredLink,
-                palette: p,
                 timescale: isTimescale,
                 repaint: layout,
               ),
@@ -1338,7 +1334,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           if (isTimescale)
             IgnorePointer(
               child: CustomPaint(
-                painter: StickyLabelsPainter(view: view, layout: layout, nodes: data.nodes, analysis: analysis, palette: p),
+                painter: StickyLabelsPainter(view: view, layout: layout, nodes: data.nodes, analysis: analysis),
               ),
             ),
           IgnorePointer(
@@ -1348,7 +1344,6 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
                 layout: layout,
                 state: interaction,
                 selected: selectedNodes,
-                palette: p,
                 readOnly: widget.readOnly,
                 resizable: (id) => !(isTimescale && _fromCalendar(id) && _data.nodes[id]?.isTimed == true),
               ),
@@ -1360,7 +1355,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               right: 0,
               top: 0,
               height: RulerPainter.height,
-              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, p, now, rulerHighlight))),
+              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerHighlight))),
             ),
           if (data.nodes.isEmpty && !widget.readOnly) const _EmptyHint(),
         ],
@@ -1546,19 +1541,18 @@ class _EmptyHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final style = TextStyle(color: p.muted, fontSize: 13, height: 1.6);
+    final style = TextStyle(color: VaColors.muted, fontSize: 13, height: 1.6);
     return IgnorePointer(
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.blur_on_rounded, size: 34, color: p.faint),
+            Icon(Icons.blur_on_rounded, size: 34, color: VaColors.faint),
             const SizedBox(height: 10),
-            Text('No plan yet', style: TextStyle(color: p.text, fontSize: 16, fontWeight: FontWeight.w600)),
+            Text('No plan yet', style: TextStyle(color: VaColors.text, fontSize: 16, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
             Text('Double-click anywhere (or press N) and type.', style: style),
-            Text('Ship v1 #milestone ^fri !!      Gym @tmr @7-8am', style: style.copyWith(fontFamily: 'monospace', fontSize: 12, color: p.faint)),
+            Text('Ship v1 #milestone ^fri !!      Gym @tmr @7-8am', style: style.copyWith(fontFamily: VaType.mono, fontSize: 12, color: VaColors.faint)),
             Text('Press ? for every shortcut.', style: style),
           ],
         ),

@@ -179,7 +179,6 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
   @override
   Widget build(BuildContext context) {
     ref.watch(planProvider);
-    final p = context.palette;
     final items = _items();
     final a = ref.watch(analysisProvider);
     return Material(
@@ -187,14 +186,14 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
       child: Container(
         width: 580,
         constraints: const BoxConstraints(maxHeight: 520),
-        decoration: panelDecoration(p, radius: 14),
+        decoration: vaOverlayDecoration(radius: 14),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 10, 4),
               child: Row(children: [
-                Icon(Icons.search_rounded, size: 19, color: p.muted),
+                Icon(Icons.search_rounded, size: 19, color: VaColors.muted),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Focus(
@@ -203,7 +202,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                       controller: controller,
                       focusNode: focus,
                       onChanged: (_) => setState(() => index = 0),
-                      style: TextStyle(fontSize: 15, color: p.text),
+                      style: TextStyle(fontSize: 15, color: VaColors.text),
                       decoration: InputDecoration(
                         hintText: switch (mode) {
                           PaletteMode.search => 'Find a node, or type a command…',
@@ -237,15 +236,15 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                       child: Row(children: [
-                        Icon(hideInView ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded, size: 15, color: p.muted),
+                        Icon(hideInView ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded, size: 15, color: VaColors.muted),
                         const SizedBox(width: 5),
-                        Text('Hide results in view', style: TextStyle(fontSize: 11.5, color: p.muted)),
+                        Text('Hide results in view', style: TextStyle(fontSize: 12, color: VaColors.muted)),
                       ]),
                     ),
                   ),
               ]),
             ),
-            Container(height: 1, color: p.border),
+            Container(height: 1, color: VaColors.border),
             Flexible(
               child: items.isEmpty
                   ? Padding(
@@ -257,7 +256,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                           PaletteMode.tucson => 'TUCSON has not changed the plan.',
                           PaletteMode.search => 'No matches.',
                         },
-                        style: TextStyle(color: p.muted),
+                        style: TextStyle(color: VaColors.muted),
                       ),
                     )
                   : ListView.builder(
@@ -275,13 +274,13 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
             ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-              decoration: BoxDecoration(border: Border(top: BorderSide(color: p.border))),
+              decoration: BoxDecoration(border: Border(top: BorderSide(color: VaColors.border))),
               child: Row(children: [
                 Text(
                     mode == PaletteMode.tucson
                         ? '↑↓ choose   ↵ revert (⌘Z brings it back)   Tab switch list   Esc close'
                         : '↑↓ choose   ↵ open (brings it here if it is not)   Tab switch list   Esc close',
-                    style: TextStyle(fontSize: 11, color: p.faint)),
+                    style: TextStyle(fontSize: 12, color: VaColors.faint)),
               ]),
             ),
           ],
@@ -299,7 +298,6 @@ class _ModeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Padding(
       padding: const EdgeInsets.only(right: 6),
       child: InkWell(
@@ -308,10 +306,10 @@ class _ModeChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
-            color: active ? p.accent.withValues(alpha: 0.14) : null,
+            color: active ? VaColors.accentText.withValues(alpha: 0.14) : null,
             borderRadius: BorderRadius.circular(7),
           ),
-          child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: active ? p.accent : p.muted)),
+          child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: active ? VaColors.accentText : VaColors.muted)),
         ),
       ),
     );
@@ -326,25 +324,24 @@ class _Row extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final Widget leading, title;
     Widget? trailing;
     switch (item) {
       case _ChangeItem(:final change):
         final reverted = change.revertedAt != null;
-        leading = Icon(Icons.auto_awesome_rounded, size: 16, color: reverted ? p.faint : p.accent);
+        leading = Icon(Icons.auto_awesome_rounded, size: 16, color: reverted ? VaColors.faint : VaColors.accentText);
         title = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
           Text(change.summary, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13.5, color: reverted ? p.muted : p.text,
+              style: TextStyle(fontSize: 13.5, color: reverted ? VaColors.muted : VaColors.text,
                   decoration: reverted ? TextDecoration.lineThrough : null)),
           if (change.reason.isNotEmpty)
-            Text(change.reason, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.muted)),
+            Text(change.reason, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ]);
-        trailing = Text('${_ago(change.at)}${reverted ? ' · reverted' : '   ↵ revert'}', style: TextStyle(fontSize: 11, color: p.faint));
+        trailing = Text('${_ago(change.at)}${reverted ? ' · reverted' : '   ↵ revert'}', style: TextStyle(fontSize: 12, color: VaColors.faint));
       case _NodeItem(:final node, :final note):
-        leading = Icon(kindIcon(node.kind), size: 16, color: p.kind(node.kind));
+        leading = Icon(kindIcon(node.kind), size: 16, color: kindColor(node.kind));
         title = Text(node.title.isEmpty ? 'Untitled' : node.title, maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 13.5, color: node.status.isClosed ? p.muted : p.text,
+            style: TextStyle(fontSize: 13.5, color: node.status.isClosed ? VaColors.muted : VaColors.text,
                 decoration: node.status == NodeStatus.dropped ? TextDecoration.lineThrough : null));
         final bits = [
           ?note,
@@ -353,11 +350,11 @@ class _Row extends StatelessWidget {
           if (node.startAt != null) formatSpan(node.startAt!, node.endAt),
           inView ? 'in view' : 'elsewhere',
         ];
-        trailing = Text(bits.join(' · '), style: TextStyle(fontSize: 11, color: note == 'overdue' ? p.danger : p.faint));
+        trailing = Text(bits.join(' · '), style: TextStyle(fontSize: 12, color: note == 'overdue' ? VaColors.danger : VaColors.faint));
       case _CommandItem(:final command):
-        leading = Icon(command.icon, size: 16, color: p.muted);
-        title = Text(command.label, style: TextStyle(fontSize: 13.5, color: p.text));
-        if (command.shortcut != null) trailing = Text(command.shortcut!, style: TextStyle(fontSize: 11, color: p.faint));
+        leading = Icon(command.icon, size: 16, color: VaColors.muted);
+        title = Text(command.label, style: TextStyle(fontSize: 13.5, color: VaColors.text));
+        if (command.shortcut != null) trailing = Text(command.shortcut!, style: TextStyle(fontSize: 12, color: VaColors.faint));
     }
     return MouseRegion(
       onEnter: (_) => onHover(),
@@ -368,7 +365,7 @@ class _Row extends StatelessWidget {
           margin: const EdgeInsets.symmetric(horizontal: 6),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
-            color: selected ? p.accent.withValues(alpha: 0.13) : null,
+            color: selected ? VaColors.accentText.withValues(alpha: 0.13) : null,
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(children: [

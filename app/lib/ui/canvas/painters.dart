@@ -20,7 +20,7 @@ class _TextCache {
     return _cache.putIfAbsent(key, () {
       if (_cache.length > 600) _cache.clear();
       return TextPainter(
-        text: TextSpan(text: text, style: TextStyle(fontSize: size, color: color, fontWeight: weight, letterSpacing: spacing, fontFamily: labelFontFamily)),
+        text: TextSpan(text: text, style: TextStyle(fontSize: size, color: color, fontWeight: weight, letterSpacing: spacing, fontFamily: VaType.family, height: 1.3, leadingDistribution: TextLeadingDistribution.even)),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
@@ -31,14 +31,10 @@ class _TextCache {
 
 final _text = _TextCache();
 
-/// The theme's font, for text painted on the canvas (set by the canvas).
-String? labelFontFamily;
-
 /// The Flow canvas's dot grid; coarser as it zooms out.
 class FlowGridPainter extends CustomPainter {
-  FlowGridPainter(this.view, this.palette) : super(repaint: view);
+  FlowGridPainter(this.view) : super(repaint: view);
   final CanvasView view;
-  final Palette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -47,7 +43,7 @@ class FlowGridPainter extends CustomPainter {
       step *= 4;
     }
     final paint = Paint()
-      ..color = palette.gridStrong
+      ..color = TucsonCanvas.gridStrong
       ..strokeWidth = step > 40 ? 2 : 1.5
       ..strokeCap = StrokeCap.round;
     final ox = view.pan.dx % step, oy = view.pan.dy % step;
@@ -59,15 +55,14 @@ class FlowGridPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(FlowGridPainter old) => old.palette != palette || old.view != view;
+  bool shouldRepaint(FlowGridPainter old) => old.view != view;
 }
 
 /// The timescale's background: a line per tick, stronger at day starts,
 /// shaded weekends, faint lanes and the now line.
 class TimeGridPainter extends CustomPainter {
-  TimeGridPainter(this.view, this.palette, this.now) : super(repaint: view);
+  TimeGridPainter(this.view, this.now) : super(repaint: view);
   final CanvasView view;
-  final Palette palette;
   final DateTime now;
 
   @override
@@ -79,7 +74,7 @@ class TimeGridPainter extends CustomPainter {
     double sx(DateTime t) => view.toScreen(Offset(scale.xOf(t), 0)).dx;
 
     // Weekends.
-    final weekend = Paint()..color = palette.weekend;
+    final weekend = Paint()..color = TucsonCanvas.weekend;
     if (scale.widthOf(const Duration(days: 1)) > 6) {
       var day = DateTime(from.year, from.month, from.day);
       while (day.isBefore(to)) {
@@ -92,13 +87,13 @@ class TimeGridPainter extends CustomPainter {
     }
 
     // Lanes.
-    final lane = Paint()..color = palette.grid.withValues(alpha: 0.5);
+    final lane = Paint()..color = TucsonCanvas.grid.withValues(alpha: 0.5);
     for (var y = view.pan.dy % laneHeight; y < size.height; y += laneHeight) {
       canvas.drawRect(Rect.fromLTWH(0, y - 0.5, size.width, 1), lane);
     }
 
-    final minor = Paint()..color = palette.grid;
-    final major = Paint()..color = palette.gridStrong;
+    final minor = Paint()..color = TucsonCanvas.grid;
+    final major = Paint()..color = TucsonCanvas.gridStrong;
     for (final t in ticks.minor) {
       canvas.drawRect(Rect.fromLTWH(sx(t.time) - 0.5, 0, 1, size.height), t.major ? major : minor);
     }
@@ -111,20 +106,19 @@ class TimeGridPainter extends CustomPainter {
     // Now.
     final x = sx(now);
     if (x >= -2 && x <= size.width + 2) {
-      canvas.drawRect(Rect.fromLTWH(x - 0.75, 0, 1.5, size.height), Paint()..color = palette.danger.withValues(alpha: 0.85));
+      canvas.drawRect(Rect.fromLTWH(x - 0.75, 0, 1.5, size.height), Paint()..color = VaColors.danger.withValues(alpha: 0.85));
     }
   }
 
   @override
-  bool shouldRepaint(TimeGridPainter old) => old.palette != palette || old.now != now || old.view != view;
+  bool shouldRepaint(TimeGridPainter old) => old.now != now || old.view != view;
 }
 
 /// The sticky time header: day (or month) labels above, ticks below, the
 /// current day's label pinned at the left edge.
 class RulerPainter extends CustomPainter {
-  RulerPainter(this.view, this.palette, this.now, this.highlight) : super(repaint: Listenable.merge([view, highlight]));
+  RulerPainter(this.view, this.now, this.highlight) : super(repaint: Listenable.merge([view, highlight]));
   final CanvasView view;
-  final Palette palette;
   final DateTime now;
 
   /// A time range to mark (what a drag will schedule).
@@ -140,14 +134,14 @@ class RulerPainter extends CustomPainter {
     final ticks = scale.ticks(from, to);
     double sx(DateTime t) => view.toScreen(Offset(scale.xOf(t), 0)).dx;
 
-    canvas.drawRect(Offset.zero & size, Paint()..color = palette.canvas.withValues(alpha: 0.92));
-    canvas.drawRect(Rect.fromLTWH(0, size.height - 1, size.width, 1), Paint()..color = palette.border);
+    canvas.drawRect(Offset.zero & size, Paint()..color = VaColors.canvas.withValues(alpha: 0.92));
+    canvas.drawRect(Rect.fromLTWH(0, size.height - 1, size.width, 1), Paint()..color = VaColors.border);
 
     if (highlight.value case (final a, final b)) {
       final l = sx(a), r = b == null ? l + 2 : sx(b);
       canvas.drawRect(Rect.fromLTRB(l, 0, math.max(r, l + 2), size.height),
-          Paint()..color = palette.accent.withValues(alpha: 0.16));
-      final label = _text.get(_hm(a) + (b == null ? '' : ' – ${_hm(b)}'), 11, palette.accent, weight: FontWeight.w600);
+          Paint()..color = VaColors.accentText.withValues(alpha: 0.16));
+      final label = _text.get(_hm(a) + (b == null ? '' : ' – ${_hm(b)}'), 12, VaColors.accentText, weight: FontWeight.w600);
       label.paint(canvas, Offset(l + 4, size.height - 18));
     }
 
@@ -157,7 +151,7 @@ class RulerPainter extends CustomPainter {
       final x = sx(majors[i].time);
       final nextX = i + 1 < majors.length ? sx(majors[i + 1].time) : size.width + 400;
       final isToday = ticks.showsHours && _sameDay(majors[i].time, now);
-      final tp = _text.get(majors[i].label, 11.5, isToday ? palette.accent : palette.text, weight: FontWeight.w700);
+      final tp = _text.get(majors[i].label, 12, isToday ? VaColors.accentText : VaColors.text, weight: FontWeight.w700);
       final left = math.min(math.max(x, 0.0) + 10, nextX - tp.width - 10);
       if (left + tp.width > 0 && left < size.width) tp.paint(canvas, Offset(left, 8));
     }
@@ -167,15 +161,15 @@ class RulerPainter extends CustomPainter {
       final x = sx(t.time);
       if (x < -60 || x > size.width + 10) continue;
       final isToday = !ticks.showsHours && _sameDay(t.time, now);
-      final tp = _text.get(t.label, 10.5, isToday ? palette.accent : (t.major ? palette.text : palette.muted),
+      final tp = _text.get(t.label, 12, isToday ? VaColors.accentText : (t.major ? VaColors.text : VaColors.muted),
           weight: t.major || isToday ? FontWeight.w600 : FontWeight.w500);
       tp.paint(canvas, Offset(x + 4, 30));
-      canvas.drawRect(Rect.fromLTWH(x - 0.5, size.height - 6, 1, 6), Paint()..color = palette.gridStrong);
+      canvas.drawRect(Rect.fromLTWH(x - 0.5, size.height - 6, 1, 6), Paint()..color = TucsonCanvas.gridStrong);
     }
 
     final x = sx(now);
     if (x >= 0 && x <= size.width) {
-      final p = Paint()..color = palette.danger;
+      final p = Paint()..color = VaColors.danger;
       canvas.drawCircle(Offset(x, size.height - 1), 3.5, p);
     }
   }
@@ -184,7 +178,7 @@ class RulerPainter extends CustomPainter {
   static String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   @override
-  bool shouldRepaint(RulerPainter old) => old.palette != palette || old.now != now || old.highlight != highlight || old.view != view;
+  bool shouldRepaint(RulerPainter old) => old.now != now || old.highlight != highlight || old.view != view;
 }
 
 /// Connectors. Breakdown: a quiet line. Dependency: an arrow (red when the
@@ -197,7 +191,6 @@ class LinksPainter extends CustomPainter {
     required this.links,
     required this.analysis,
     required this.selected,
-    required this.palette,
     this.hovered,
     this.timescale = false,
     Listenable? repaint,
@@ -209,7 +202,6 @@ class LinksPainter extends CustomPainter {
   final PlanAnalysis analysis;
   final Set<String> selected;
   final String? hovered;
-  final Palette palette;
 
   /// On a timeline only time-bearing links show (dependencies and branches).
   final bool timescale;
@@ -236,15 +228,15 @@ class LinksPainter extends CustomPainter {
       final faded = analysis.offPath.contains(l.to) || analysis.offPath.contains(l.from) ||
           (l.kind == LinkKind.branch && l.outcome == BranchOutcome.rejected);
       var color = switch (l.kind) {
-        LinkKind.breakdown => palette.faint,
-        LinkKind.dependency => analysis.conflicts.contains(l.id) ? palette.danger : palette.muted,
+        LinkKind.breakdown => VaColors.faint,
+        LinkKind.dependency => analysis.conflicts.contains(l.id) ? VaColors.danger : VaColors.muted,
         LinkKind.branch => switch (l.outcome) {
-          BranchOutcome.pending => palette.warning,
-          BranchOutcome.taken => palette.success,
-          BranchOutcome.rejected => palette.faint,
+          BranchOutcome.pending => VaColors.warning,
+          BranchOutcome.taken => VaColors.success,
+          BranchOutcome.rejected => VaColors.faint,
         },
       };
-      if (sel) color = palette.accent;
+      if (sel) color = VaColors.accentText;
       if (faded && !sel) color = color.withValues(alpha: 0.35);
       final width = (sel || hov ? 2.6 : (l.kind == LinkKind.breakdown ? 1.3 : 1.7)) * px;
       final paint = Paint()
@@ -270,11 +262,11 @@ class LinksPainter extends CustomPainter {
         final mid = path.at(0.5);
         final label = l.condition.isEmpty ? 'if …' : l.condition;
         final prefix = switch (l.outcome) { BranchOutcome.taken => '✓ ', BranchOutcome.rejected => '× ', _ => '' };
-        final tp = _text.get('$prefix$label', 10.5, sel ? palette.accent : (faded ? palette.faint : palette.text),
+        final tp = _text.get('$prefix$label', 12, sel ? VaColors.accentText : (faded ? VaColors.faint : VaColors.text),
             weight: FontWeight.w600, maxWidth: 150);
         final rect = Rect.fromCenter(center: mid, width: (tp.width + 16) * px, height: 22 * px);
         final r = RRect.fromRectAndRadius(rect, Radius.circular(11 * px));
-        canvas.drawRRect(r, Paint()..color = palette.surface);
+        canvas.drawRRect(r, Paint()..color = VaColors.panel);
         canvas.drawRRect(r, Paint()
           ..color = color
           ..style = PaintingStyle.stroke
@@ -350,7 +342,6 @@ class InteractionPainter extends CustomPainter {
     required this.layout,
     required this.state,
     required this.selected,
-    required this.palette,
     required this.readOnly,
     required this.resizable,
   }) : super(repaint: Listenable.merge([view, layout, state, selected]));
@@ -362,7 +353,6 @@ class InteractionPainter extends CustomPainter {
   final ValueNotifier<CanvasLayout> layout;
   final ValueNotifier<InteractionState> state;
   final ValueNotifier<Set<String>> selected;
-  final Palette palette;
   final bool readOnly;
 
   /// The connector handle: a dot just outside a node's right edge (screen),
@@ -373,12 +363,12 @@ class InteractionPainter extends CustomPainter {
   void _grips(Canvas canvas, NodeBox b, {required bool strong}) {
     if (readOnly || b.shape == NodeShape.point || !resizable(b.id)) return;
     final r = view.rectToScreen(b.rect);
-    final accent = palette.accent;
+    final accent = VaColors.accentText;
     final stroke = Paint()
       ..color = strong ? accent : accent.withValues(alpha: 0.6)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.4;
-    final fill = Paint()..color = palette.surface;
+    final fill = Paint()..color = VaColors.panel;
     if (b.shape == NodeShape.bar) {
       if (r.width < 18) return;
       final h = math.min(18.0, r.height * 0.5);
@@ -401,7 +391,7 @@ class InteractionPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final s = state.value;
     final boxes = layout.value.boxes;
-    final accent = palette.accent;
+    final accent = VaColors.accentText;
     for (final id in selected.value) {
       final b = boxes[id];
       if (b == null) continue;
@@ -427,7 +417,7 @@ class InteractionPainter extends CustomPainter {
     }
     if (hov != null && s.showHandle && !readOnly && hov.shape != NodeShape.point) {
       final h = handleOf(view.rectToScreen(hov.rect));
-      canvas.drawCircle(h, 6, Paint()..color = palette.surface);
+      canvas.drawCircle(h, 6, Paint()..color = VaColors.panel);
       canvas.drawCircle(h, 6, Paint()
         ..color = accent
         ..style = PaintingStyle.stroke
@@ -475,27 +465,25 @@ class InteractionPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(InteractionPainter old) => old.palette != palette || old.readOnly != readOnly;
+  bool shouldRepaint(InteractionPainter old) => old.readOnly != readOnly;
 }
 
 /// Keeps a timescale bar's title readable when the bar starts off the left
 /// edge of the screen: the title (and time) ride along that edge, inside the
 /// bar, as in a calendar. Drawn over the bar in its own fill colour.
 class StickyLabelsPainter extends CustomPainter {
-  StickyLabelsPainter({required this.view, required this.layout, required this.nodes, required this.analysis, required this.palette})
+  StickyLabelsPainter({required this.view, required this.layout, required this.nodes, required this.analysis})
     : super(repaint: Listenable.merge([view, layout]));
 
   final CanvasView view;
   final ValueNotifier<CanvasLayout> layout;
   final Map<String, PlanNode> nodes;
   final PlanAnalysis analysis;
-  final Palette palette;
 
   static const _inset = 9.0;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final p = palette;
     canvas.clipRect(Offset.zero & size);
     for (final b in layout.value.boxes.values) {
       if (b.shape != NodeShape.bar) continue;
@@ -504,10 +492,10 @@ class StickyLabelsPainter extends CustomPainter {
       final n = nodes[b.id];
       if (n == null) continue;
       final o = NodeCard.opacityOf(n, NodeFlags.of(n.id, analysis));
-      final hue = p.kind(n.kind);
-      final fill = Color.lerp(p.canvas, NodeCard.barFill(p, hue), o)!;
-      final ink = Color.lerp(p.canvas, p.text, o)!;
-      final muted = Color.lerp(p.canvas, p.muted, o)!;
+      final hue = kindColor(n.kind);
+      final fill = Color.lerp(VaColors.canvas, NodeCard.barFill(hue), o)!;
+      final ink = Color.lerp(VaColors.canvas, VaColors.text, o)!;
+      final muted = Color.lerp(VaColors.canvas, VaColors.muted, o)!;
       // Whole steps, so a slow pan reuses laid-out text.
       final room = ((r.right - _inset - 6) / 8).floorToDouble() * 8;
       if (room < 16) continue;
@@ -525,5 +513,5 @@ class StickyLabelsPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(StickyLabelsPainter old) => old.nodes != nodes || old.analysis != analysis || old.palette != palette;
+  bool shouldRepaint(StickyLabelsPainter old) => old.nodes != nodes || old.analysis != analysis;
 }

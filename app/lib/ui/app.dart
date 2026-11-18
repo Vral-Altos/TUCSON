@@ -8,10 +8,7 @@ import 'theme.dart';
 import 'workspace.dart';
 
 class TucsonApp extends ConsumerWidget {
-  const TucsonApp({super.key, this.fonts = true, this.home});
-
-  /// Load web fonts (tests use the platform's).
-  final bool fonts;
+  const TucsonApp({super.key, this.home});
 
   /// Tests start past the sign-in gate.
   final Widget? home;
@@ -20,9 +17,7 @@ class TucsonApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) => MaterialApp(
     title: 'TUCSON',
     debugShowCheckedModeBanner: false,
-    theme: tucsonTheme(Brightness.light, fonts: fonts),
-    darkTheme: tucsonTheme(Brightness.dark, fonts: fonts),
-    themeMode: ref.watch(themeModeProvider),
+    theme: vaTheme(),
     home: home ?? const AuthGate(),
   );
 }
@@ -93,7 +88,6 @@ class _SignInPageState extends State<SignInPage> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Scaffold(
       body: Center(
         child: Column(
@@ -101,9 +95,9 @@ class _SignInPageState extends State<SignInPage> {
           children: [
             const TucsonMark(size: 44),
             const SizedBox(height: 18),
-            Text('TUCSON', style: TextStyle(fontSize: 22, letterSpacing: 6, fontWeight: FontWeight.w800, color: p.text)),
+            Text('TUCSON', style: TextStyle(fontSize: 22, letterSpacing: 6, fontWeight: FontWeight.w700, color: VaColors.text)),
             const SizedBox(height: 6),
-            Text('Plans, schedules and scenarios', style: TextStyle(color: p.muted)),
+            Text('Plans, schedules and scenarios', style: TextStyle(color: VaColors.muted)),
             const SizedBox(height: 28),
             FilledButton.icon(
               onPressed: _busy ? null : _signIn,
@@ -113,7 +107,7 @@ class _SignInPageState extends State<SignInPage> {
             ),
             if (_error != null) ...[
               const SizedBox(height: 14),
-              SizedBox(width: 360, child: Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: p.danger))),
+              SizedBox(width: 360, child: Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: VaColors.danger))),
             ],
           ],
         ),
@@ -130,7 +124,6 @@ class Notice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Scaffold(
       body: Center(
         child: ConstrainedBox(
@@ -140,11 +133,11 @@ class Notice extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 36, color: p.muted),
+                Icon(icon, size: 36, color: VaColors.muted),
                 const SizedBox(height: 14),
-                Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: p.text)),
+                Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: VaColors.text)),
                 const SizedBox(height: 8),
-                Text(body, textAlign: TextAlign.center, style: TextStyle(color: p.muted, height: 1.5)),
+                Text(body, textAlign: TextAlign.center, style: TextStyle(color: VaColors.muted, height: 1.5)),
                 if (action != null) ...[const SizedBox(height: 14), action!],
               ],
             ),
@@ -161,18 +154,17 @@ class TucsonMark extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => CustomPaint(size: Size.square(size), painter: _MarkPainter(context.palette));
+  Widget build(BuildContext context) => CustomPaint(size: Size.square(size), painter: const _MarkPainter());
 }
 
 class _MarkPainter extends CustomPainter {
-  _MarkPainter(this.p);
-  final Palette p;
+  const _MarkPainter();
 
   @override
   void paint(Canvas canvas, Size s) {
     final w = s.width;
     final stroke = Paint()
-      ..color = p.accent
+      ..color = VaColors.accent
       ..style = PaintingStyle.stroke
       ..strokeWidth = w * 0.09
       ..strokeCap = StrokeCap.round;
@@ -182,12 +174,12 @@ class _MarkPainter extends CustomPainter {
       ..cubicTo(w * 0.5, w * 0.5, w * 0.5, w * 0.2, w * 0.82, w * 0.2), stroke);
     canvas.drawPath(Path()
       ..moveTo(origin.dx, origin.dy)
-      ..cubicTo(w * 0.5, w * 0.5, w * 0.5, w * 0.8, w * 0.82, w * 0.8), stroke..color = p.accent.withValues(alpha: 0.45));
-    canvas.drawCircle(origin, w * 0.11, Paint()..color = p.accent);
-    canvas.drawCircle(Offset(w * 0.82, w * 0.2), w * 0.08, Paint()..color = p.accent);
-    canvas.drawCircle(Offset(w * 0.82, w * 0.8), w * 0.08, Paint()..color = p.accent.withValues(alpha: 0.45));
+      ..cubicTo(w * 0.5, w * 0.5, w * 0.5, w * 0.8, w * 0.82, w * 0.8), stroke..color = VaColors.accent.withValues(alpha: 0.45));
+    canvas.drawCircle(origin, w * 0.11, Paint()..color = VaColors.accent);
+    canvas.drawCircle(Offset(w * 0.82, w * 0.2), w * 0.08, Paint()..color = VaColors.accent);
+    canvas.drawCircle(Offset(w * 0.82, w * 0.8), w * 0.08, Paint()..color = VaColors.accent.withValues(alpha: 0.45));
   }
 
   @override
-  bool shouldRepaint(_MarkPainter old) => old.p != p;
+  bool shouldRepaint(_MarkPainter old) => false;
 }

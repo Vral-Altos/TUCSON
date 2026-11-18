@@ -163,7 +163,6 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand('Zoom to fit', Icons.fit_screen_outlined, () => _canvas?.fit(), shortcut: 'F'),
       PaletteCommand('Go to today', Icons.today_outlined, () => _canvas?.goToday(), shortcut: 'T'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
-      PaletteCommand('Theme: system → dark → light', Icons.contrast_rounded, () => ref.read(themeModeProvider.notifier).cycle()),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
       if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
     ];
@@ -205,7 +204,6 @@ class _WorkspaceState extends ConsumerState<Workspace> {
 
     return LayoutBuilder(builder: (context, constraints) {
       if (constraints.maxWidth < phoneBreakpoint) return PhoneWorkspace(canvas: canvas);
-      final p = context.palette;
       final sel = ref.watch(selectionProvider);
       final inspectorOpen = ref.watch(inspectorOpenProvider) && !ref.watch(editingProvider);
       final chatOpen = ref.watch(chatOpenProvider);
@@ -246,7 +244,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                 Positioned.fill(
                   child: GestureDetector(
                     onTap: _closeOverlays,
-                    child: ColoredBox(color: Colors.black.withValues(alpha: p.dark ? 0.35 : 0.12)),
+                    child: ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
                   ),
                 ),
                 if (_palette != null)
@@ -315,30 +313,29 @@ class PhoneWorkspace extends ConsumerWidget {
     final data = ref.read(planProvider);
     final a = ref.read(analysisProvider);
     final next = a.nextActions(data);
-    final p = context.palette;
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: p.surface,
+      backgroundColor: VaColors.panel,
       builder: (_) => ListView(
         padding: const EdgeInsets.symmetric(vertical: 12),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-            child: Text('Next actions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.text)),
+            child: Text('Next actions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text)),
           ),
-          if (next.isEmpty) Padding(padding: const EdgeInsets.all(20), child: Text('Nothing actionable.', style: TextStyle(color: p.muted))),
+          if (next.isEmpty) Padding(padding: const EdgeInsets.all(20), child: Text('Nothing actionable.', style: TextStyle(color: VaColors.muted))),
           for (final n in next)
             ListTile(
               dense: true,
-              leading: Icon(kindIcon(n.kind), color: p.kind(n.kind), size: 18),
-              title: Text(n.title, style: TextStyle(color: p.text)),
+              leading: Icon(kindIcon(n.kind), color: kindColor(n.kind), size: 18),
+              title: Text(n.title, style: TextStyle(color: VaColors.text)),
               subtitle: Text(
                 [
                   if (a.overdue.contains(n.id)) 'overdue',
                   if (n.dueAt != null) 'due ${formatDay(n.dueAt!)}',
                   if (n.startAt != null) formatSpan(n.startAt!, n.endAt),
                 ].join(' · '),
-                style: TextStyle(color: a.overdue.contains(n.id) ? p.danger : p.muted, fontSize: 12),
+                style: TextStyle(color: a.overdue.contains(n.id) ? VaColors.danger : VaColors.muted, fontSize: 12),
               ),
             ),
         ],
@@ -348,7 +345,6 @@ class PhoneWorkspace extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.palette;
     final data = ref.watch(planProvider);
     final canvases = data.orderedCanvases;
     return Scaffold(
@@ -366,7 +362,7 @@ class PhoneWorkspace extends ConsumerWidget {
               height: 52,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(color: p.surface, border: Border(bottom: BorderSide(color: p.border))),
+                decoration: BoxDecoration(color: VaColors.panel, border: Border(bottom: BorderSide(color: VaColors.border))),
                 child: Row(children: [
                   const TucsonMark(size: 18),
                   const SizedBox(width: 10),
@@ -375,8 +371,8 @@ class PhoneWorkspace extends ConsumerWidget {
                       child: DropdownButton<String>(
                         value: canvas.id,
                         isExpanded: true,
-                        dropdownColor: p.surface,
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.text),
+                        dropdownColor: VaColors.panel,
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: VaColors.text),
                         items: [for (final c in canvases) DropdownMenuItem(value: c.id, child: Text(c.name))],
                         onChanged: (id) => id == null ? null : ref.read(activeCanvasProvider.notifier).open(id),
                       ),
@@ -395,8 +391,8 @@ class PhoneWorkspace extends ConsumerWidget {
               bottom: 12,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: panelDecoration(p, radius: 8),
-                child: Text('Read-only on a phone', style: TextStyle(fontSize: 11, color: p.muted)),
+                decoration: vaOverlayDecoration(radius: 8),
+                child: Text('Read-only on a phone', style: TextStyle(fontSize: 12, color: VaColors.muted)),
               ),
             ),
           ],

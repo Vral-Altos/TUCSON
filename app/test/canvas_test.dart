@@ -10,6 +10,7 @@ import 'package:tucson_app/ui/app.dart';
 import 'package:tucson_app/ui/canvas/node_card.dart';
 import 'package:tucson_app/ui/overlays/chat.dart';
 import 'package:tucson_app/ui/workspace.dart';
+import 'package:ui_mesh/ui_mesh.dart';
 
 Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
     {Size size = const Size(1400, 900), Future<void> Function(FakeFirebaseFirestore db)? seed}) async {
@@ -20,7 +21,7 @@ Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
   await seed?.call(db);
   await tester.pumpWidget(ProviderScope(
     overrides: [firestoreProvider.overrideWithValue(db)],
-    child: const TucsonApp(fonts: false, home: Workspace()),
+    child: const TucsonApp(home: Workspace()),
   ));
   for (var i = 0; i < 6; i++) {
     await tester.pump(const Duration(milliseconds: 50));
@@ -56,6 +57,11 @@ void main() {
     expect(canvases.map((c) => (c['name'], c['kind'])).toSet(), {('Plan', 'flow'), ('Schedule', 'timescale')});
     expect(find.text('No plan yet'), findsOneWidget);
     expect(find.text('Saved'), findsOneWidget);
+    // The one VA theme: dark, ink canvas, Cairo.
+    final theme = Theme.of(tester.element(find.text('Saved')));
+    expect(theme.brightness, Brightness.dark);
+    expect(theme.scaffoldBackgroundColor, VaColors.canvas);
+    expect(theme.textTheme.bodyMedium!.fontFamily, VaType.family);
     await unmount(tester);
   });
 

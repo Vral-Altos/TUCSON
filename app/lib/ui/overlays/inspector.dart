@@ -21,7 +21,6 @@ class Inspector extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final sel = ref.watch(selectionProvider);
     final data = ref.watch(planProvider);
-    final p = context.palette;
     Widget? body;
     if (sel.singleNode != null && data.nodes[sel.singleNode] != null) {
       body = _NodePanel(key: ValueKey('n-${sel.singleNode}'), node: data.nodes[sel.singleNode]!, onFocusNode: onFocusNode, readOnly: readOnly);
@@ -34,7 +33,7 @@ class Inspector extends ConsumerWidget {
     return Container(
       width: width,
       constraints: const BoxConstraints(maxHeight: 720),
-      decoration: panelDecoration(p, radius: 14),
+      decoration: vaOverlayDecoration(radius: 14),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: Material(type: MaterialType.transparency, child: SingleChildScrollView(padding: const EdgeInsets.all(14), child: body)),
@@ -43,9 +42,9 @@ class Inspector extends ConsumerWidget {
   }
 }
 
-Widget _label(Palette p, String text) => Padding(
+Widget _label(String text) => Padding(
   padding: const EdgeInsets.only(top: 14, bottom: 6),
-  child: Text(text.toUpperCase(), style: TextStyle(fontSize: 10, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: p.faint)),
+  child: Text(text.toUpperCase(), style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: VaColors.faint)),
 );
 
 /// A text field that commits on submit or blur.
@@ -107,7 +106,7 @@ class _FieldState extends State<_Field> {
     readOnly: widget.readOnly,
     maxLines: widget.maxLines,
     minLines: 1,
-    style: widget.style ?? TextStyle(fontSize: 13, color: context.palette.text),
+    style: widget.style ?? TextStyle(fontSize: 13, color: VaColors.text),
     decoration: InputDecoration(hintText: widget.hint),
     onSubmitted: widget.maxLines == 1 ? (_) => focus.unfocus() : null,
     onTapOutside: (_) => focus.unfocus(),
@@ -124,10 +123,9 @@ class _Segmented<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Container(
       padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(color: p.canvas, borderRadius: BorderRadius.circular(9), border: Border.all(color: p.border)),
+      decoration: BoxDecoration(color: VaColors.canvas, borderRadius: BorderRadius.circular(9), border: Border.all(color: VaColors.border)),
       child: Row(
         children: [
           for (final v in values)
@@ -140,16 +138,16 @@ class _Segmented<T> extends StatelessWidget {
                     duration: const Duration(milliseconds: 140),
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     decoration: BoxDecoration(
-                      color: v == selected ? p.surfaceRaised : null,
+                      color: v == selected ? VaColors.raised : null,
                       borderRadius: BorderRadius.circular(6),
-                      border: v == selected ? Border.all(color: p.border) : null,
+                      border: v == selected ? Border.all(color: VaColors.border) : null,
                     ),
                     alignment: Alignment.center,
                     child: Text(label(v),
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: v == selected ? FontWeight.w700 : FontWeight.w500,
-                          color: v == selected ? (color?.call(v) ?? p.text) : p.muted,
+                          color: v == selected ? (color?.call(v) ?? VaColors.text) : VaColors.muted,
                         )),
                   ),
                 ),
@@ -169,11 +167,10 @@ class _NodePanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.palette;
     final data = ref.watch(planProvider);
     final a = ref.watch(analysisProvider);
     final now = ref.watch(nowProvider);
-    final hue = p.kind(node.kind);
+    final hue = kindColor(node.kind);
     final fromCalendar = node.isFromCalendar;
     void save(PlanNode n, [String label = 'Edit']) {
       if (readOnly) return;
@@ -206,21 +203,21 @@ class _NodePanel extends ConsumerWidget {
               itemBuilder: (_) => [
                 for (final k in NodeKind.values)
                   PopupMenuItem(value: k, height: 34, child: Row(children: [
-                    Icon(kindIcon(k), size: 15, color: p.kind(k)),
+                    Icon(kindIcon(k), size: 15, color: kindColor(k)),
                     const SizedBox(width: 8),
                     Text(k.label, style: const TextStyle(fontSize: 13)),
                   ])),
               ],
               child: Row(children: [
-                Text(node.kind.label.toUpperCase(), style: TextStyle(fontSize: 11, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: hue)),
-                if (!readOnly && !fromCalendar) Icon(Icons.expand_more_rounded, size: 16, color: p.muted),
+                Text(node.kind.label.toUpperCase(), style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: hue)),
+                if (!readOnly && !fromCalendar) Icon(Icons.expand_more_rounded, size: 16, color: VaColors.muted),
               ]),
             ),
             const Spacer(),
             IconButton(
               tooltip: 'Close (Esc)',
               visualDensity: VisualDensity.compact,
-              icon: Icon(Icons.close_rounded, size: 17, color: p.muted),
+              icon: Icon(Icons.close_rounded, size: 17, color: VaColors.muted),
               onPressed: () => ref.read(selectionProvider.notifier).clear(),
             ),
           ],
@@ -231,27 +228,27 @@ class _NodePanel extends ConsumerWidget {
           value: node.title,
           hint: 'Title',
           readOnly: readOnly || fromCalendar,
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.text),
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text),
           onCommit: (v) => v.trim().isEmpty ? null : save(node.copyWith(title: v.trim()), 'Rename'),
         ),
         _Insights(node: node, analysis: a, data: data, onFocusNode: onFocusNode),
-        _label(p, 'Status'),
+        _label('Status'),
         _Segmented<NodeStatus>(
           values: NodeStatus.values,
           selected: node.status,
           label: (s) => s.name[0].toUpperCase() + s.name.substring(1),
-          color: (s) => switch (s) { NodeStatus.done => p.success, NodeStatus.active => p.accent, NodeStatus.dropped => p.danger, _ => null },
+          color: (s) => switch (s) { NodeStatus.done => VaColors.success, NodeStatus.active => VaColors.accentText, NodeStatus.dropped => VaColors.danger, _ => null },
           onSelect: readOnly ? null : (s) => save(node.copyWith(status: s), 'Status'),
         ),
-        _label(p, 'Priority'),
+        _label('Priority'),
         _Segmented<int>(
           values: const [0, 1, 2, 3],
           selected: node.priority,
           label: (v) => v == 0 ? '—' : '!' * v,
-          color: (v) => v == 3 ? p.danger : (v > 0 ? p.warning : null),
+          color: (v) => v == 3 ? VaColors.danger : (v > 0 ? VaColors.warning : null),
           onSelect: readOnly ? null : (v) => save(node.copyWith(priority: v), 'Priority'),
         ),
-        _label(p, 'When'),
+        _label('When'),
         _TimeRow(
           label: 'Start',
           value: node.startAt,
@@ -302,10 +299,10 @@ class _NodePanel extends ConsumerWidget {
           _AskTucson(node: node),
         ],
         if (branches.isNotEmpty) ...[
-          _label(p, 'Scenarios'),
+          _label('Scenarios'),
           for (final b in branches) _BranchRow(link: b, target: name(b.to), readOnly: readOnly, onFocusNode: onFocusNode),
         ],
-        _label(p, 'Notes'),
+        _label('Notes'),
         _Field(
           value: node.notes,
           hint: readOnly ? '' : 'Context, links, the why…',
@@ -313,21 +310,21 @@ class _NodePanel extends ConsumerWidget {
           readOnly: readOnly,
           onCommit: (v) => save(node.copyWith(notes: v), 'Notes'),
         ),
-        if (parents.isNotEmpty || children.isNotEmpty || dependsOn.isNotEmpty || unlocks.isNotEmpty) _label(p, 'Relations'),
+        if (parents.isNotEmpty || children.isNotEmpty || dependsOn.isNotEmpty || unlocks.isNotEmpty) _label('Relations'),
         if (parents.isNotEmpty) _Relation('Part of', parents, name, onFocusNode),
         if (children.isNotEmpty) _Relation('Breaks down into', children, name, onFocusNode),
         if (dependsOn.isNotEmpty) _Relation('After', dependsOn, name, onFocusNode),
         if (unlocks.isNotEmpty) _Relation('Unlocks', unlocks, name, onFocusNode),
         if (canvases.isNotEmpty) ...[
-          _label(p, 'On canvases'),
-          Text(canvases.join(' · '), style: TextStyle(fontSize: 12, color: p.muted)),
+          _label('On canvases'),
+          Text(canvases.join(' · '), style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ],
         if (!readOnly && !fromCalendar) ...[
           const SizedBox(height: 16),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
-              style: TextButton.styleFrom(foregroundColor: p.danger),
+              style: TextButton.styleFrom(foregroundColor: VaColors.danger),
               onPressed: () {
                 ref.read(historyProvider.notifier).apply(ref.read(editsProvider).deleteNodes({node.id}));
                 ref.read(selectionProvider.notifier).clear();
@@ -363,28 +360,27 @@ class _TimeRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final shown = value == null ? '' : formatDateTime(value!);
     return Row(
       children: [
-        SizedBox(width: 44, child: Text(label, style: TextStyle(fontSize: 12, color: p.muted))),
+        SizedBox(width: 44, child: Text(label, style: TextStyle(fontSize: 12, color: VaColors.muted))),
         Expanded(
           child: _Field(
             value: value == null ? '' : '${value!.day}/${value!.month}/${value!.year} ${formatTime(value!)}',
             display: shown,
             hint: readOnly ? '—' : 'fri 14:00 · tmr 9-11 · 21/11',
             readOnly: readOnly,
-            style: TextStyle(fontSize: 13, color: danger ? p.danger : p.text, fontWeight: danger ? FontWeight.w700 : null),
+            style: TextStyle(fontSize: 13, color: danger ? VaColors.danger : VaColors.text, fontWeight: danger ? FontWeight.w700 : null),
             onCommit: onCommit,
           ),
         ),
-        if (trailing != null) Padding(padding: const EdgeInsets.only(left: 6), child: Text(trailing!, style: TextStyle(fontSize: 11, color: p.muted))),
+        if (trailing != null) Padding(padding: const EdgeInsets.only(left: 6), child: Text(trailing!, style: TextStyle(fontSize: 12, color: VaColors.muted))),
         if (onClear != null && value != null && !readOnly)
           IconButton(
             tooltip: 'Clear',
             visualDensity: VisualDensity.compact,
             onPressed: onClear,
-            icon: Icon(Icons.close_rounded, size: 15, color: p.faint),
+            icon: Icon(Icons.close_rounded, size: 15, color: VaColors.faint),
           ),
       ],
     );
@@ -400,13 +396,12 @@ class _Relation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(width: 96, child: Text(label, style: TextStyle(fontSize: 12, color: p.muted))),
+          SizedBox(width: 96, child: Text(label, style: TextStyle(fontSize: 12, color: VaColors.muted))),
           Expanded(
             child: Wrap(
               spacing: 6,
@@ -428,7 +423,6 @@ class _Pill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return MouseRegion(
       cursor: onTap == null ? SystemMouseCursors.basic : SystemMouseCursors.click,
       child: GestureDetector(
@@ -436,11 +430,11 @@ class _Pill extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: (color ?? p.muted).withValues(alpha: 0.12),
+            color: (color ?? VaColors.muted).withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: color ?? p.text, fontWeight: FontWeight.w500)),
+              style: TextStyle(fontSize: 12, color: color ?? VaColors.text, fontWeight: FontWeight.w500)),
         ),
       ),
     );
@@ -457,7 +451,6 @@ class _Insights extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final a = analysis;
     final id = node.id;
     final items = <Widget>[];
@@ -477,17 +470,17 @@ class _Insights extends StatelessWidget {
       ));
     }
 
-    if (a.offPath.contains(id)) add(Icons.alt_route_rounded, p.faint, 'Off the plan: only reachable through a rejected branch');
-    if (a.contingent.contains(id)) add(Icons.help_outline_rounded, p.warning, 'Contingent on a pending scenario');
-    if (a.isBlocked(id)) add(Icons.lock_outline_rounded, p.muted, 'Waiting on', a.blockedBy[id]!);
-    if (a.overdue.contains(id)) add(Icons.flag_rounded, p.danger, 'Overdue');
-    if (a.slipped.contains(id)) add(Icons.history_rounded, p.warning, 'Slipped: its time passed and it never started');
-    if (a.openDecisions.contains(id)) add(Icons.call_split_rounded, p.warning, 'Decision open: take a scenario below');
+    if (a.offPath.contains(id)) add(Icons.alt_route_rounded, VaColors.faint, 'Off the plan: only reachable through a rejected branch');
+    if (a.contingent.contains(id)) add(Icons.help_outline_rounded, VaColors.warning, 'Contingent on a pending scenario');
+    if (a.isBlocked(id)) add(Icons.lock_outline_rounded, VaColors.muted, 'Waiting on', a.blockedBy[id]!);
+    if (a.overdue.contains(id)) add(Icons.flag_rounded, VaColors.danger, 'Overdue');
+    if (a.slipped.contains(id)) add(Icons.history_rounded, VaColors.warning, 'Slipped: its time passed and it never started');
+    if (a.openDecisions.contains(id)) add(Icons.call_split_rounded, VaColors.warning, 'Decision open: take a scenario below');
     final conflicts = [
       for (final l in data.liveLinks)
         if (a.conflicts.contains(l.id) && (l.from == id || l.to == id)) l.from == id ? l.to : l.from,
     ];
-    if (conflicts.isNotEmpty) add(Icons.warning_amber_rounded, p.danger, 'Scheduled out of order with', conflicts);
+    if (conflicts.isNotEmpty) add(Icons.warning_amber_rounded, VaColors.danger, 'Scheduled out of order with', conflicts);
     final prog = a.progress[id];
     if (prog != null && prog.total > 0) {
       items.add(Padding(
@@ -499,13 +492,13 @@ class _Insights extends StatelessWidget {
               child: LinearProgressIndicator(
                 value: prog.done / prog.total,
                 minHeight: 5,
-                backgroundColor: p.border,
-                color: p.kind(node.kind),
+                backgroundColor: VaColors.border,
+                color: kindColor(node.kind),
               ),
             ),
           ),
           const SizedBox(width: 8),
-          Text('${prog.done}/${prog.total}', style: TextStyle(fontSize: 12, color: p.muted)),
+          Text('${prog.done}/${prog.total}', style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ]),
       ));
     }
@@ -522,11 +515,10 @@ class _BranchRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.palette;
     final color = switch (link.outcome) {
-      BranchOutcome.taken => p.success,
-      BranchOutcome.rejected => p.faint,
-      BranchOutcome.pending => p.warning,
+      BranchOutcome.taken => VaColors.success,
+      BranchOutcome.rejected => VaColors.faint,
+      BranchOutcome.pending => VaColors.warning,
     };
     void resolve(BranchOutcome o) => ref.read(historyProvider.notifier).apply(ref.read(editsProvider).resolve(link.id, o));
     return Container(
@@ -542,19 +534,19 @@ class _BranchRow extends ConsumerWidget {
             const SizedBox(height: 2),
             GestureDetector(
               onTap: () => onFocusNode(link.to),
-              child: Text('→ $target', style: TextStyle(fontSize: 11.5, color: p.muted)),
+              child: Text('→ $target', style: TextStyle(fontSize: 12, color: VaColors.muted)),
             ),
           ]),
         ),
         if (!readOnly && link.outcome != BranchOutcome.taken)
           IconButton(tooltip: 'Take this branch', visualDensity: VisualDensity.compact,
-              onPressed: () => resolve(BranchOutcome.taken), icon: Icon(Icons.check_rounded, size: 17, color: p.success)),
+              onPressed: () => resolve(BranchOutcome.taken), icon: Icon(Icons.check_rounded, size: 17, color: VaColors.success)),
         if (!readOnly && link.outcome != BranchOutcome.rejected)
           IconButton(tooltip: 'Reject', visualDensity: VisualDensity.compact,
-              onPressed: () => resolve(BranchOutcome.rejected), icon: Icon(Icons.close_rounded, size: 17, color: p.muted)),
+              onPressed: () => resolve(BranchOutcome.rejected), icon: Icon(Icons.close_rounded, size: 17, color: VaColors.muted)),
         if (!readOnly && link.outcome != BranchOutcome.pending)
           IconButton(tooltip: 'Back to pending', visualDensity: VisualDensity.compact,
-              onPressed: () => resolve(BranchOutcome.pending), icon: Icon(Icons.undo_rounded, size: 16, color: p.muted)),
+              onPressed: () => resolve(BranchOutcome.pending), icon: Icon(Icons.undo_rounded, size: 16, color: VaColors.muted)),
       ]),
     );
   }
@@ -568,7 +560,6 @@ class _LinkPanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.palette;
     final data = ref.watch(planProvider);
     final edits = ref.read(editsProvider);
     void apply(Change c) => ref.read(historyProvider.notifier).apply(c);
@@ -577,28 +568,28 @@ class _LinkPanel extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(children: [
-          Icon(Icons.timeline_rounded, size: 16, color: p.muted),
+          Icon(Icons.timeline_rounded, size: 16, color: VaColors.muted),
           const SizedBox(width: 6),
-          Text('LINK', style: TextStyle(fontSize: 11, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: p.muted)),
+          Text('LINK', style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: VaColors.muted)),
           const Spacer(),
           IconButton(
             visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.close_rounded, size: 17, color: p.muted),
+            icon: Icon(Icons.close_rounded, size: 17, color: VaColors.muted),
             onPressed: () => ref.read(selectionProvider.notifier).clear(),
           ),
         ]),
         const SizedBox(height: 6),
         Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 6, runSpacing: 4, children: [
           _Pill(data.nodes[link.from]?.title ?? '…', onTap: () => onFocusNode(link.from)),
-          Icon(Icons.arrow_forward_rounded, size: 14, color: p.muted),
+          Icon(Icons.arrow_forward_rounded, size: 14, color: VaColors.muted),
           _Pill(data.nodes[link.to]?.title ?? '…', onTap: () => onFocusNode(link.to)),
         ]),
         if (conflict) ...[
           const SizedBox(height: 8),
           Text('Scheduled out of order: the second starts before the first ends.',
-              style: TextStyle(fontSize: 12, color: p.danger, fontWeight: FontWeight.w600)),
+              style: TextStyle(fontSize: 12, color: VaColors.danger, fontWeight: FontWeight.w600)),
         ],
-        _label(p, 'Kind'),
+        _label('Kind'),
         _Segmented<LinkKind>(
           values: LinkKind.values,
           selected: link.kind,
@@ -613,29 +604,29 @@ class _LinkPanel extends ConsumerWidget {
               LinkKind.dependency => 'The second can start only once the first is done.',
               LinkKind.branch => 'The second happens only if the condition holds.',
             },
-            style: TextStyle(fontSize: 11.5, color: p.muted),
+            style: TextStyle(fontSize: 12, color: VaColors.muted),
           ),
         ),
         if (link.kind == LinkKind.branch) ...[
-          _label(p, 'Condition'),
+          _label('Condition'),
           _Field(
             value: link.condition,
             hint: 'e.g. visa approved',
             readOnly: readOnly,
             onCommit: (v) => apply(edits.updateLinks([link.copyWith(condition: v.trim())], label: 'Condition')),
           ),
-          _label(p, 'Outcome'),
+          _label('Outcome'),
           _Segmented<BranchOutcome>(
             values: BranchOutcome.values,
             selected: link.outcome,
             label: (o) => switch (o) { BranchOutcome.pending => 'Pending', BranchOutcome.taken => 'Taken', BranchOutcome.rejected => 'Rejected' },
-            color: (o) => switch (o) { BranchOutcome.taken => p.success, BranchOutcome.rejected => p.danger, _ => p.warning },
+            color: (o) => switch (o) { BranchOutcome.taken => VaColors.success, BranchOutcome.rejected => VaColors.danger, _ => VaColors.warning },
             onSelect: readOnly ? null : (o) => apply(edits.resolve(link.id, o)),
           ),
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text('Taking a branch rejects the other pending branches from the same node.',
-                style: TextStyle(fontSize: 11.5, color: p.muted)),
+                style: TextStyle(fontSize: 12, color: VaColors.muted)),
           ),
         ],
         if (!readOnly) ...[
@@ -643,7 +634,7 @@ class _LinkPanel extends ConsumerWidget {
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
-              style: TextButton.styleFrom(foregroundColor: p.danger),
+              style: TextButton.styleFrom(foregroundColor: VaColors.danger),
               onPressed: () {
                 apply(edits.deleteLinks({link.id}));
                 ref.read(selectionProvider.notifier).clear();
@@ -664,7 +655,6 @@ class _MultiPanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = context.palette;
     final data = ref.watch(planProvider);
     final nodes = [for (final id in ids) ?data.nodes[id]];
     void save(List<PlanNode> ns, String label) =>
@@ -673,15 +663,15 @@ class _MultiPanel extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('${nodes.length} selected', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.text)),
-        _label(p, 'Status'),
+        Text('${nodes.length} selected', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: VaColors.text)),
+        _label('Status'),
         _Segmented<NodeStatus?>(
           values: NodeStatus.values,
           selected: status.length == 1 ? status.first : null,
           label: (s) => s!.name[0].toUpperCase() + s.name.substring(1),
           onSelect: (s) => save([for (final n in nodes) n.copyWith(status: s!)], 'Status'),
         ),
-        _label(p, 'Priority'),
+        _label('Priority'),
         _Segmented<int?>(
           values: const [0, 1, 2, 3],
           selected: nodes.map((n) => n.priority).toSet().length == 1 ? nodes.first.priority : null,
@@ -690,7 +680,7 @@ class _MultiPanel extends ConsumerWidget {
         ),
         const SizedBox(height: 12),
         Text('L links the first selected to the others · ⌘D duplicates · ⌫ deletes',
-            style: TextStyle(fontSize: 11.5, color: p.muted)),
+            style: TextStyle(fontSize: 12, color: VaColors.muted)),
       ],
     );
   }
@@ -703,15 +693,14 @@ class _CalendarBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(children: [
-        Icon(Icons.calendar_month_rounded, size: 14, color: p.muted),
+        Icon(Icons.calendar_month_rounded, size: 14, color: VaColors.muted),
         const SizedBox(width: 6),
         Expanded(
           child: Text('From Google Calendar · title and time change there',
-              style: TextStyle(fontSize: 11.5, color: p.muted)),
+              style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ),
         if (node.link != null)
           TextButton(

@@ -118,7 +118,6 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final threads = ref.watch(tucsonThreadsProvider).value ?? const <ChatThread>[];
     final thread = _thread(threads);
     final messages = thread == null ? const <ChatMessage>[] : (ref.watch(chatMessagesProvider(thread.id)).value ?? const []);
@@ -128,28 +127,28 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
     return Container(
       width: widget.width,
       height: (height - 120).clamp(320.0, 680.0),
-      decoration: panelDecoration(p, radius: 14),
+      decoration: vaOverlayDecoration(radius: 14),
       clipBehavior: Clip.antiAlias,
       child: Column(children: [
-        _header(p, threads, thread),
-        Divider(height: 1, color: p.border),
+        _header(threads, thread),
+        Divider(height: 1, color: VaColors.border),
         Expanded(
           child: messages.where((m) => !m.isClose).isEmpty
-              ? _empty(p)
+              ? _empty()
               : _MessageList(messages: [for (final m in messages) if (!m.isClose) m], onStop: _stop),
         ),
         if (thread?.closed == true)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
             child: Text('This conversation is closed; your next message starts a new one.',
-                style: TextStyle(fontSize: 11.5, color: p.muted)),
+                style: TextStyle(fontSize: 12, color: VaColors.muted)),
           ),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-            child: Text(_error!, style: TextStyle(fontSize: 11.5, color: p.danger)),
+            child: Text(_error!, style: TextStyle(fontSize: 12, color: VaColors.danger)),
           ),
-        _composer(p, selected),
+        _composer(selected),
       ]),
     );
   }
@@ -162,7 +161,7 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
     }
   }
 
-  Widget _header(Palette p, List<ChatThread> threads, ChatThread? thread) {
+  Widget _header(List<ChatThread> threads, ChatThread? thread) {
     final title = thread?.title ?? 'New conversation';
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
@@ -188,7 +187,7 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
                     child: Row(children: [
                       Expanded(child: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
                       if (t.updatedAt != null)
-                        Text('  ${formatAgo(t.updatedAt!)}', style: TextStyle(fontSize: 11, color: p.muted)),
+                        Text('  ${formatAgo(t.updatedAt!)}', style: TextStyle(fontSize: 12, color: VaColors.muted)),
                     ]),
                   ),
                 ),
@@ -198,16 +197,16 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
                 child: Text(title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.text)),
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: VaColors.text)),
               ),
-              Icon(Icons.expand_more_rounded, size: 18, color: p.muted),
+              Icon(Icons.expand_more_rounded, size: 18, color: VaColors.muted),
             ]),
           ),
         ),
         IconButton(
           tooltip: 'New conversation',
           visualDensity: VisualDensity.compact,
-          icon: Icon(Icons.edit_square, size: 17, color: p.muted),
+          icon: Icon(Icons.edit_square, size: 17, color: VaColors.muted),
           onPressed: () {
             ref.read(chatThreadProvider.notifier).open(newChat);
             inputFocus.requestFocus();
@@ -216,31 +215,31 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
         IconButton(
           tooltip: 'Open in the Console',
           visualDensity: VisualDensity.compact,
-          icon: Icon(Icons.open_in_new_rounded, size: 17, color: p.muted),
+          icon: Icon(Icons.open_in_new_rounded, size: 17, color: VaColors.muted),
           onPressed: () => openUrl(_consoleUrl),
         ),
         IconButton(
           tooltip: 'Close (Esc)',
           visualDensity: VisualDensity.compact,
-          icon: Icon(Icons.close_rounded, size: 18, color: p.muted),
+          icon: Icon(Icons.close_rounded, size: 18, color: VaColors.muted),
           onPressed: widget.onClose,
         ),
       ]),
     );
   }
 
-  Widget _empty(Palette p) {
+  Widget _empty() {
     const prompts = ['What should I do next?', 'Plan my week around my calendar', 'Break the selected node down'];
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('Ask TUCSON', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.text)),
+        Text('Ask TUCSON', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: VaColors.text)),
         const SizedBox(height: 6),
         Text(
           'It reads the plan and your calendar and edits the plan directly; you see its edits here on the canvas, '
           'and each one is listed under TUCSON\'s changes (⌘K) to revert. Calendar changes still wait for your approval '
           'in the Console.',
-          style: TextStyle(fontSize: 12.5, color: p.muted, height: 1.45),
+          style: TextStyle(fontSize: 12.5, color: VaColors.muted, height: 1.45),
         ),
         const SizedBox(height: 14),
         Wrap(spacing: 6, runSpacing: 6, children: [
@@ -259,11 +258,11 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
     );
   }
 
-  Widget _composer(Palette p, int selected) {
+  Widget _composer(int selected) {
     final where = selected == 0 ? widget.canvas.name : '${widget.canvas.name} · $selected selected';
     return Container(
       padding: const EdgeInsets.fromLTRB(10, 6, 8, 10),
-      decoration: BoxDecoration(border: Border(top: BorderSide(color: p.border))),
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: VaColors.border))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Tooltip(
           message: _withContext
@@ -276,10 +275,10 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 Icon(_withContext ? Icons.my_location_rounded : Icons.location_disabled_rounded,
-                    size: 13, color: _withContext ? p.accent : p.faint),
+                    size: 13, color: _withContext ? VaColors.accentText : VaColors.faint),
                 const SizedBox(width: 5),
                 Text(_withContext ? where : 'No context',
-                    style: TextStyle(fontSize: 11.5, color: _withContext ? p.muted : p.faint,
+                    style: TextStyle(fontSize: 12, color: _withContext ? VaColors.muted : VaColors.faint,
                         decoration: _withContext ? null : TextDecoration.lineThrough)),
               ]),
             ),
@@ -296,17 +295,17 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
                 focusNode: inputFocus,
                 minLines: 1,
                 maxLines: 6,
-                style: TextStyle(fontSize: 13.5, color: p.text, height: 1.4),
+                style: TextStyle(fontSize: 13.5, color: VaColors.text, height: 1.4),
                 decoration: InputDecoration(
                   isDense: true,
                   hintText: 'Message TUCSON  (↵ send, ⇧↵ new line)',
-                  hintStyle: TextStyle(fontSize: 13, color: p.faint),
+                  hintStyle: TextStyle(fontSize: 13, color: VaColors.faint),
                   filled: true,
-                  fillColor: p.canvas.withValues(alpha: 0.6),
+                  fillColor: VaColors.canvas.withValues(alpha: 0.6),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(9), borderSide: BorderSide(color: p.border)),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(9), borderSide: BorderSide(color: p.border)),
-                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(9), borderSide: BorderSide(color: p.accent)),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(9), borderSide: BorderSide(color: VaColors.border)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(9), borderSide: BorderSide(color: VaColors.border)),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(9), borderSide: BorderSide(color: VaColors.accentText)),
                 ),
               ),
             ),
@@ -315,7 +314,7 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
           IconButton.filled(
             tooltip: 'Send (↵)',
             onPressed: _sending ? null : send,
-            style: IconButton.styleFrom(backgroundColor: p.accent, minimumSize: const Size(36, 36)),
+            style: IconButton.styleFrom(backgroundColor: VaColors.accentText, minimumSize: const Size(36, 36)),
             icon: _sending
                 ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                 : const Icon(Icons.arrow_upward_rounded, size: 18, color: Colors.white),
@@ -358,10 +357,9 @@ class OperatorMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final note = switch (m.status) {
-      'failed' => ('Failed: ${m.error ?? 'unknown error'}', p.danger),
-      'cancelled' => ('Stopped', p.muted),
+      'failed' => ('Failed: ${m.error ?? 'unknown error'}', VaColors.danger),
+      'cancelled' => ('Stopped', VaColors.muted),
       _ => null,
     };
     return Align(
@@ -372,10 +370,10 @@ class OperatorMessage extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
             decoration: BoxDecoration(
-              color: Color.alphaBlend(p.accent.withValues(alpha: p.dark ? 0.22 : 0.12), p.surface),
+              color: Color.alphaBlend(VaColors.accentText.withValues(alpha: 0.22), VaColors.panel),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: SelectableText(m.body, style: TextStyle(fontSize: 13.5, color: p.text, height: 1.4)),
+            child: SelectableText(m.body, style: TextStyle(fontSize: 13.5, color: VaColors.text, height: 1.4)),
           ),
           if (m.appContext != null)
             Padding(
@@ -383,16 +381,16 @@ class OperatorMessage extends StatelessWidget {
               child: Tooltip(
                 message: m.appContext!,
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.my_location_rounded, size: 11, color: p.faint),
+                  Icon(Icons.my_location_rounded, size: 11, color: VaColors.faint),
                   const SizedBox(width: 3),
-                  Text(contextSummary(m.appContext!), style: TextStyle(fontSize: 10.5, color: p.faint)),
+                  Text(contextSummary(m.appContext!), style: TextStyle(fontSize: 12, color: VaColors.faint)),
                 ]),
               ),
             ),
           if (note != null)
             Padding(
               padding: const EdgeInsets.only(top: 3, right: 2),
-              child: Text(note.$1, style: TextStyle(fontSize: 11, color: note.$2)),
+              child: Text(note.$1, style: TextStyle(fontSize: 12, color: note.$2)),
             ),
         ]),
       ),
@@ -417,10 +415,9 @@ class _AgentMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _Markdown(m.text),
-      if (m.stopped) Text('Stopped', style: TextStyle(fontSize: 11, color: p.muted)),
+      if (m.stopped) Text('Stopped', style: TextStyle(fontSize: 12, color: VaColors.muted)),
     ]);
   }
 }
@@ -434,7 +431,6 @@ class _Working extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final label = m.status == 'queued'
         ? 'Waiting for TUCSON…'
         : m.cancelRequested
@@ -443,16 +439,16 @@ class _Working extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (m.partial?.trim().isNotEmpty == true) _Markdown(m.partial!),
       Row(children: [
-        SizedBox(width: 11, height: 11, child: CircularProgressIndicator(strokeWidth: 1.6, color: p.accent)),
+        SizedBox(width: 11, height: 11, child: CircularProgressIndicator(strokeWidth: 1.6, color: VaColors.accentText)),
         const SizedBox(width: 8),
         Expanded(
-          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.muted)),
+          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ),
         if (!m.cancelRequested)
           TextButton(
             onPressed: onStop,
             style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 8)),
-            child: Text('Stop', style: TextStyle(fontSize: 11.5, color: p.muted)),
+            child: Text('Stop', style: TextStyle(fontSize: 12, color: VaColors.muted)),
           ),
       ]),
     ]);
@@ -465,8 +461,7 @@ class _Markdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final base = TextStyle(fontSize: 13.5, color: p.text, height: 1.45);
+    final base = TextStyle(fontSize: 13.5, color: VaColors.text, height: 1.45);
     return MarkdownBody(
       data: text,
       selectable: true,
@@ -480,11 +475,11 @@ class _Markdown extends StatelessWidget {
         h2: base.copyWith(fontSize: 15, fontWeight: FontWeight.w700),
         h3: base.copyWith(fontSize: 14, fontWeight: FontWeight.w700),
         strong: const TextStyle(fontWeight: FontWeight.w700),
-        a: TextStyle(color: p.accent),
-        code: TextStyle(fontSize: 12.5, fontFamily: 'monospace', color: p.text, backgroundColor: p.canvas),
-        codeblockDecoration: BoxDecoration(color: p.canvas, borderRadius: BorderRadius.circular(8), border: Border.all(color: p.border)),
-        blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: p.border, width: 3))),
-        tableBorder: TableBorder.all(color: p.border),
+        a: TextStyle(color: VaColors.accentText),
+        code: TextStyle(fontSize: 12.5, fontFamily: VaType.mono, color: VaColors.text, backgroundColor: VaColors.canvas),
+        codeblockDecoration: BoxDecoration(color: VaColors.canvas, borderRadius: BorderRadius.circular(8), border: Border.all(color: VaColors.border)),
+        blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: VaColors.border, width: 3))),
+        tableBorder: TableBorder.all(color: VaColors.border),
         tableBody: base.copyWith(fontSize: 12.5),
         tableHead: base.copyWith(fontSize: 12.5, fontWeight: FontWeight.w700),
       ),

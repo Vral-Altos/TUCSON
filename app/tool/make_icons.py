@@ -2,8 +2,8 @@
 Pure Python: run `python3 tool/make_icons.py` from the app folder."""
 import struct, zlib, math
 
-BG = (13, 14, 17)
-ACC = (138, 164, 255)
+BG = (8, 15, 25)      # VA ink #080F19
+ACC = (199, 0, 63)    # VA crimson #C7003F
 
 def bez(p0, p1, p2, p3, n=80):
     return [tuple((1-t)**3*a + 3*(1-t)**2*t*b + 3*(1-t)*t*t*c + t**3*d for a, b, c, d in zip(p0, p1, p2, p3))

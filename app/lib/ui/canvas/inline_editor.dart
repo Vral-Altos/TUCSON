@@ -127,13 +127,12 @@ class _InlineEditorState extends State<InlineEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     return Material(
       type: MaterialType.transparency,
       child: Container(
         width: widget.width,
         padding: const EdgeInsets.all(6),
-        decoration: panelDecoration(p, radius: 12).copyWith(border: Border.all(color: p.accent.withValues(alpha: 0.7), width: 1.2)),
+        decoration: vaOverlayDecoration(radius: 12).copyWith(border: Border.all(color: VaColors.accentText.withValues(alpha: 0.7), width: 1.2)),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -143,7 +142,7 @@ class _InlineEditorState extends State<InlineEditor> {
               child: TextField(
                 controller: controller,
                 focusNode: focus,
-                style: TextStyle(fontSize: 14, color: p.text, fontWeight: FontWeight.w500),
+                style: TextStyle(fontSize: 14, color: VaColors.text, fontWeight: FontWeight.w500),
                 decoration: InputDecoration(
                   hintText: widget.placeholder,
                   filled: false,
@@ -157,7 +156,7 @@ class _InlineEditorState extends State<InlineEditor> {
               ),
             ),
             if (widget.parse) ...[
-              Container(height: 1, color: p.border, margin: const EdgeInsets.symmetric(vertical: 4)),
+              Container(height: 1, color: VaColors.border, margin: const EdgeInsets.symmetric(vertical: 4)),
               Padding(padding: const EdgeInsets.fromLTRB(6, 2, 6, 2), child: _Preview(this)),
             ],
           ],
@@ -173,7 +172,6 @@ class _Preview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final w = state.widget;
     final q = QuickEntry.parse(state.controller.text, now: w.now, day: w.day, kindHint: w.kindHint);
     final kind = q.kind ?? w.kindHint ?? NodeKind.task;
@@ -182,29 +180,29 @@ class _Preview extends StatelessWidget {
       start = w.fixedTime!.$1;
       end = kind.isPoint ? null : (q.duration != null ? start.add(q.duration!) : w.fixedTime!.$2);
     }
-    final small = TextStyle(fontSize: 11, color: p.muted);
+    final small = TextStyle(fontSize: 12, color: VaColors.muted);
     final chips = <Widget>[
-      _chip(p, Icon(kindIcon(kind), size: 12, color: p.kind(kind)), kind.label, p.kind(kind)),
-      if (start != null) _chip(p, Icon(Icons.schedule_rounded, size: 12, color: p.muted), formatSpan(start, end), null),
-      if (q.dueAt != null) _chip(p, Icon(Icons.flag_outlined, size: 12, color: p.danger), 'due ${formatDay(q.dueAt!)}', null),
-      if (q.priority != null) _chip(p, null, '!' * q.priority!, p.warning),
+      _chip(Icon(kindIcon(kind), size: 12, color: kindColor(kind)), kind.label, kindColor(kind)),
+      if (start != null) _chip(Icon(Icons.schedule_rounded, size: 12, color: VaColors.muted), formatSpan(start, end), null),
+      if (q.dueAt != null) _chip(Icon(Icons.flag_outlined, size: 12, color: VaColors.danger), 'due ${formatDay(q.dueAt!)}', null),
+      if (q.priority != null) _chip(null, '!' * q.priority!, VaColors.warning),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Wrap(spacing: 6, runSpacing: 4, children: chips),
         const SizedBox(height: 5),
-        Text('#kind  @time  ~dur  ^due  !prio   ·   Tab child   ⌘↵ sibling   Esc', style: small.copyWith(fontSize: 10, color: p.faint)),
+        Text('#kind  @time  ~dur  ^due  !prio   ·   Tab child   ⌘↵ sibling   Esc', style: small.copyWith(fontSize: 12, color: VaColors.faint)),
       ],
     );
   }
 
-  Widget _chip(Palette p, Widget? icon, String label, Color? color) => Container(
+  Widget _chip(Widget? icon, String label, Color? color) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-    decoration: BoxDecoration(color: p.canvas, borderRadius: BorderRadius.circular(5), border: Border.all(color: p.border)),
+    decoration: BoxDecoration(color: VaColors.canvas, borderRadius: BorderRadius.circular(5), border: Border.all(color: VaColors.border)),
     child: Row(mainAxisSize: MainAxisSize.min, children: [
       if (icon != null) ...[icon, const SizedBox(width: 4)],
-      Text(label, style: TextStyle(fontSize: 11, color: color ?? p.text, fontWeight: FontWeight.w600)),
+      Text(label, style: TextStyle(fontSize: 12, color: color ?? VaColors.text, fontWeight: FontWeight.w600)),
     ]),
   );
 }

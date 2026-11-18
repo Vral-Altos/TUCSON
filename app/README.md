@@ -32,6 +32,24 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
 **overdue**, **slipped**, **open decisions**, breakdown **progress**, and the
 **next actions** (⌘J). Taking a branch rejects its pending siblings.
 
+## Google Calendar and TUCSON
+
+- **Calendar events are Event nodes.** TUCSON's server mirrors the calendars
+  shown in your Google Calendar (14 days back, 90 ahead) into the plan every
+  10 minutes (cloud runner sweep), after each calendar commit, and on
+  `calendar_sync`. The calendar owns an event's title and times (locked
+  here: no time drag, resize, rename or delete; *Open in Google Calendar*);
+  its notes, status, links and placement are yours. An event removed from
+  the calendar is dropped, not deleted. The status bar shows how fresh the
+  mirror is.
+- **Propose to Calendar / Schedule with TUCSON** (inspector) sends TUCSON a
+  Console conversation; it proposes a block and commits only after you
+  approve it there. The event comes back linked to its node.
+- **TUCSON edits the plan on its own** (create, change, delete anything).
+  Each edit is logged with its reason: the status bar counts the last day's,
+  and ⌘K → *TUCSON* lists them; ↵ reverts one (undoable; refused if you
+  edited the same items since).
+
 ## Entering things without losing the thread
 
 Double-click (or N) and type one line; tokens are parsed live:
@@ -68,6 +86,11 @@ Platform Firestore (`platform`), owner-only client rules in
 | `tucson_plan_links` | from, to, kind, condition, outcome |
 | `tucson_plan_canvases` | name, kind, order, view (x, y, scale, pxPerHour), showAllTimed |
 | `tucson_plan_placements` | `<canvasId>__<nodeId>`: x, y (timescale x is a time in ms) |
+| `tucson_plan_changes` | TUCSON's edits: summary, reason, writes (before/after), revertedAt |
+| `tucson_plan_sync/calendar` | the calendar mirror's last run |
+
+Calendar events are nodes with `source: calendar`, `calendarId`, `eventId`,
+`link`, id `calendarNodeId(calendar, event)`.
 
 Every edit is a `Change` (documents before/after) applied in one batch;
 undo applies its inverse (`lib/data/plan_repository.dart`, `plan_edits.dart`).

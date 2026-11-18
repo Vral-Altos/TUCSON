@@ -24,8 +24,12 @@ in `state/profile.md`). This repo holds:
   root (the TUCSON root in Mission Control; others read-only by default).
 - **Learning log**: overrides and learned preferences.
 - **The plan** (the app's data): `plan_overview` (interpreted),
-  `plan_next_actions`, `plan_resolve_branch` and `plan_update_node` (both on
-  the operator's word).
+  `plan_next_actions`; create / update / delete of nodes, links, canvases
+  and placements on TUCSON's own judgement, each one atomic change logged in
+  `tucson_plan_changes` (`plan_changes`, `plan_revert`).
+- **Calendar mirror**: Google Calendar → Event nodes (`CalendarMirror`;
+  `tucson_mcp sync-calendar`, run by the cloud runner's sweep through
+  `VA_SWEEP_COMMANDS`; `calendar_sync`; after each commit/rollback).
 - State lives in the platform Firestore (`tucson_proposals`,
   `tucson_versions`, `tucson_overrides`, `tucson_preferences`, and the plan's
   `tucson_plan_*`); credentials

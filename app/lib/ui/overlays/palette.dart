@@ -7,7 +7,7 @@ import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
 
-enum PaletteMode { search, next, decisions }
+enum PaletteMode { search, next, decisions, tucson }
 
 class PaletteCommand {
   const PaletteCommand(this.label, this.icon, this.run, {this.shortcut});
@@ -47,6 +47,11 @@ class _NodeItem extends _Item {
   _NodeItem(this.node, {this.note});
   final PlanNode node;
   final String? note;
+}
+
+class _ChangeItem extends _Item {
+  _ChangeItem(this.change);
+  final AgentChange change;
 }
 
 class _CommandItem extends _Item {
@@ -90,6 +95,11 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
           for (final id in a.openDecisions)
             if (data.nodes[id] case final n? when matches(n)) _NodeItem(n, note: 'open'),
         ];
+      case PaletteMode.tucson:
+        return [
+          for (final c in ref.read(agentChangesProvider).value ?? const <AgentChange>[])
+            if (q.isEmpty || c.summary.toLowerCase().contains(q) || c.reason.toLowerCase().contains(q)) _ChangeItem(c),
+        ];
       case PaletteMode.search:
         final nodes = data.nodes.values.where((n) => matches(n) && !(hideInView && widget.inView.contains(n.id))).toList()
           ..sort((x, y) {
@@ -110,9 +120,25 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
     }
   }
 
+  Future<void> _revert(AgentChange c) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final why = await ref.read(historyProvider.notifier).revertAgentChange(c);
+    messenger?.showSnackBar(SnackBar(
+      content: Text(why ?? 'Reverted: ${c.summary}'),
+      action: why == null ? SnackBarAction(label: 'Undo', onPressed: () => ref.read(historyProvider.notifier).undo()) : null,
+    ));
+  }
+
   void _run(_Item item) {
+    if (item is _ChangeItem) {
+      // Revert from the list; the palette stays open to show the result.
+      if (item.change.revertedAt == null) _revert(item.change);
+      return;
+    }
     widget.onClose();
     switch (item) {
+      case _ChangeItem():
+        break;
       case _NodeItem():
         widget.onNode(item.node.id);
       case _CommandItem():
@@ -137,7 +163,8 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
     }
     if (k == LogicalKeyboardKey.tab) {
       setState(() {
-        mode = PaletteMode.values[(mode.index + (HardwareKeyboard.instance.isShiftPressed ? 2 : 1)) % 3];
+        final n = PaletteMode.values.length;
+        mode = PaletteMode.values[(mode.index + (HardwareKeyboard.instance.isShiftPressed ? n - 1 : 1)) % n];
         index = 0;
       });
       return KeyEventResult.handled;
@@ -182,6 +209,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                           PaletteMode.search => 'Find a node, or type a command…',
                           PaletteMode.next => 'Filter next actions…',
                           PaletteMode.decisions => 'Filter open decisions…',
+                          PaletteMode.tucson => "Filter TUCSON's changes…",
                         },
                         filled: false,
                         border: InputBorder.none,
@@ -200,6 +228,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                 _ModeChip('Next actions', mode == PaletteMode.next, () => setState(() => mode = PaletteMode.next)),
                 _ModeChip('Decisions${a.openDecisions.isEmpty ? '' : ' · ${a.openDecisions.length}'}', mode == PaletteMode.decisions,
                     () => setState(() => mode = PaletteMode.decisions)),
+                _ModeChip('TUCSON', mode == PaletteMode.tucson, () => setState(() => mode = PaletteMode.tucson)),
                 const Spacer(),
                 if (mode == PaletteMode.search)
                   InkWell(
@@ -225,6 +254,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
                         switch (mode) {
                           PaletteMode.next => 'Nothing actionable: everything open is blocked, done or off the plan.',
                           PaletteMode.decisions => 'No open decisions.',
+                          PaletteMode.tucson => 'TUCSON has not changed the plan.',
                           PaletteMode.search => 'No matches.',
                         },
                         style: TextStyle(color: p.muted),
@@ -247,7 +277,10 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
               decoration: BoxDecoration(border: Border(top: BorderSide(color: p.border))),
               child: Row(children: [
-                Text('↑↓ choose   ↵ open (brings it here if it is not)   Tab switch list   Esc close',
+                Text(
+                    mode == PaletteMode.tucson
+                        ? '↑↓ choose   ↵ revert (⌘Z brings it back)   Tab switch list   Esc close'
+                        : '↑↓ choose   ↵ open (brings it here if it is not)   Tab switch list   Esc close',
                     style: TextStyle(fontSize: 11, color: p.faint)),
               ]),
             ),
@@ -297,6 +330,17 @@ class _Row extends StatelessWidget {
     final Widget leading, title;
     Widget? trailing;
     switch (item) {
+      case _ChangeItem(:final change):
+        final reverted = change.revertedAt != null;
+        leading = Icon(Icons.auto_awesome_rounded, size: 16, color: reverted ? p.faint : p.accent);
+        title = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text(change.summary, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13.5, color: reverted ? p.muted : p.text,
+                  decoration: reverted ? TextDecoration.lineThrough : null)),
+          if (change.reason.isNotEmpty)
+            Text(change.reason, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: p.muted)),
+        ]);
+        trailing = Text('${_ago(change.at)}${reverted ? ' · reverted' : '   ↵ revert'}', style: TextStyle(fontSize: 11, color: p.faint));
       case _NodeItem(:final node, :final note):
         leading = Icon(kindIcon(node.kind), size: 16, color: p.kind(node.kind));
         title = Text(node.title.isEmpty ? 'Untitled' : node.title, maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -337,4 +381,12 @@ class _Row extends StatelessWidget {
       ),
     );
   }
+}
+
+String _ago(DateTime t) {
+  final d = DateTime.now().difference(t);
+  if (d.inMinutes < 1) return 'just now';
+  if (d.inHours < 1) return '${d.inMinutes} min ago';
+  if (d.inDays < 1) return '${d.inHours} h ago';
+  return '${d.inDays} d ago';
 }

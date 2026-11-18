@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
 import '../../data/plan_repository.dart';
+import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
 import '../theme.dart';
 import 'context_menu.dart';
@@ -299,10 +300,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   void _animateTo(Offset pan, double scale) {
     _anim?.cancel();
     final from = view.pan, fromScale = view.scale;
-    final start = DateTime.now();
-    const ms = 320;
+    const frames = 20; // ~320 ms
     _anim = Timer.periodic(const Duration(milliseconds: 16), (t) {
-      final k = (DateTime.now().difference(start).inMilliseconds / ms).clamp(0.0, 1.0);
+      final k = (t.tick / frames).clamp(0.0, 1.0);
       final e = Curves.easeOutCubic.transform(k);
       view.set(pan: Offset.lerp(from, pan, e), scale: fromScale + (scale - fromScale) * e);
       if (k >= 1) t.cancel();
@@ -441,8 +441,18 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _animateTo(view.pan + d, view.scale);
   }
 
+  /// Calendar events keep the calendar's title and times.
+  bool _fromCalendar(String id) => _data.nodes[id]?.isFromCalendar ?? false;
+
+  void _tell(String message) => ScaffoldMessenger.maybeOf(context)
+      ?.showSnackBar(SnackBar(content: Text(message), duration: const Duration(seconds: 3)));
+
   void _startRename(String nodeId) {
     if (widget.readOnly || _data.nodes[nodeId] == null) return;
+    if (_fromCalendar(nodeId)) {
+      _tell('This event comes from Google Calendar: change it there, or ask TUCSON to.');
+      return;
+    }
     setState(() {
       _menu = null;
       _editSession++;
@@ -536,7 +546,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final placements = <Placement>[];
     for (final id in ids) {
       final n = _data.nodes[id];
-      if (n == null || !n.isTimed) continue;
+      if (n == null || !n.isTimed || n.isFromCalendar) continue;
       nodes.add(n.copyWith(startAt: null, endAt: null));
       final b = layout.value.boxes[id];
       if (isTimescale && b != null) {
@@ -550,7 +560,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final sel = ref.read(selectionProvider);
     final edits = ref.read(editsProvider);
     if (sel.nodes.isNotEmpty) {
-      _apply(edits.deleteNodes(sel.nodes));
+      final gone = edits.deletable(sel.nodes);
+      if (gone.length < sel.nodes.length) _tell('Calendar events stay until they are removed from Google Calendar.');
+      if (gone.isEmpty) return; // nothing deleted: keep the selection
+      _apply(edits.deleteNodes(gone));
     } else if (sel.links.isNotEmpty) {
       _apply(edits.deleteLinks(sel.links));
     }
@@ -586,7 +599,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final b = l.boxes[id];
       final n = _data.nodes[id];
       if (b == null || n == null) continue;
-      if (isTimescale && n.isTimed && d.dx != 0) {
+      if (isTimescale && n.isTimed && d.dx != 0 && n.isFromCalendar) {
+        continue; // the calendar owns its time
+      } else if (isTimescale && n.isTimed && d.dx != 0) {
         final step = view.time.snapStep * (d.dx.sign.toInt());
         nodes.add(n.copyWith(startAt: n.startAt!.add(step), endAt: n.endAt?.add(step)));
       } else if (isTimescale) {
@@ -614,7 +629,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   /// A bar's resize edge under the pointer: true left, false right.
   bool? _edgeAt(NodeBox b, Offset screen) {
-    if (!isTimescale || b.shape != NodeShape.bar) return null;
+    if (!isTimescale || b.shape != NodeShape.bar || _fromCalendar(b.id)) return null;
     final r = view.rectToScreen(b.rect);
     if (r.width < 18) return null;
     if ((screen.dx - r.left).abs() <= 6) return true;
@@ -775,7 +790,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         continue;
       }
       final y = snapOff ? box.rect.top + delta.dy : _laneY(box.rect.top + delta.dy + laneHeight / 2);
-      if (n.isTimed) {
+      if (n.isTimed && n.isFromCalendar) {
+        // Up and down only: the calendar owns its time.
+        placements[id] = Placement(canvasId: cid, nodeId: id, x: n.startAt!.millisecondsSinceEpoch.toDouble(), y: y);
+      } else if (n.isTimed) {
         final shift = Duration(milliseconds: (delta.dx / view.pxPerHour * 3600000).round());
         var start = n.startAt!.add(shift);
         if (!snapOff) start = TimeScale.snap(start, view.time.snapStep);
@@ -1094,7 +1112,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final n = _data.nodes[hit.id]!;
       title = ids.length > 1 ? '${ids.length} nodes' : n.kind.label;
       items = [
-        if (ids.length == 1) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
+        if (ids.length == 1 && !n.isFromCalendar) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
+        if (ids.length == 1 && n.isFromCalendar && n.link != null)
+          MenuItem('Open in Google Calendar', () => openUrl(n.link!), icon: Icons.open_in_new_rounded),
         if (ids.length == 1) MenuItem('Add child', () => _addChild(hit.id), icon: Icons.subdirectory_arrow_right_rounded, shortcut: 'Tab'),
         if (ids.length == 1) MenuItem('Add sibling', () => _addSibling(hit.id), icon: Icons.add_rounded, shortcut: '⌘↵'),
         const MenuItem.divider(),
@@ -1108,7 +1128,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         const MenuItem.divider(),
         MenuItem('Remove from canvas', () => _apply(edits.unplace(widget.canvas.id, ids)), icon: Icons.visibility_off_outlined,
             enabled: ids.any((id) => _data.placements.containsKey(placementId(widget.canvas.id, id)))),
-        MenuItem('Delete', () => _apply(edits.deleteNodes(ids)), icon: Icons.delete_outline_rounded, shortcut: '⌫', color: p.danger),
+        MenuItem('Delete', () => _apply(edits.deleteNodes(ids)), icon: Icons.delete_outline_rounded, shortcut: '⌫', color: p.danger,
+            enabled: edits.deletable(ids).isNotEmpty),
       ];
     } else if (_linkAt(world) case final linkId?) {
       ref.read(selectionProvider.notifier).link(linkId);

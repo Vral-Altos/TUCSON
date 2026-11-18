@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
+import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
@@ -173,6 +174,7 @@ class _NodePanel extends ConsumerWidget {
     final a = ref.watch(analysisProvider);
     final now = ref.watch(nowProvider);
     final hue = p.kind(node.kind);
+    final fromCalendar = node.isFromCalendar;
     void save(PlanNode n, [String label = 'Edit']) {
       if (readOnly) return;
       ref.read(historyProvider.notifier).apply(ref.read(editsProvider).updateNodes([n], label: label));
@@ -198,7 +200,7 @@ class _NodePanel extends ConsumerWidget {
             Icon(kindIcon(node.kind), size: 16, color: hue),
             const SizedBox(width: 6),
             PopupMenuButton<NodeKind>(
-              enabled: !readOnly,
+              enabled: !readOnly && !fromCalendar,
               tooltip: 'Kind',
               onSelected: (k) => save(node.copyWith(kind: k, endAt: k.isPoint ? null : node.endAt), 'Kind'),
               itemBuilder: (_) => [
@@ -211,7 +213,7 @@ class _NodePanel extends ConsumerWidget {
               ],
               child: Row(children: [
                 Text(node.kind.label.toUpperCase(), style: TextStyle(fontSize: 11, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: hue)),
-                if (!readOnly) Icon(Icons.expand_more_rounded, size: 16, color: p.muted),
+                if (!readOnly && !fromCalendar) Icon(Icons.expand_more_rounded, size: 16, color: p.muted),
               ]),
             ),
             const Spacer(),
@@ -224,10 +226,11 @@ class _NodePanel extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 6),
+        if (fromCalendar) _CalendarBadge(node: node),
         _Field(
           value: node.title,
           hint: 'Title',
-          readOnly: readOnly,
+          readOnly: readOnly || fromCalendar,
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.text),
           onCommit: (v) => v.trim().isEmpty ? null : save(node.copyWith(title: v.trim()), 'Rename'),
         ),
@@ -252,9 +255,9 @@ class _NodePanel extends ConsumerWidget {
         _TimeRow(
           label: 'Start',
           value: node.startAt,
-          readOnly: readOnly,
+          readOnly: readOnly || fromCalendar,
           now: now,
-          onClear: () => save(node.copyWith(startAt: null, endAt: null), 'Unschedule'),
+          onClear: fromCalendar ? null : () => save(node.copyWith(startAt: null, endAt: null), 'Unschedule'),
           onCommit: (text) {
             final w = parseWhen(text, now: now, day: node.startAt ?? now);
             if (w == null) return;
@@ -269,7 +272,7 @@ class _NodePanel extends ConsumerWidget {
           _TimeRow(
             label: 'End',
             value: node.endAt,
-            readOnly: readOnly,
+            readOnly: readOnly || fromCalendar,
             now: now,
             trailing: node.duration == null ? null : formatDuration(node.duration!),
             onCommit: (text) {
@@ -294,6 +297,10 @@ class _NodePanel extends ConsumerWidget {
             save(node.copyWith(dueAt: due), 'Due');
           },
         ),
+        if (!readOnly && !fromCalendar) ...[
+          const SizedBox(height: 10),
+          _AskTucson(node: node),
+        ],
         if (branches.isNotEmpty) ...[
           _label(p, 'Scenarios'),
           for (final b in branches) _BranchRow(link: b, target: name(b.to), readOnly: readOnly, onFocusNode: onFocusNode),
@@ -315,7 +322,7 @@ class _NodePanel extends ConsumerWidget {
           _label(p, 'On canvases'),
           Text(canvases.join(' · '), style: TextStyle(fontSize: 12, color: p.muted)),
         ],
-        if (!readOnly) ...[
+        if (!readOnly && !fromCalendar) ...[
           const SizedBox(height: 16),
           Align(
             alignment: Alignment.centerLeft,
@@ -688,3 +695,90 @@ class _MultiPanel extends ConsumerWidget {
     );
   }
 }
+
+/// "From Google Calendar", with a link to the event.
+class _CalendarBadge extends StatelessWidget {
+  const _CalendarBadge({required this.node});
+  final PlanNode node;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(children: [
+        Icon(Icons.calendar_month_rounded, size: 14, color: p.muted),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text('From Google Calendar · title and time change there',
+              style: TextStyle(fontSize: 11.5, color: p.muted)),
+        ),
+        if (node.link != null)
+          TextButton(
+            onPressed: () => openUrl(node.link!),
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 6)),
+            child: const Text('Open', style: TextStyle(fontSize: 12)),
+          ),
+      ]),
+    );
+  }
+}
+
+/// Hands a node to TUCSON: a calendar proposal for a timed node (you approve
+/// it in the Console, as for any calendar change), or a slot search for an
+/// untimed one. The committed event comes back as a linked Event node.
+class _AskTucson extends ConsumerStatefulWidget {
+  const _AskTucson({required this.node});
+  final PlanNode node;
+
+  @override
+  ConsumerState<_AskTucson> createState() => _AskTucsonState();
+}
+
+class _AskTucsonState extends ConsumerState<_AskTucson> {
+  bool _busy = false;
+
+  static String requestFor(PlanNode n) {
+    final when = n.startAt != null
+        ? 'When: ${formatSpan(n.startAt!, n.endAt)} (Asia/Singapore).'
+        : 'When: find a slot that fits the LETR factors'
+            '${n.dueAt != null ? ', before it is due ${formatDateTime(n.dueAt!)}' : ''}.';
+    return 'Propose a Google Calendar block for this plan node, and wait for my approval before committing.\n'
+        'Node: ${n.id} — ${n.kind.label.toLowerCase()} "${n.title}".\n'
+        '$when\n'
+        'Read its context with plan_overview. In calendar_propose, set '
+        'extendedProperties.private.tucsonNode to "${n.id}" so the plan links the event to it.';
+  }
+
+  Future<void> _send() async {
+    final repo = ref.read(repositoryProvider);
+    if (repo == null) return;
+    setState(() => _busy = true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await repo.askTucson(title: 'Calendar: ${widget.node.title}', text: requestFor(widget.node));
+      messenger?.showSnackBar(SnackBar(
+        content: const Text('Sent to TUCSON. Its proposal arrives in the Console for your approval.'),
+        action: SnackBarAction(label: 'Open Console', onPressed: () => openUrl('https://console.vraltos.dev/')),
+      ));
+    } catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text('Not sent: $e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final timed = widget.node.isTimed;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: OutlinedButton.icon(
+        onPressed: _busy ? null : _send,
+        icon: Icon(timed ? Icons.event_available_rounded : Icons.auto_awesome_rounded, size: 16),
+        label: Text(timed ? 'Propose to Calendar' : 'Schedule with TUCSON'),
+      ),
+    );
+  }
+}
+

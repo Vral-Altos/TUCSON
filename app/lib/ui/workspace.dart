@@ -134,6 +134,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     final auth = ref.read(firebaseAuthProvider);
     return [
       PaletteCommand('Next actions', Icons.bolt_rounded, () => setState(() => _palette = PaletteMode.next), shortcut: '⌘J'),
+      PaletteCommand("TUCSON's changes", Icons.auto_awesome_rounded, () => setState(() => _palette = PaletteMode.tucson)),
       PaletteCommand('New node here', Icons.add_rounded, () => _canvas?.quickCreate(), shortcut: 'N'),
       PaletteCommand('New Flow canvas', Icons.account_tree_outlined, () => _newCanvas(CanvasKind.flow)),
       PaletteCommand('New Timescale canvas', Icons.view_timeline_outlined, () => _newCanvas(CanvasKind.timescale)),
@@ -202,6 +203,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     onNext: () => setState(() => _palette = PaletteMode.next),
                     onDecisions: () => setState(() => _palette = PaletteMode.decisions),
                     onHelp: () => setState(() => _help = true),
+                    onTucson: () => setState(() => _palette = PaletteMode.tucson),
                   ),
                 ]),
               ),

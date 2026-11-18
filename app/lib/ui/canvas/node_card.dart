@@ -144,6 +144,7 @@ class NodeCard extends StatelessWidget {
     if (flags.blocked) return Icon(Icons.lock_outline_rounded, size: size, color: p.muted);
     if (node.status == NodeStatus.active) return Icon(Icons.play_circle_outline_rounded, size: size, color: hue);
     if (flags.openDecision) return Icon(Icons.help_outline_rounded, size: size, color: p.warning);
+    if (node.isFromCalendar) return Icon(Icons.calendar_month_rounded, size: size, color: hue);
     return Icon(kindIcon(node.kind), size: size, color: hue);
   }
 
@@ -199,7 +200,7 @@ class NodeCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(children: [
-                    if (node.status == NodeStatus.done || flags.blocked) ...[
+                    if (node.status == NodeStatus.done || flags.blocked || node.isFromCalendar) ...[
                       _statusIcon(p, hue, 12),
                       const SizedBox(width: 4),
                     ],

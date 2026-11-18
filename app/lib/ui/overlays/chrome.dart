@@ -180,8 +180,8 @@ class _TabState extends State<_Tab> {
 
 /// Bottom left: whether edits are saved, and what needs attention.
 class StatusBar extends ConsumerWidget {
-  const StatusBar({super.key, required this.onNext, required this.onDecisions, required this.onHelp});
-  final VoidCallback onNext, onDecisions, onHelp;
+  const StatusBar({super.key, required this.onNext, required this.onDecisions, required this.onHelp, required this.onTucson});
+  final VoidCallback onNext, onDecisions, onHelp, onTucson;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -214,6 +214,11 @@ class StatusBar extends ConsumerWidget {
             Text(text, style: style),
           ]),
         ),
+        ..._calendar(ref, p, style),
+        if (_recentAgentChanges(ref) case final n when n > 0) ...[
+          const SizedBox(width: 8),
+          link('TUCSON: $n change${n == 1 ? '' : 's'}', p.accent, onTucson),
+        ],
         if (a.overdue.isNotEmpty) ...[const SizedBox(width: 8), link('${a.overdue.length} overdue', p.danger, onNext)],
         if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', p.warning, onDecisions)],
         const SizedBox(width: 8),
@@ -221,6 +226,40 @@ class StatusBar extends ConsumerWidget {
       ]),
     );
   }
+}
+
+/// TUCSON's edits in the last day that are still in place.
+int _recentAgentChanges(WidgetRef ref) {
+  final since = DateTime.now().subtract(const Duration(hours: 24));
+  return (ref.watch(agentChangesProvider).value ?? const <AgentChange>[])
+      .where((c) => c.revertedAt == null && c.at.isAfter(since))
+      .length;
+}
+
+/// How fresh the calendar mirror is ("Calendar 4m"), or that it failed.
+List<Widget> _calendar(WidgetRef ref, Palette p, TextStyle style) {
+  final sync = ref.watch(calendarSyncProvider).value;
+  if (sync == null) return const [];
+  final at = sync['at'] is DateTime ? sync['at'] as DateTime : null;
+  final error = sync['error'] as String?;
+  final age = at == null ? null : DateTime.now().difference(at);
+  final label = error != null
+      ? 'Calendar not synced'
+      : age == null
+          ? 'Calendar'
+          : 'Calendar ${age.inMinutes < 1 ? 'now' : age.inHours < 1 ? '${age.inMinutes}m' : '${age.inHours}h'}';
+  final stale = age != null && age > const Duration(minutes: 30);
+  return [
+    const SizedBox(width: 10),
+    Tooltip(
+      message: error ?? 'Google Calendar mirrored ${sync['events'] ?? 0} events (every 10 minutes)',
+      child: Row(children: [
+        Icon(Icons.calendar_month_rounded, size: 13, color: error != null ? p.danger : (stale ? p.warning : p.muted)),
+        const SizedBox(width: 4),
+        Text(label, style: style.copyWith(color: error != null ? p.danger : (stale ? p.warning : null))),
+      ]),
+    ),
+  ];
 }
 
 /// Every shortcut, on ?.

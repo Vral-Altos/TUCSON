@@ -476,7 +476,119 @@ void main() {
       final back = await ok('plan_resolve_branch', {'linkId': 'b2', 'outcome': 'pending', 'reason': 'undo'});
       expect(back['backOnPlan'], ['File an appeal']);
       await fails('plan_resolve_branch', {'linkId': 'd1', 'outcome': 'taken', 'reason': 'x'});
-      await fails('plan_resolve_branch', {'linkId': 'b1', 'outcome': 'maybe', 'reason': 'x'});
+      await fails('plan_resolve_branch', {'linkId': 'b1', 'outcome': 'maybe'});
+    });
+
+    test('the agent creates, edits and deletes nodes, links and canvases; each edit is logged', () async {
+      final made = await ok('plan_create_node', {'kind': 'task', 'title': 'Get travel insurance', 'parentId': 'fly', 'reason': 'needed before flying'});
+      final nodeId = made['nodeId'] as String;
+      expect(made['canvas'], 'Plan');
+      final link = (await db.get('${PlanCollections.links}/${made['linkId']}'))!.data;
+      expect((link['from'], link['to'], link['kind']), ('fly', nodeId, 'dependency')); // task → task
+      // Placed on the Plan canvas (beside its parent if the parent is there, else below the rest).
+      expect(await db.get('${PlanCollections.placements}/flow__$nodeId'), isNotNull);
+
+      await ok('plan_update_node', {'id': nodeId, 'kind': 'subtask', 'priority': 3, 'notes': 'compare two quotes'});
+      final node = (await db.get('${PlanCollections.nodes}/$nodeId'))!.data;
+      expect((node['kind'], node['priority'], node['notes'], node['title']), ('subtask', 3, 'compare two quotes', 'Get travel insurance'));
+
+      final l = await ok('plan_create_link', {'from': 'g', 'to': nodeId, 'kind': 'breakdown'});
+      await ok('plan_update_link', {'id': l['linkId'], 'kind': 'dependency'});
+      expect((await db.get('${PlanCollections.links}/${l['linkId']}'))!.data['kind'], 'dependency');
+      await fails('plan_create_link', {'from': 'g', 'to': nodeId}); // already linked
+      await ok('plan_update_link', {'id': 'b1', 'outcome': 'taken'});
+      expect((await db.get('${PlanCollections.links}/b2'))!.data['outcome'], 'rejected');
+      await fails('plan_update_link', {'id': 'd1', 'outcome': 'taken'}); // not a branch
+
+      final c = await ok('plan_create_canvas', {'name': 'Berlin move', 'kind': 'flow'});
+      await ok('plan_place', {'canvas': 'Berlin move', 'nodeIds': ['g', 'visa']});
+      expect(await db.get('${PlanCollections.placements}/${c['canvasId']}__visa'), isNotNull);
+      await ok('plan_update_canvas', {'canvas': 'Berlin move', 'name': 'Berlin'});
+      await ok('plan_unplace', {'canvas': 'Berlin', 'nodeIds': ['visa']});
+      expect(await db.get('${PlanCollections.placements}/${c['canvasId']}__visa'), isNull);
+      await ok('plan_delete_canvas', {'canvas': 'Berlin'});
+      expect(await db.get('${PlanCollections.placements}/${c['canvasId']}__g'), isNull);
+      expect(await db.get('${PlanCollections.nodes}/g'), isNotNull); // nodes stay
+
+      await ok('plan_delete_nodes', {'ids': [nodeId]});
+      expect(await db.get('${PlanCollections.nodes}/$nodeId'), isNull);
+      expect(await db.get('${PlanCollections.links}/${made['linkId']}'), isNull);
+      await ok('plan_delete_links', {'ids': ['d1']});
+      expect(await db.get('${PlanCollections.links}/d1'), isNull);
+
+      final log = (await ok('plan_changes', {'limit': 50}))['list'] as List;
+      expect(log.length, 12);
+      expect(log.last['summary'], 'Added task "Get travel insurance"');
+      expect(log.last['reason'], 'needed before flying');
+      await fails('plan_create_node', {'title': 'x', 'kind': 'epic'});
+      await fails('plan_create_node', {'title': 'x', 'startAt': '2026-11-20T10:00:00Z', 'endAt': '2026-11-20T09:00:00Z'});
+      await fails('plan_delete_canvas', {'canvas': 'Plan'}); // the last one stays
+    });
+
+    test('reverting an edit restores it exactly; edits made since block it unless forced', () async {
+      final made = await ok('plan_create_node', {'title': 'Sell the car', 'parentId': 'g'});
+      final id = made['nodeId'] as String;
+      final del = await ok('plan_delete_nodes', {'ids': ['pack']});
+      final r = await ok('plan_revert', {'changeId': del['changeId']});
+      expect(r['reverted'], 'Deleted "Pack"');
+      expect((await db.get('${PlanCollections.nodes}/pack'))!.data['title'], 'Pack');
+      expect((await db.get('${PlanCollections.links}/d1'))!.data['from'], 'fly'); // its link is back
+      await fails('plan_revert', {'changeId': del['changeId']}); // already reverted
+      // The revert is itself a change that can be reverted.
+      expect(((await ok('plan_changes'))['list'] as List).first['summary'], 'Reverted: Deleted "Pack"');
+
+      // The operator edits the node afterwards: reverting its creation would lose that.
+      await db.set('${PlanCollections.nodes}/$id', {'notes': 'ask Sam first'}, mask: ['notes']);
+      final refused = await fails('plan_revert', {'changeId': made['changeId']});
+      expect(refused['error'], contains('changed since'));
+      final forced = await ok('plan_revert', {'changeId': made['changeId'], 'force': true});
+      expect(forced['overwrote'], ['${PlanCollections.nodes}/$id']);
+      expect(await db.get('${PlanCollections.nodes}/$id'), isNull);
+      expect(await db.get('${PlanCollections.links}/${made['linkId']}'), isNull);
+    });
+
+    test('the calendar mirror: events become Event nodes, keep the operator\'s fields, drop when gone, link to their node', () async {
+      final now = DateTime.now().toUtc();
+      String at(int h) => now.add(Duration(hours: h)).toIso8601String();
+      final standup = apis.addEvent('Standup', at(20), at(21));
+      apis.calendars['primary']![standup['id']]!['htmlLink'] = 'https://calendar.google.com/x';
+      final allDay = apis.addEvent('Offsite', at(0), at(0));
+      final day = now.add(const Duration(days: 3)).toIso8601String().substring(0, 10);
+      allDay['start'] = {'date': day};
+      allDay['end'] = {'date': now.add(const Duration(days: 4)).toIso8601String().substring(0, 10)};
+      final block = apis.addEvent('Pack (TUCSON)', at(30), at(32));
+      block['extendedProperties'] = {'private': {'tucsonNode': 'pack'}};
+      apis.addEvent('Hidden thing', at(5), at(6), calendarId: 'family');
+      apis.hidden.add('family');
+
+      final r = await ok('calendar_sync');
+      expect((r['calendars'], r['events'], r['created'], r['linked']), (1, 3, 3, 1));
+      final sid = calendarNodeId('primary', standup['id'] as String);
+      var n = (await db.get('${PlanCollections.nodes}/$sid'))!.data;
+      expect((n['kind'], n['title'], n['source'], n['link']), ('event', 'Standup', 'calendar', 'https://calendar.google.com/x'));
+      final offsite = (await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', allDay['id'] as String)}'))!.data;
+      expect(offsite['startAt'], DateTime.parse('${day}T00:00:00+08:00').toUtc()); // local midnight
+      final bid = calendarNodeId('primary', block['id'] as String);
+      expect((await db.get('${PlanCollections.links}/gcal_link_$bid'))!.data['from'], 'pack');
+
+      // The operator's own fields survive; the calendar's change follows.
+      await db.set('${PlanCollections.nodes}/$sid', {'notes': 'bring numbers', 'status': 'done'}, mask: ['notes', 'status']);
+      apis.calendars['primary']![standup['id']]!['summary'] = 'Standup (moved)';
+      expect((await ok('calendar_sync'))['updated'], 1);
+      n = (await db.get('${PlanCollections.nodes}/$sid'))!.data;
+      expect((n['title'], n['notes'], n['status']), ('Standup (moved)', 'bring numbers', 'done'));
+      expect((await ok('calendar_sync'))['updated'], 0); // nothing changed: nothing written
+
+      // Gone from the calendar: dropped, not deleted.
+      apis.calendars['primary']![standup['id']]!['status'] = 'cancelled';
+      expect((await ok('calendar_sync'))['dropped'], 1);
+      expect((await db.get('${PlanCollections.nodes}/$sid'))!.data['status'], 'dropped');
+      expect((await db.get(CalendarMirror.statusPath))!.data['events'], 2);
+
+      // The agent cannot retitle, move or delete a calendar event.
+      await fails('plan_update_node', {'id': bid, 'title': 'Other'});
+      await fails('plan_delete_nodes', {'ids': [bid]});
+      await ok('plan_update_node', {'id': bid, 'notes': 'fine to edit'});
     });
 
     test('updating a node: done unblocks its dependants; times are validated', () async {

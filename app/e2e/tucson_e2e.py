@@ -62,6 +62,24 @@ def links_between(a, b):
     return [l for l in docs('tucson_plan_links').values() if l['from'] == a and l['to'] == b]
 
 
+def encode(v):
+    if v is None: return {'nullValue': None}
+    if isinstance(v, bool): return {'booleanValue': v}
+    if isinstance(v, int): return {'integerValue': str(v)}
+    if isinstance(v, float): return {'doubleValue': v}
+    if isinstance(v, dt.datetime): return {'timestampValue': v.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    if isinstance(v, dict): return {'mapValue': {'fields': {k: encode(x) for k, x in v.items()}}}
+    if isinstance(v, list): return {'arrayValue': {'values': [encode(x) for x in v]}}
+    return {'stringValue': v}
+
+
+def put(path, fields):
+    """Writes a document as TUCSON's server would (IAM: rules bypassed)."""
+    req = urllib.request.Request(f'{DB}/{path}', data=json.dumps({'fields': {k: encode(v) for k, v in fields.items()}}).encode(),
+                                 method='PATCH', headers={'Authorization': 'Bearer owner', 'Content-Type': 'application/json'})
+    urllib.request.urlopen(req).read()
+
+
 def sign_in(page):
     page.goto(URL)
     page.wait_for_selector('flt-glass-pane', state='attached', timeout=60000)
@@ -296,6 +314,32 @@ with sync_playwright() as pw:
     _, gym = by_title('Gym')
     check(gym and gym['kind'] == 'task' and gym['startAt'] == a and gym['endAt'] == a + dt.timedelta(minutes=90),
           '⌘-drag draws a time block')
+
+    # ── A calendar event keeps its time ─────────────────────────────────
+    ev_start = slot + dt.timedelta(hours=6)
+    put('tucson_plan_nodes/gcal_e2e_1', {
+        'kind': 'event', 'title': 'Standup (calendar)', 'notes': '', 'status': 'planned', 'priority': 0,
+        'startAt': ev_start, 'endAt': ev_start + dt.timedelta(hours=1), 'dueAt': None,
+        'source': 'calendar', 'calendarId': 'primary', 'eventId': 'e2e1', 'link': 'https://calendar.google.com/',
+        'createdAt': now, 'updatedAt': now,
+    })
+    settle(page, 900)
+    page.keyboard.press('t')
+    settle(page, 600)
+    now = dt.datetime.now(SGT)
+    ex = x_of(ev_start)
+    # Where the mirror's lanes put it: find its bar by scanning lanes for a hit.
+    page.screenshot(path=f'{OUT}/09b_calendar_event.png')
+    for lane_y in (100, 148, 196, 244, 292):
+        page.mouse.move(ex + 20, lane_y)
+        page.mouse.down()
+        page.mouse.move(ex + 20 + 120, lane_y, steps=8)
+        page.mouse.up()
+        settle(page, 300)
+    ev = docs('tucson_plan_nodes')['gcal_e2e_1']
+    check(ev['startAt'] == ev_start and ev['endAt'] == ev_start + dt.timedelta(hours=1),
+          'dragging a calendar event does not change its time (the calendar owns it)')
+    page.keyboard.press('Escape')
     page.keyboard.down('Meta')
     for _ in range(5):
         page.mouse.wheel(0, 120)
@@ -306,6 +350,36 @@ with sync_playwright() as pw:
     check(docs('tucson_plan_canvases')  # the zoom is saved with the canvas
           and next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Schedule')['pxPerHour'] < 60,
           'the time scale is saved with the canvas')
+
+    # ── Reverting one of TUCSON's changes ───────────────────────────────
+    plan_id = next(i for i, c in docs('tucson_plan_canvases').items() if c['name'] == 'Plan')
+    agent_node = {'kind': 'task', 'title': 'Added by TUCSON', 'notes': '', 'status': 'planned', 'priority': 0,
+                  'startAt': None, 'endAt': None, 'dueAt': None, 'createdAt': now, 'updatedAt': now}
+    agent_place = {'canvasId': plan_id, 'nodeId': 'agent1', 'x': 0.0, 'y': 900.0}
+    put('tucson_plan_nodes/agent1', agent_node)
+    put(f'tucson_plan_placements/{plan_id}__agent1', agent_place)
+    put('tucson_plan_changes/chg1', {
+        'summary': 'Added task "Added by TUCSON"', 'reason': 'e2e', 'at': dt.datetime.now(SGT), 'by': 'tucson', 'revertedAt': None,
+        'writes': [
+            {'collection': 'tucson_plan_nodes', 'id': 'agent1', 'before': None, 'after': agent_node},
+            {'collection': 'tucson_plan_placements', 'id': f'{plan_id}__agent1', 'before': None, 'after': agent_place},
+        ],
+    })
+    page.keyboard.press('Meta+1')
+    settle(page, 1200)
+    page.screenshot(path=f'{OUT}/09c_status_tucson.png')
+    page.keyboard.press('Meta+k')
+    settle(page, 300)
+    for _ in range(3):  # Search → Next actions → Decisions → TUCSON
+        page.keyboard.press('Tab')
+        page.wait_for_timeout(150)
+    page.screenshot(path=f'{OUT}/09d_tucson_changes.png')
+    page.keyboard.press('Enter')  # revert the newest
+    settle(page, 900)
+    check('agent1' not in docs('tucson_plan_nodes') and f'{plan_id}__agent1' not in docs('tucson_plan_placements'),
+          "reverting TUCSON's change from the palette removes what it added")
+    check(docs('tucson_plan_changes')['chg1'].get('revertedAt') is not None, 'the change is marked reverted')
+    page.keyboard.press('Escape')
     page.close()
 
     # ── Light theme ─────────────────────────────────────────────────────

@@ -21,15 +21,25 @@ abstract final class NodeSources {
   static const calendar = 'calendar';
 }
 
-/// The node id of a mirrored calendar event: stable across syncs.
+/// The node id of a mirrored calendar event: stable across syncs, and the
+/// same on the Dart VM and the web.
 String calendarNodeId(String calendarId, String eventId) {
-  // FNV-1a (64-bit) of the calendar id keeps the document id short and safe.
-  var h = 0xcbf29ce484222325;
-  for (final c in calendarId.codeUnits) {
-    h ^= c;
-    h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
+  String hash(int seed) {
+    var h = seed;
+    for (final c in calendarId.codeUnits) {
+      h = _mul32((h ^ c) & 0xFFFFFFFF, 0x01000193); // FNV-1a, 32-bit
+    }
+    return h.toRadixString(16).padLeft(8, '0');
   }
-  return 'gcal_${h.toUnsigned(64).toRadixString(16)}_$eventId';
+
+  return 'gcal_${hash(0x811c9dc5)}${hash(0x050c5d1f)}_$eventId';
+}
+
+/// (a × b) mod 2³², exact even where integers are doubles (the web).
+int _mul32(int a, int b) {
+  final lo = (a & 0xFFFF) * b;
+  final hi = ((a >>> 16) * b) & 0xFFFF;
+  return (lo + (hi << 16)) & 0xFFFFFFFF;
 }
 
 /// What a node is. Order is the breakdown order: a goal breaks down into

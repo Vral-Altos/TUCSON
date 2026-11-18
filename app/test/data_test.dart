@@ -84,6 +84,37 @@ void main() {
     expect(container.read(historyProvider).undo.single.label, 'Add goal');
   });
 
+  test("reverting TUCSON's change restores the plan; edits made since block it", () async {
+    final container = ProviderContainer(overrides: [firestoreProvider.overrideWithValue(db)]);
+    addTearDown(container.dispose);
+    container.listen(planStreamProvider, (_, _) {});
+    // TUCSON added a node (as tucson_mcp writes it: the node plus its log entry).
+    const node = PlanNode(id: 'a', kind: NodeKind.task, title: 'By TUCSON');
+    final change = Change('Add task', [DocWrite(PlanCollections.nodes, 'a', after: node.toFields())]);
+    await repo.apply(change);
+    await db.collection(PlanCollections.changes).doc('c1')
+        .set(AgentChange(id: 'c1', summary: 'Added task', reason: 'r', at: clock, change: change).toFields());
+    await container.read(planStreamProvider.future);
+    await Future<void>.delayed(Duration.zero);
+    final history = container.read(historyProvider.notifier);
+
+    // Edited since: refused.
+    await db.collection(PlanCollections.nodes).doc('a').update({'title': 'Renamed by me'});
+    await Future<void>.delayed(Duration.zero);
+    final entry = AgentChange.fromFields('c1', PlanRepository.plain((await db.collection(PlanCollections.changes).doc('c1').get()).data()!));
+    expect(await history.revertAgentChange(entry), contains('Changed since'));
+    expect((await db.collection(PlanCollections.nodes).doc('a').get()).exists, isTrue);
+
+    // As TUCSON left it: reverted, marked, and undoable.
+    await db.collection(PlanCollections.nodes).doc('a').update({'title': 'By TUCSON'});
+    await Future<void>.delayed(Duration.zero);
+    expect(await history.revertAgentChange(entry), isNull);
+    expect((await db.collection(PlanCollections.nodes).doc('a').get()).exists, isFalse);
+    expect((await db.collection(PlanCollections.changes).doc('c1').get()).data()!['revertedAt'], isNotNull);
+    await history.undo();
+    expect((await db.collection(PlanCollections.nodes).doc('a').get()).data()!['title'], 'By TUCSON');
+  });
+
   test('taking a branch rejects the pending alternatives in one change', () async {
     final data = PlanData(nodes: {
       'd': const PlanNode(id: 'd', kind: NodeKind.decision, title: 'Visa?'),

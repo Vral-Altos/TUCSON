@@ -28,6 +28,55 @@ void main() {
       expect(p.id, 'c__a');
     });
 
+    test('calendar provenance round-trips; ids for mirrored events are stable and safe', () {
+      const n = PlanNode(id: 'x', kind: NodeKind.event, title: 'Standup', source: NodeSources.calendar,
+          calendarId: 'a@group.calendar.google.com', eventId: 'ev_1', link: 'https://x');
+      expect(PlanNode.fromFields('x', n.toFields()), n);
+      expect(n.isFromCalendar, isTrue);
+      expect(const PlanNode(id: 'y', kind: NodeKind.task, title: 't').toFields().containsKey('source'), isFalse);
+      final id = calendarNodeId('a@group.calendar.google.com', 'ev_1');
+      expect(id, calendarNodeId('a@group.calendar.google.com', 'ev_1'));
+      expect(id, isNot(calendarNodeId('b@group.calendar.google.com', 'ev_1')));
+      expect(id, matches(RegExp(r'^gcal_[0-9a-f]+_ev_1$')));
+    });
+
+    test('change log entries round-trip; drift is detected; copies of calendar events are ordinary', () {
+      final change = Change('Edit', [
+        DocWrite(PlanCollections.nodes, 'a', before: {'title': 'A'}, after: {'title': 'B', 'startAt': now}),
+      ]);
+      final entry = AgentChange(id: 'c', summary: 's', reason: 'r', at: now, change: change);
+      final back = AgentChange.fromFields('c', entry.toFields());
+      expect(back.change.writes.single.after, {'title': 'B', 'startAt': now});
+      expect(back.driftedPaths({'tucson_plan_nodes/a': {'title': 'B', 'startAt': now, 'updatedAt': now}}), isEmpty);
+      expect(back.driftedPaths({'tucson_plan_nodes/a': {'title': 'C', 'startAt': now}}), ['tucson_plan_nodes/a']);
+      expect(back.driftedPaths({'tucson_plan_nodes/a': null}), ['tucson_plan_nodes/a']);
+      expect(change.inverse.writes.single.after, {'title': 'A'});
+
+      final data = PlanData(nodes: {
+        'e': const PlanNode(id: 'e', kind: NodeKind.event, title: 'E', source: NodeSources.calendar, calendarId: 'p', eventId: '1'),
+      });
+      var i = 0;
+      final edits = PlanEdits(data, (_) => 'n${i++}', clock: () => now);
+      final (dup, _) = edits.duplicate({'e'}, 'k');
+      expect(dup.writes.single.after!.containsKey('source'), isFalse);
+      expect(edits.deleteNodes({'e'}).writes, isEmpty); // the calendar owns it
+    });
+
+    test('autoPosition: beside the parent, below its children; else below everything', () {
+      final data = PlanData(nodes: {
+        'p': const PlanNode(id: 'p', kind: NodeKind.project, title: 'P'),
+        'c': const PlanNode(id: 'c', kind: NodeKind.task, title: 'C'),
+      }, links: {
+        'l': const PlanLink(id: 'l', from: 'p', to: 'c', kind: LinkKind.breakdown),
+      }, placements: {
+        'k__p': const Placement(canvasId: 'k', nodeId: 'p', x: 0, y: 0),
+        'k__c': const Placement(canvasId: 'k', nodeId: 'c', x: 336, y: 10),
+      });
+      expect(autoPosition(data, 'k', parentId: 'p'), (x: 336.0, y: 80.0)); // 264 + 72; 10 + 54 + 16
+      expect(autoPosition(data, 'k'), (x: 0.0, y: 144.0)); // below the lowest card + 80
+      expect(autoPosition(data, 'empty'), (x: 0.0, y: 0.0));
+    });
+
     test('unknown or missing values fall back instead of throwing', () {
       final node = PlanNode.fromFields('x', {'kind': 'bogus', 'priority': 9, 'startAt': '2026-11-18T10:00:00'});
       expect(node.kind, NodeKind.task);

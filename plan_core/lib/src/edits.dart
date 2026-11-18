@@ -165,7 +165,11 @@ class PlanEdits {
     for (final id in ids) {
       final n = data.nodes[id];
       if (n == null) continue;
-      final copy = n.copyWith(id: newId(PlanCollections.nodes), createdAt: now, status: NodeStatus.planned);
+      // A copy of a calendar event is the operator's own event, not the calendar's.
+      final copy = n.copyWith(
+        id: newId(PlanCollections.nodes), createdAt: now, status: NodeStatus.planned,
+        source: null, calendarId: null, eventId: null, link: null,
+      );
       map[id] = copy.id;
       writes.add(_node(null, copy));
       final p = data.placements[placementId(canvasId, id)];

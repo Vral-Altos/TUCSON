@@ -40,6 +40,18 @@ final syncStateProvider = Provider<SyncState>((ref) {
   return s.value?.$2 ?? const SyncState();
 });
 
+/// When the calendar mirror last ran (null: never, or no database).
+final calendarSyncProvider = StreamProvider<Map<String, Object?>?>((ref) {
+  final repo = ref.watch(repositoryProvider);
+  return repo == null ? Stream.value(null) : repo.watchCalendarSync();
+});
+
+/// TUCSON's recent edits to the plan.
+final agentChangesProvider = StreamProvider<List<AgentChange>>((ref) {
+  final repo = ref.watch(repositoryProvider);
+  return repo == null ? Stream.value(const []) : repo.watchAgentChanges();
+});
+
 /// The current minute (overdue, the now line).
 final nowProvider = NotifierProvider<NowNotifier, DateTime>(NowNotifier.new);
 
@@ -103,6 +115,31 @@ class HistoryNotifier extends Notifier<HistoryState> {
   }
 
   void clearError() => state = HistoryState(undo: state.undo, redo: state.redo);
+
+  /// Reverts one of TUCSON's edits, as an edit of the operator's own (so ⌘Z
+  /// brings it back). Refused — returns why — when those documents changed
+  /// since TUCSON wrote them.
+  Future<String?> revertAgentChange(AgentChange c) async {
+    if (c.revertedAt != null) return 'Already reverted.';
+    final data = ref.read(planProvider);
+    Map<String, Object?>? current(DocWrite w) => switch (w.collection) {
+      PlanCollections.nodes => data.nodes[w.id]?.toFields(),
+      PlanCollections.links => data.links[w.id]?.toFields(),
+      PlanCollections.canvases => data.canvases[w.id]?.toFields(),
+      PlanCollections.placements => data.placements[w.id]?.toFields(),
+      _ => null,
+    };
+    final now = {for (final w in c.change.writes) w.path: current(w)};
+    final drifted = c.driftedPaths(now);
+    if (drifted.isNotEmpty) {
+      return 'Changed since TUCSON made it (${drifted.length} item${drifted.length == 1 ? '' : 's'}); not reverted.';
+    }
+    await apply(Change('Revert TUCSON: ${c.summary}', [
+      for (final w in c.change.writes.reversed) DocWrite(w.collection, w.id, before: now[w.path], after: w.before),
+    ]));
+    await ref.read(repositoryProvider)?.markReverted(c.id);
+    return null;
+  }
 
   Future<void> _write(Change c) async {
     final repo = ref.read(repositoryProvider);

@@ -34,6 +34,9 @@ class FakeApis {
 
   // ---- Calendar state: calendarId → eventId → event.
   final calendars = <String, Map<String, Map<String, dynamic>>>{'primary': {}};
+
+  /// Calendars the operator hides in Google Calendar (`selected: false`).
+  final hidden = <String>{};
   int _seq = 0;
   int tokenRedemptions = 0;
   final writes = <String>[];
@@ -159,7 +162,7 @@ class FakeApis {
     if (path == '/users/me/calendarList') {
       return (200, {
         'items': [
-          for (final id in calendars.keys) {'id': id, 'summary': id, 'timeZone': 'Asia/Singapore', 'accessRole': 'owner', 'primary': id == 'primary'},
+          for (final id in calendars.keys) {'id': id, 'summary': id, 'timeZone': 'Asia/Singapore', 'accessRole': 'owner', 'primary': id == 'primary', 'selected': !hidden.contains(id)},
         ],
       });
     }

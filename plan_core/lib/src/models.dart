@@ -10,6 +10,26 @@ abstract final class PlanCollections {
   static const links = 'tucson_plan_links';
   static const canvases = 'tucson_plan_canvases';
   static const placements = 'tucson_plan_placements';
+
+  /// TUCSON's own edits, kept for review and revert ([AgentChange]).
+  static const changes = 'tucson_plan_changes';
+}
+
+/// Where a node came from when TUCSON did not make it by hand.
+abstract final class NodeSources {
+  /// Mirrored from Google Calendar: title and times belong to the calendar.
+  static const calendar = 'calendar';
+}
+
+/// The node id of a mirrored calendar event: stable across syncs.
+String calendarNodeId(String calendarId, String eventId) {
+  // FNV-1a (64-bit) of the calendar id keeps the document id short and safe.
+  var h = 0xcbf29ce484222325;
+  for (final c in calendarId.codeUnits) {
+    h ^= c;
+    h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
+  }
+  return 'gcal_${h.toUnsigned(64).toRadixString(16)}_$eventId';
 }
 
 /// What a node is. Order is the breakdown order: a goal breaks down into
@@ -130,11 +150,22 @@ abstract class PlanNode with _$PlanNode {
     DateTime? startAt,
     DateTime? endAt,
     DateTime? dueAt,
+
+    /// [NodeSources.calendar] for a mirrored calendar event, else null.
+    String? source,
+    String? calendarId,
+    String? eventId,
+
+    /// The event in Google Calendar.
+    String? link,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanNode;
 
   bool get isTimed => startAt != null;
+
+  /// Mirrored from Google Calendar: its title and times change there, not here.
+  bool get isFromCalendar => source == NodeSources.calendar;
 
   /// The end used for layout and checks: [endAt], or [startAt] for points.
   DateTime? get effectiveEnd => endAt ?? startAt;
@@ -152,6 +183,10 @@ abstract class PlanNode with _$PlanNode {
     'startAt': startAt,
     'endAt': endAt,
     'dueAt': dueAt,
+    'source': ?source,
+    'calendarId': ?calendarId,
+    'eventId': ?eventId,
+    'link': ?link,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -166,6 +201,10 @@ abstract class PlanNode with _$PlanNode {
     startAt: _time(f['startAt']),
     endAt: _time(f['endAt']),
     dueAt: _time(f['dueAt']),
+    source: f['source'] as String?,
+    calendarId: f['calendarId'] as String?,
+    eventId: f['eventId'] as String?,
+    link: f['link'] as String?,
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );

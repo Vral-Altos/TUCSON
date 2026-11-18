@@ -3,7 +3,6 @@ import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plan_core/plan_core.dart';
-import 'package:tucson_app/data/plan_edits.dart';
 import 'package:tucson_app/data/plan_repository.dart';
 import 'package:tucson_app/data/providers.dart';
 import 'package:tucson_app/ui/format.dart';

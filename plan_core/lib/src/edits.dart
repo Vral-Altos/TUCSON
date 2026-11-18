@@ -1,9 +1,9 @@
-import 'package:plan_core/plan_core.dart';
-
-import 'plan_repository.dart';
+import 'analysis.dart';
+import 'changes.dart';
+import 'models.dart';
 
 /// Builds [Change]s against the plan as it is now ([data]). Pure: nothing is
-/// written until the change is applied.
+/// written until the change is applied (by the app, or by TUCSON's server).
 class PlanEdits {
   PlanEdits(this.data, this.newId, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
 
@@ -103,7 +103,17 @@ class PlanEdits {
       ]);
 
   /// Removes nodes everywhere: their links and placements go with them.
-  Change deleteNodes(Set<String> ids) => Change(ids.length == 1 ? 'Delete' : 'Delete ${ids.length}', [
+  /// Calendar events are not deleted here (the calendar owns them; the next
+  /// sync would bring them back): see [deletable].
+  Change deleteNodes(Set<String> ids) {
+    ids = deletable(ids);
+    return _delete(ids);
+  }
+
+  /// [ids] without the calendar's events.
+  Set<String> deletable(Set<String> ids) => {for (final id in ids) if (data.nodes[id]?.isFromCalendar != true) id};
+
+  Change _delete(Set<String> ids) => Change(ids.length == 1 ? 'Delete' : 'Delete ${ids.length}', [
     for (final l in data.links.values)
       if (ids.contains(l.from) || ids.contains(l.to)) _link(l, null),
     for (final p in data.placements.values)

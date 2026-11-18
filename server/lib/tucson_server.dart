@@ -9,15 +9,17 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dart_mcp/server.dart';
-import 'package:plan_core/plan_core.dart';
+import 'package:plan_core/plan_core.dart' hide Change, DocWrite;
 import 'package:service_mesh/service_mesh.dart';
 
 import 'src/calendar_api.dart';
+import 'src/calendar_mirror.dart';
 import 'src/notion_api.dart';
 import 'src/plan.dart';
 import 'src/schedule.dart';
 
 export 'src/calendar_api.dart';
+export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
 export 'src/notion_api.dart';
 export 'src/plan.dart';
@@ -34,6 +36,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   }) : _clock = clock ?? DateTime.now,
        schedule = Schedule(calendar, db, clock: clock),
        plan = PlanStore(db, clock: clock),
+       mirror = CalendarMirror(calendar, db, clock: clock),
        super.fromStreamChannel(
          implementation: Implementation(name: 'tucson', version: '0.1.0'),
          instructions:
@@ -41,8 +44,10 @@ base class TucsonServer extends MCPServer with ToolsSupport {
              'writes go through calendar_propose (validated, stored, nothing '
              'written) then calendar_commit only after the operator approves. '
              'Every commit is a version: calendar_versions and calendar_rollback. '
-          "The operator's plan (goals → subtasks, dependencies, conditional branches, scheduled blocks) is "
-          'in plan_overview; follow taken branches, treat contingent items as possible, ignore off-plan ones.',
+          "The operator's plan (goals → subtasks, dependencies, conditional branches, scheduled blocks; calendar "
+          'events mirrored in as Event nodes) is in plan_overview; follow taken branches, treat contingent items '
+          'as possible, ignore off-plan ones. Edit the plan with the plan_* tools on your own judgement: every '
+          'edit is logged (plan_changes) and revertible (plan_revert).',
        ) {
     final tools = <Tool, Future<Object?> Function(Map<String, Object?>)>{
       _tool('calendar_list_calendars', 'The calendars of the operator\'s account (id, name, time zone, access).',
@@ -82,7 +87,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
                 'eventId': Schema.string(description: 'For update and delete.'),
                 'event': Schema.object(
                   description: 'Calendar API event fields. create: summary, start, end (and optional description, '
-                      'location, colorId, transparency, reminders). update: only the fields to change. '
+                      'location, colorId, transparency, reminders). For a block made for a plan node, add '
+                      '"extendedProperties": {"private": {"tucsonNode": "<node id>"}} so the plan links them. '
+                      'update: only the fields to change. '
                       'Times as {"dateTime": "...+08:00", "timeZone": "Asia/Singapore"} or {"date": "YYYY-MM-DD"}.',
                 ),
                 'why': Schema.string(description: 'The reason for this block.'),
@@ -185,20 +192,34 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'What can be worked on now: open, on the plan, unblocked and actionable; overdue first, then by due date, '
           'start and priority. Each says if it is contingent.',
           {'limit': Schema.int(description: 'Default 20.')}, readOnly: true): (a) => plan.nextActions(limit: _int(a, 'limit', 20, 100)),
-      _tool('plan_resolve_branch',
-          'Records which scenario happened, on the operator\'s word (quote it in reason): taken (this branch is the '
-          'plan; its pending alternatives are rejected), rejected, or pending again. Returns what fell off or came '
-          'back onto the plan.',
+      _tool('plan_create_node',
+          'Adds a node to the plan. Goes on the named canvas (default: the first Flow canvas), next to its parent '
+          'when parentId is given (and linked from it: kind inferred — broader → narrower is a breakdown, out of a '
+          'decision a branch, else a dependency — or linkKind), or at x/y.',
           {
-            'linkId': Schema.string(description: 'A branch link id from plan_overview.'),
-            'outcome': Schema.string(description: 'taken | rejected | pending'),
-            'reason': Schema.string(description: "The operator's words."),
-          }, required: ['linkId', 'outcome', 'reason']): _resolveBranch,
+            'kind': Schema.string(description: 'goal | project | milestone | feature | task | subtask | session | event | decision | note. Default task.'),
+            'title': Schema.string(),
+            'notes': Schema.string(),
+            'status': Schema.string(description: 'planned | active | done | dropped'),
+            'priority': Schema.int(description: '0-3'),
+            'startAt': Schema.string(description: 'ISO 8601 with offset.'),
+            'endAt': Schema.string(),
+            'dueAt': Schema.string(),
+            'parentId': Schema.string(),
+            'linkKind': Schema.string(description: 'breakdown | dependency | branch'),
+            'condition': Schema.string(description: 'For a branch from the parent.'),
+            'canvas': Schema.string(description: 'Canvas name or id.'),
+            'x': Schema.num(),
+            'y': Schema.num(),
+            'reason': Schema.string(description: 'Why (shown to the operator with the change).'),
+          }, required: ['title']): plan.createNode,
       _tool('plan_update_node',
-          "Changes a node of the operator's plan on their word: status (planned, active, done, dropped), title, "
-          'priority (0-3), notes, startAt / endAt / dueAt (ISO 8601 with offset), or clear: [startAt, endAt, dueAt].',
+          'Changes a node: kind, title, status (planned, active, done, dropped), priority (0-3), notes, startAt / '
+          'endAt / dueAt (ISO 8601 with offset), or clear: [startAt, endAt, dueAt]. A calendar event keeps the '
+          "calendar's title and times (move it with calendar_propose).",
           {
             'id': Schema.string(),
+            'kind': Schema.string(),
             'status': Schema.string(),
             'title': Schema.string(),
             'priority': Schema.int(),
@@ -207,7 +228,89 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'endAt': Schema.string(),
             'dueAt': Schema.string(),
             'clear': Schema.list(items: Schema.string()),
+            'reason': Schema.string(),
           }, required: ['id']): (a) => plan.updateNode(_str(a, 'id'), a),
+      _tool('plan_delete_nodes', 'Deletes nodes everywhere, with their links and placements (not calendar events).', {
+        'ids': Schema.list(items: Schema.string()),
+        'reason': Schema.string(),
+      }, required: ['ids']): (a) => plan.deleteNodes(_ids(a, 'ids'), reason: '${a['reason'] ?? ''}'),
+      _tool('plan_create_link', 'Links two nodes (kind inferred unless given; a branch can carry a condition).', {
+        'from': Schema.string(),
+        'to': Schema.string(),
+        'kind': Schema.string(description: 'breakdown | dependency | branch'),
+        'condition': Schema.string(),
+        'reason': Schema.string(),
+      }, required: ['from', 'to']): plan.createLink,
+      _tool('plan_update_link',
+          "Changes a link's kind or condition, or a branch's outcome: taken (this scenario is the plan; its pending "
+          'alternatives are rejected), rejected, or pending.',
+          {
+            'id': Schema.string(),
+            'kind': Schema.string(),
+            'condition': Schema.string(),
+            'outcome': Schema.string(),
+            'reason': Schema.string(),
+          }, required: ['id']): (a) => plan.updateLink(_str(a, 'id'), a),
+      _tool('plan_resolve_branch',
+          'Records which scenario happened: taken (its pending alternatives are rejected), rejected, or pending '
+          'again. Returns what fell off or came back onto the plan.',
+          {
+            'linkId': Schema.string(description: 'A branch link id from plan_overview.'),
+            'outcome': Schema.string(description: 'taken | rejected | pending'),
+            'reason': Schema.string(),
+          }, required: ['linkId', 'outcome']): _resolveBranch,
+      _tool('plan_delete_links', 'Deletes links.', {
+        'ids': Schema.list(items: Schema.string()),
+        'reason': Schema.string(),
+      }, required: ['ids']): (a) => plan.deleteLinks(_ids(a, 'ids'), reason: '${a['reason'] ?? ''}'),
+      _tool('plan_create_canvas', 'Adds a canvas (tab): flow (free 2-D) or timescale (x is time).', {
+        'name': Schema.string(),
+        'kind': Schema.string(description: 'flow | timescale'),
+        'reason': Schema.string(),
+      }, required: ['name', 'kind']): (a) => plan.createCanvas(_str(a, 'name'),
+          CanvasKind.values.where((k) => k.name == a['kind']).firstOrNull ?? (throw const FormatException('kind: flow | timescale')),
+          reason: '${a['reason'] ?? ''}'),
+      _tool('plan_update_canvas', 'Renames a canvas, or sets whether a timescale shows every timed node.', {
+        'canvas': Schema.string(description: 'Name or id.'),
+        'name': Schema.string(),
+        'showAllTimed': Schema.bool(),
+        'reason': Schema.string(),
+      }, required: ['canvas']): (a) => plan.updateCanvas(_str(a, 'canvas'), a),
+      _tool('plan_delete_canvas', 'Deletes a canvas and its placements; its nodes stay in the plan.', {
+        'canvas': Schema.string(),
+        'reason': Schema.string(),
+      }, required: ['canvas']): (a) => plan.deleteCanvas(_str(a, 'canvas'), reason: '${a['reason'] ?? ''}'),
+      _tool('plan_place',
+          'Puts nodes on a canvas (or moves them there). Without x/y each goes beside its parent there, or below '
+          'the rest; on a timescale x is a time (ms since epoch) for untimed nodes.',
+          {
+            'canvas': Schema.string(),
+            'nodeIds': Schema.list(items: Schema.string()),
+            'x': Schema.num(),
+            'y': Schema.num(),
+            'reason': Schema.string(),
+          }, required: ['canvas', 'nodeIds']): (a) => plan.place(_str(a, 'canvas'), _ids(a, 'nodeIds'),
+          x: (a['x'] as num?)?.toDouble(), y: (a['y'] as num?)?.toDouble(), reason: '${a['reason'] ?? ''}'),
+      _tool('plan_unplace', 'Takes nodes off a canvas (they stay in the plan).', {
+        'canvas': Schema.string(),
+        'nodeIds': Schema.list(items: Schema.string()),
+        'reason': Schema.string(),
+      }, required: ['canvas', 'nodeIds']): (a) => plan.unplace(_str(a, 'canvas'), _ids(a, 'nodeIds'), reason: '${a['reason'] ?? ''}'),
+      _tool('plan_changes', 'Your recent edits to the plan, newest first (the operator sees and can revert them too).', {
+        'limit': Schema.int(description: 'Default 20.'),
+        'includeReverted': Schema.bool(),
+      }, readOnly: true): (a) => plan.changes(limit: _int(a, 'limit', 20, 200), includeReverted: a['includeReverted'] == true),
+      _tool('plan_revert',
+          'Undoes one of your plan edits exactly. Refuses if those documents changed since, unless force.',
+          {
+            'changeId': Schema.string(),
+            'force': Schema.bool(),
+            'reason': Schema.string(),
+          }, required: ['changeId']): (a) => plan.revert(_str(a, 'changeId'), force: a['force'] == true, reason: '${a['reason'] ?? ''}'),
+      _tool('calendar_sync',
+          'Mirrors the calendars shown in Google Calendar (14 days back, 90 ahead) into the plan as Event nodes now '
+          '(it also runs every 10 minutes and after each commit).',
+          {}): (_) => mirror.sync(),
     };
     tools.forEach((tool, handler) => registerTool(tool, _wrap(tool.name, handler)));
   }
@@ -217,6 +320,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final Firestore db;
   final Schedule schedule;
   final PlanStore plan;
+  final CalendarMirror mirror;
   final Telemetry? telemetry;
   final DateTime Function() _clock;
 
@@ -301,8 +405,24 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   Future<Object?> _resolveBranch(Map<String, Object?> a) {
     final outcome = BranchOutcome.values.where((o) => o.name == a['outcome']).firstOrNull;
     if (outcome == null) throw const FormatException('outcome must be taken, rejected or pending');
-    _str(a, 'reason');
-    return plan.resolve(_str(a, 'linkId'), outcome);
+    return plan.resolve(_str(a, 'linkId'), outcome, reason: '${a['reason'] ?? ''}');
+  }
+
+  static List<String> _ids(Map<String, Object?> a, String key) {
+    final ids = [for (final x in (a[key] as List? ?? const [])) '$x'];
+    if (ids.isEmpty) throw FormatException('$key is required');
+    return ids;
+  }
+
+  /// After the calendar changed: refresh the plan's mirror (best effort).
+  Future<Object?> _thenMirror(Future<Object?> write) async {
+    final result = await write;
+    try {
+      await mirror.sync();
+    } catch (e) {
+      telemetry?.warning('calendar', 'Mirror after a calendar write failed', {'error': '$e'});
+    }
+    return result;
   }
 
   Future<Object?> _listCalendars(Map<String, Object?> a) async => [
@@ -368,12 +488,12 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   }
 
   Future<Object?> _commit(Map<String, Object?> a) =>
-      schedule.commit(_str(a, 'proposalId'), approval: _str(a, 'approval'));
+      _thenMirror(schedule.commit(_str(a, 'proposalId'), approval: _str(a, 'approval')));
 
   Future<Object?> _versions(Map<String, Object?> a) => schedule.versions(limit: _int(a, 'limit', 20, 200));
 
   Future<Object?> _rollback(Map<String, Object?> a) =>
-      schedule.rollback(_str(a, 'versionId'), reason: _str(a, 'reason'), force: a['force'] == true);
+      _thenMirror(schedule.rollback(_str(a, 'versionId'), reason: _str(a, 'reason'), force: a['force'] == true));
 
   // ---- The override and preference log
 

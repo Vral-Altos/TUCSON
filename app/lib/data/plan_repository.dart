@@ -3,31 +3,6 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:plan_core/plan_core.dart';
 
-/// One document's state before and after an edit (null = absent).
-class DocWrite {
-  const DocWrite(this.collection, this.id, {this.before, this.after});
-
-  final String collection;
-  final String id;
-  final Map<String, Object?>? before;
-  final Map<String, Object?>? after;
-
-  DocWrite get inverse => DocWrite(collection, id, before: after, after: before);
-}
-
-/// An edit as a set of document writes, applied atomically. Undo applies
-/// [inverse]; redo applies it again. Every edit in the app goes through this.
-class Change {
-  const Change(this.label, this.writes);
-
-  final String label;
-  final List<DocWrite> writes;
-
-  bool get isEmpty => writes.isEmpty;
-
-  Change get inverse => Change(label, [for (final w in writes.reversed) w.inverse]);
-}
-
 /// Load status of the plan: whether local edits are still being written.
 class SyncState {
   const SyncState({this.pendingWrites = false, this.error});
@@ -117,6 +92,12 @@ class PlanRepository {
       });
 
   /// Firestore values as plain Dart: [Timestamp] → [DateTime].
-  static Map<String, Object?> plain(Map<String, Object?> data) =>
-      data.map((k, v) => MapEntry(k, v is Timestamp ? v.toDate() : v));
+  static Map<String, Object?> plain(Map<String, Object?> data) => data.map((k, v) => MapEntry(k, _plain(v)));
+
+  static Object? _plain(Object? v) => switch (v) {
+    Timestamp t => t.toDate(),
+    Map m => {for (final e in m.entries) '${e.key}': _plain(e.value)},
+    List l => [for (final x in l) _plain(x)],
+    _ => v,
+  };
 }

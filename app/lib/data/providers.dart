@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:plan_core/plan_core.dart';
 
-import 'plan_edits.dart';
 import 'plan_repository.dart';
 import 'prefs.dart';
 

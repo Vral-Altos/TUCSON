@@ -25,6 +25,9 @@ import 'package:tucson_server/tucson_server.dart';
 ///       Sets (or, without PAGE_ID, clears) a workspace's write root.
 ///   tucson_mcp check
 ///       Verifies both connections (counts only, no content).
+///   tucson_mcp sync-calendar
+///       Mirrors Google Calendar into the plan as Event nodes (the cloud
+///       runner runs it on its sweep, every 10 minutes).
 ///
 /// Google access: the operator's application-default login on the Mac, the
 /// runner's service account in the cloud. Project: `TUCSON_PROJECT`
@@ -63,6 +66,17 @@ Future<void> main(List<String> args) async {
       await notion.save(ws);
       stderr.writeln(ws.root == null ? '${ws.name} is read-only.' : '${ws.name} write root: ${ws.root}.');
       exit(0);
+    case 'sync-calendar':
+      final db = Firestore(rest);
+      try {
+        final r = await CalendarMirror(calendar, db).sync();
+        stderr.writeln('Calendar mirrored: ${r['events']} events in ${r['calendars']} calendars; '
+            '${r['created']} new, ${r['updated']} changed, ${r['dropped']} gone, ${r['linked']} linked.');
+        exit(0);
+      } catch (e) {
+        stderr.writeln('Calendar mirror failed: $e');
+        exit(1);
+      }
     case 'check':
       var ok = true;
       try {

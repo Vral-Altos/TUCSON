@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
-import '../../data/plan_repository.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';

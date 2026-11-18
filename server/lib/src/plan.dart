@@ -419,7 +419,8 @@ class PlanStore {
 
   /// Puts nodes on a canvas (or moves them there). Without x/y each goes next
   /// to its parent there, or below the rest.
-  Future<Map<String, Object?>> place(String canvasRef, List<String> nodeIds, {double? x, double? y, String reason = ''}) async {
+  Future<Map<String, Object?>> place(String canvasRef, List<String> nodeIds,
+      {double? x, double? y, double? w, double? h, String reason = ''}) async {
     var data = await load();
     final canvas = _canvas(data, canvasRef);
     final writes = <DocWrite>[];
@@ -429,8 +430,15 @@ class PlanStore {
           .where((l) => l.to == id && data.placements.containsKey(placementId(canvas.id, l.from)))
           .map((l) => l.from)
           .firstOrNull;
-      final p = _place(data, canvas, node, x: x, y: y == null ? null : y + i * 70, parentId: parent);
-      final before = data.placements[p.id];
+      final before = data.placements[placementId(canvas.id, id)];
+      // Already there and no position given: stays put (only resized).
+      final at = before != null && x == null && y == null
+          ? before
+          : _place(data, canvas, node, x: x, y: y == null ? null : y + i * 70, parentId: parent);
+      final p = at.copyWith(
+        w: w?.clamp(minCardWidth, maxCardWidth).toDouble() ?? before?.w,
+        h: h?.clamp(minCardHeight, maxCardHeight).toDouble() ?? before?.h,
+      );
       if (before == p) continue;
       writes.add(DocWrite(PlanCollections.placements, p.id, before: before?.toFields(), after: p.toFields()));
       data = PlanData(nodes: data.nodes, links: data.links, canvases: data.canvases, placements: {...data.placements, p.id: p});

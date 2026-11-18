@@ -751,12 +751,15 @@ class _AskTucsonState extends ConsumerState<_AskTucson> {
   }
 
   Future<void> _send() async {
-    final repo = ref.read(repositoryProvider);
+    final repo = ref.read(chatRepositoryProvider);
     if (repo == null) return;
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
-      await repo.askTucson(title: 'Calendar: ${widget.node.title}', text: requestFor(widget.node));
+      final thread = await repo.ask(title: 'Calendar: ${widget.node.title}', text: requestFor(widget.node));
+      // Follow the conversation in the chat; approve the proposal in the Console.
+      ref.read(chatThreadProvider.notifier).open(thread);
+      ref.read(chatOpenProvider.notifier).set(true);
       messenger?.showSnackBar(SnackBar(
         content: const Text('Sent to TUCSON. Its proposal arrives in the Console for your approval.'),
         action: SnackBarAction(label: 'Open Console', onPressed: () => openUrl('https://console.vraltos.dev/')),

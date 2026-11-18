@@ -116,25 +116,34 @@ bool sameFields(Map<String, Object?>? a, Map<String, Object?>? b) {
   final parent = parentId == null ? null : placements[parentId];
   if (parent != null) {
     final parentKind = data.nodes[parentId]?.kind ?? NodeKind.task;
-    final x = parent.x + cardFootprint(parentKind).width + 72;
+    final x = parent.x + placedSize(parent, parentKind).width + 72;
     final kids = [
       for (final l in data.liveLinks)
         if (l.from == parentId && placements[l.to] != null) placements[l.to]!,
     ];
     final y = kids.isEmpty
         ? parent.y
-        : kids.map((p) => p.y + cardFootprint(data.nodes[p.nodeId]!.kind).height).reduce((a, b) => a > b ? a : b) + 16;
+        : kids.map((p) => p.y + placedSize(p, data.nodes[p.nodeId]!.kind).height).reduce((a, b) => a > b ? a : b) + 16;
     return (x: x, y: y);
   }
   if (placements.isEmpty) return (x: 0, y: 0);
   final left = placements.values.map((p) => p.x).reduce((a, b) => a < b ? a : b);
   final bottom = placements.values
-      .map((p) => p.y + cardFootprint(data.nodes[p.nodeId]?.kind ?? NodeKind.task).height)
+      .map((p) => p.y + placedSize(p, data.nodes[p.nodeId]?.kind ?? NodeKind.task).height)
       .reduce((a, b) => a > b ? a : b);
   return (x: left, y: bottom + 80);
 }
 
-/// A card's size on a Flow canvas (world pixels).
+/// A placed card's size: the one the operator gave it, else its kind's.
+({double width, double height}) placedSize(Placement p, NodeKind k) {
+  final d = cardFootprint(k);
+  return (width: p.w ?? d.width, height: p.h ?? d.height);
+}
+
+/// Card limits when resizing (world pixels).
+const double minCardWidth = 140, maxCardWidth = 720, minCardHeight = 44, maxCardHeight = 480;
+
+/// A card's default size on a Flow canvas (world pixels).
 ({double width, double height}) cardFootprint(NodeKind k) => switch (k) {
   NodeKind.goal => (width: 288, height: 64),
   NodeKind.project => (width: 264, height: 62),

@@ -503,6 +503,13 @@ void main() {
       final c = await ok('plan_create_canvas', {'name': 'Berlin move', 'kind': 'flow'});
       await ok('plan_place', {'canvas': 'Berlin move', 'nodeIds': ['g', 'visa']});
       expect(await db.get('${PlanCollections.placements}/${c['canvasId']}__visa'), isNotNull);
+      // Sizing a card it placed: it stays put and keeps the size when moved.
+      final at = (await db.get('${PlanCollections.placements}/${c['canvasId']}__g'))!.data;
+      await ok('plan_place', {'canvas': 'Berlin move', 'nodeIds': ['g'], 'w': 400, 'h': 9000});
+      final sized = (await db.get('${PlanCollections.placements}/${c['canvasId']}__g'))!.data;
+      expect((sized['x'], sized['y'], sized['w'], sized['h']), (at['x'], at['y'], 400, 480)); // h clamped
+      await ok('plan_place', {'canvas': 'Berlin move', 'nodeIds': ['g'], 'x': 600, 'y': 0});
+      expect((await db.get('${PlanCollections.placements}/${c['canvasId']}__g'))!.data['w'], 400);
       await ok('plan_update_canvas', {'canvas': 'Berlin move', 'name': 'Berlin'});
       await ok('plan_unplace', {'canvas': 'Berlin', 'nodeIds': ['visa']});
       expect(await db.get('${PlanCollections.placements}/${c['canvasId']}__visa'), isNull);
@@ -517,7 +524,7 @@ void main() {
       expect(await db.get('${PlanCollections.links}/d1'), isNull);
 
       final log = (await ok('plan_changes', {'limit': 50}))['list'] as List;
-      expect(log.length, 12);
+      expect(log.length, 14);
       expect(log.last['summary'], 'Added task "Get travel insurance"');
       expect(log.last['reason'], 'needed before flying');
       await fails('plan_create_node', {'title': 'x', 'kind': 'epic'});

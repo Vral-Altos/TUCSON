@@ -52,10 +52,13 @@ class _MoveDrag extends _Drag {
 }
 
 class _ResizeDrag extends _Drag {
-  _ResizeDrag(this.id, this.left, this.node);
+  _ResizeDrag(this.id, this.edges, this.node, this.start);
   final String id;
-  final bool left;
+  final Edges edges;
   final PlanNode node;
+
+  /// The node's box (world) when the drag began.
+  final Rect start;
 }
 
 class _LinkDrag extends _Drag {
@@ -633,17 +636,48 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     if (h == null || !interaction.value.showHandle) return false;
     final b = layout.value.boxes[h];
     if (b == null || b.shape == NodeShape.point) return false;
-    return (screen - InteractionPainter.handleOf(view.rectToScreen(b.rect))).distance <= 10;
+    return (screen - InteractionPainter.handleOf(view.rectToScreen(b.rect))).distance <= 9;
   }
 
-  /// A bar's resize edge under the pointer: true left, false right.
-  bool? _edgeAt(NodeBox b, Offset screen) {
-    if (!isTimescale || b.shape != NodeShape.bar || _fromCalendar(b.id)) return null;
-    final r = view.rectToScreen(b.rect);
-    if (r.width < 18) return null;
-    if ((screen.dx - r.left).abs() <= 6) return true;
-    if ((screen.dx - r.right).abs() <= 6) return false;
+  /// The resize grip under the pointer: which edges of which node it moves.
+  /// A bar's ends change its times (not a calendar event's: the calendar
+  /// owns them); a card's edges and corners change its size on this canvas.
+  /// Milestones have no size.
+  (NodeBox, Edges)? _gripAt(Offset screen) {
+    if (widget.readOnly) return null;
+    final boxes = layout.value.boxes;
+    final world = view.toWorld(screen);
+    // The hovered or selected node's grips first (they sit on its edge).
+    final candidates = [
+      ?boxes[interaction.value.hovered],
+      for (final id in ref.read(selectionProvider).nodes) ?boxes[id],
+      ?layout.value.hit(world, slop: 4 / view.scale),
+    ];
+    for (final b in candidates) {
+      final e = _edgesAt(b, screen);
+      if (e != null) return (b, e);
+    }
     return null;
+  }
+
+  Edges? _edgesAt(NodeBox b, Offset screen) {
+    final r = view.rectToScreen(b.rect);
+    if (b.shape == NodeShape.point) return null;
+    if (b.shape == NodeShape.bar) {
+      if (_fromCalendar(b.id) || r.width < 18) return null;
+      if (screen.dy < r.top || screen.dy > r.bottom) return null;
+      if (screen.dx >= r.left - 3 && screen.dx <= r.left + 7) return Edges.start;
+      if (screen.dx >= r.right - 7 && screen.dx <= r.right + 3) return Edges.end;
+      return null;
+    }
+    if (!r.inflate(4).contains(screen)) return null;
+    final corner = 9.0;
+    final nearL = screen.dx <= r.left + (screen.dy <= r.top + corner || screen.dy >= r.bottom - corner ? corner : 5);
+    final nearR = screen.dx >= r.right - (screen.dy <= r.top + corner || screen.dy >= r.bottom - corner ? corner : 6);
+    final nearT = screen.dy <= r.top + (nearL || nearR ? corner : 4);
+    final nearB = screen.dy >= r.bottom - (nearL || nearR ? corner : 5);
+    final e = Edges(left: nearL, top: nearT, right: nearR && !nearL, bottom: nearB && !nearT);
+    return e.any ? e : null;
   }
 
   String? _linkAt(Offset world) {
@@ -696,17 +730,22 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       _drag = _LinkDrag(interaction.value.hovered!, e.localPosition);
       return;
     }
+    final grip = _gripAt(e.localPosition);
+    if (grip != null && _data.nodes[grip.$1.id] != null) {
+      final (box, edges) = grip;
+      selection.nodes({box.id});
+      if (isDouble && box.shape == NodeShape.card) {
+        // Double-click a card's grip: back to its kind's size.
+        _apply(ref.read(editsProvider).resize(widget.canvas.id, box.id));
+        return;
+      }
+      _drag = _ResizeDrag(box.id, edges, _data.nodes[box.id]!, box.rect);
+      return;
+    }
     final hit = layout.value.hit(world);
     if (hit != null) {
       if (isDouble) {
         _startRename(hit.id);
-        return;
-      }
-      final edge = _edgeAt(hit, e.localPosition);
-      final node = _data.nodes[hit.id];
-      if (edge != null && node != null) {
-        selection.nodes({hit.id});
-        _drag = _ResizeDrag(hit.id, edge, node);
         return;
       }
       final sel = ref.read(selectionProvider);
@@ -838,20 +877,36 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   void _dragResize(_ResizeDrag drag, Offset world) {
     final n = drag.node;
-    final step = view.time.snapStep;
-    var t = view.time.timeAt(world.dx);
-    if (!_cmd) t = TimeScale.snap(t, step);
-    PlanNode next;
-    final minLen = _cmd ? const Duration(minutes: 5) : step;
-    if (drag.left) {
-      final latest = n.endAt!.subtract(minLen);
-      next = n.copyWith(startAt: t.isAfter(latest) ? latest : t);
-    } else {
-      final earliest = n.startAt!.add(minLen);
-      next = n.copyWith(endAt: t.isBefore(earliest) ? earliest : t);
+    if (n.isTimed && isTimescale) {
+      // A bar: its ends are its start and end times.
+      final step = view.time.snapStep;
+      var t = view.time.timeAt(world.dx);
+      if (!_cmd) t = TimeScale.snap(t, step);
+      PlanNode next;
+      final minLen = _cmd ? const Duration(minutes: 5) : step;
+      if (drag.edges.left) {
+        final latest = n.endAt!.subtract(minLen);
+        next = n.copyWith(startAt: t.isAfter(latest) ? latest : t);
+      } else {
+        final earliest = n.startAt!.add(minLen);
+        next = n.copyWith(endAt: t.isBefore(earliest) ? earliest : t);
+      }
+      rulerHighlight.value = (next.startAt!, next.endAt);
+      _setOverrides(const {}, {drag.id: next}, sizes: true);
+      return;
     }
-    rulerHighlight.value = (next.startAt!, next.endAt);
-    _setOverrides(const {}, {drag.id: next}, sizes: true);
+    // A card: its size on this canvas (8 px steps; ⌘ for free).
+    final p = _data.placements[placementId(widget.canvas.id, drag.id)];
+    if (p == null) return;
+    double snap(double v) => _cmd ? v : (v / 8).roundToDouble() * 8;
+    final st = drag.start;
+    var l = st.left, t = st.top, r = st.right, b = st.bottom;
+    if (drag.edges.left) l = snap(world.dx).clamp(r - maxCardWidth, r - minCardWidth);
+    if (drag.edges.right) r = snap(world.dx).clamp(l + minCardWidth, l + maxCardWidth);
+    if (drag.edges.top) t = snap(world.dy).clamp(b - maxCardHeight, b - minCardHeight);
+    if (drag.edges.bottom) b = snap(world.dy).clamp(t + minCardHeight, t + maxCardHeight);
+    final x = isTimescale ? view.time.timeAt(l).millisecondsSinceEpoch.toDouble() : l;
+    _setOverrides({drag.id: p.copyWith(x: x, y: t, w: r - l, h: b - t)}, const {}, sizes: true);
   }
 
   void _onUp(PointerUpEvent e) {
@@ -878,7 +933,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           }
         }
       case _ResizeDrag():
-        _apply(ref.read(editsProvider).updateNodes(_nodeOverrides.values, label: 'Resize'));
+        _apply(_nodeOverrides.isNotEmpty
+            ? ref.read(editsProvider).updateNodes(_nodeOverrides.values, label: 'Resize')
+            : ref.read(editsProvider).move(placements: _placementOverrides.values, label: 'Resize'));
         _releaseOverridesAfterWrite();
       case _LinkDrag():
         final target = interaction.value.linkTarget;
@@ -926,6 +983,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     if (hit == null && prev != null && interaction.value.showHandle && _nearHandle(screen)) {
       hovered = prev;
       handle = true;
+    } else if (hit == null && prev != null && layout.value.boxes[prev] != null &&
+        _edgesAt(layout.value.boxes[prev]!, screen) != null) {
+      hovered = prev; // on a grip just outside its edge
+      handle = true;
     } else if (hit != null) {
       handle = true; // any hovered card offers its connector handle
     }
@@ -941,8 +1002,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       cursor = SystemMouseCursors.grab;
     } else if (_nearHandle(screen)) {
       cursor = SystemMouseCursors.precise;
-    } else if (hit != null && _edgeAt(hit, screen) != null) {
-      cursor = SystemMouseCursors.resizeLeftRight;
+    } else if (_gripAt(screen) case (_, final e)?) {
+      cursor = e.cursor;
     } else if (hit != null || link != null) {
       cursor = SystemMouseCursors.click;
     }
@@ -1289,6 +1350,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
                 selected: selectedNodes,
                 palette: p,
                 readOnly: widget.readOnly,
+                resizable: (id) => !(isTimescale && _fromCalendar(id) && _data.nodes[id]?.isTimed == true),
               ),
             ),
           ),
@@ -1502,5 +1564,21 @@ class _EmptyHint extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Which edges of a node a resize grip moves.
+class Edges {
+  const Edges({this.left = false, this.top = false, this.right = false, this.bottom = false});
+  /// A bar's start and end.
+  static const Edges start = Edges(left: true), end = Edges(right: true);
+  final bool left, top, right, bottom;
+  bool get any => left || top || right || bottom;
+
+  MouseCursor get cursor {
+    if ((left && top) || (right && bottom)) return SystemMouseCursors.resizeUpLeftDownRight;
+    if ((right && top) || (left && bottom)) return SystemMouseCursors.resizeUpRightDownLeft;
+    if (left || right) return SystemMouseCursors.resizeLeftRight;
+    return SystemMouseCursors.resizeUpDown;
   }
 }

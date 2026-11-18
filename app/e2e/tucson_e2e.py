@@ -239,7 +239,7 @@ with sync_playwright() as pw:
     settle(page)
     page.mouse.move(180 + 200, H - 120)  # over the card's right end: the handle shows
     settle(page, 200)
-    page.mouse.move(180 + 228 + 10, H - 120)  # onto the handle
+    page.mouse.move(180 + 228 + 16, H - 120)  # onto the handle
     page.mouse.down()
     page.mouse.move(760 + 100, H - 120, steps=15)
     page.screenshot(path=f'{OUT}/05_linking.png')

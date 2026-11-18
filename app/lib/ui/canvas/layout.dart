@@ -2,14 +2,18 @@ import 'dart:ui';
 
 import 'package:plan_core/plan_core.dart';
 
-/// Card sizes on the Flow canvas (and for untimed nodes on the timescale).
-Size cardSize(NodeKind k) => switch (k) {
-  NodeKind.goal => const Size(288, 64),
-  NodeKind.project => const Size(264, 62),
-  NodeKind.subtask => const Size(208, 50),
-  NodeKind.note => const Size(240, 54),
-  _ => const Size(228, 54),
-};
+/// A card's default size on the Flow canvas (and for untimed nodes on the
+/// timescale): plan_core's, shared with the agent's auto-placement.
+Size cardSize(NodeKind k) {
+  final f = cardFootprint(k);
+  return Size(f.width, f.height);
+}
+
+/// A placed card's size: the operator's, else the kind's.
+Size placedCardSize(Placement p, NodeKind k) {
+  final s = placedSize(p, k);
+  return Size(s.width, s.height);
+}
 
 /// Timescale bars.
 const double barHeight = 40;
@@ -84,7 +88,7 @@ class CanvasLayout {
       for (final p in placements.values) {
         final n = node(p.nodeId);
         if (n == null) continue;
-        boxes[n.id] = NodeBox(n.id, Offset(p.x, p.y) & cardSize(n.kind), NodeShape.card);
+        boxes[n.id] = NodeBox(n.id, Offset(p.x, p.y) & placedCardSize(p, n.kind), NodeShape.card);
       }
     } else {
       final scale = TimeScale(pxPerHour);
@@ -115,7 +119,7 @@ class CanvasLayout {
           fixed.add(Box(s.left, p.y, s.right - s.left, barHeight));
         } else {
           final x = scale.xOf(DateTime.fromMillisecondsSinceEpoch(p.x.round()));
-          final size = cardSize(n.kind);
+          final size = placedCardSize(p, n.kind);
           boxes[n.id] = NodeBox(n.id, Offset(x, p.y) & size, NodeShape.card);
           fixed.add(Box(p.x, p.y, size.width / pxPerHour * 3600000, size.height));
         }

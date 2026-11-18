@@ -352,7 +352,11 @@ class InteractionPainter extends CustomPainter {
     required this.selected,
     required this.palette,
     required this.readOnly,
+    required this.resizable,
   }) : super(repaint: Listenable.merge([view, layout, state, selected]));
+
+  /// Whether a node's grips show (a calendar event's times are locked).
+  final bool Function(String id) resizable;
 
   final CanvasView view;
   final ValueNotifier<CanvasLayout> layout;
@@ -361,8 +365,37 @@ class InteractionPainter extends CustomPainter {
   final Palette palette;
   final bool readOnly;
 
-  /// The connector handle: a dot just outside a node's right edge (screen).
-  static Offset handleOf(Rect screenRect) => screenRect.centerRight + const Offset(10, 0);
+  /// The connector handle: a dot just outside a node's right edge (screen),
+  /// clear of the edge's resize grip.
+  static Offset handleOf(Rect screenRect) => screenRect.centerRight + const Offset(16, 0);
+
+  /// Resize grips: corner squares on a card, end tabs on a bar.
+  void _grips(Canvas canvas, NodeBox b, {required bool strong}) {
+    if (readOnly || b.shape == NodeShape.point || !resizable(b.id)) return;
+    final r = view.rectToScreen(b.rect);
+    final accent = palette.accent;
+    final stroke = Paint()
+      ..color = strong ? accent : accent.withValues(alpha: 0.6)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    final fill = Paint()..color = palette.surface;
+    if (b.shape == NodeShape.bar) {
+      if (r.width < 18) return;
+      final h = math.min(18.0, r.height * 0.5);
+      for (final x in [r.left + 4.5, r.right - 4.5]) {
+        final tab = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(x, r.center.dy), width: 5, height: h), const Radius.circular(2.5));
+        canvas.drawRRect(tab, fill);
+        canvas.drawRRect(tab, stroke);
+      }
+      return;
+    }
+    if (r.width < 40) return;
+    for (final c in [r.topLeft, r.topRight, r.bottomLeft, r.bottomRight]) {
+      final sq = Rect.fromCenter(center: c, width: 7, height: 7);
+      canvas.drawRect(sq, fill);
+      canvas.drawRect(sq, stroke);
+    }
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -378,7 +411,13 @@ class InteractionPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2);
     }
+    if (s.linkFrom == null && s.marquee == null) {
+      for (final id in selected.value) {
+        if (boxes[id] != null) _grips(canvas, boxes[id]!, strong: true);
+      }
+    }
     final hov = s.hovered == null ? null : boxes[s.hovered];
+    if (hov != null && !selected.value.contains(hov.id) && s.linkFrom == null) _grips(canvas, hov, strong: false);
     if (hov != null && !selected.value.contains(hov.id)) {
       final r = view.rectToScreen(hov.shape == NodeShape.point ? hov.anchorRect : hov.rect).inflate(2);
       canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(11)), Paint()

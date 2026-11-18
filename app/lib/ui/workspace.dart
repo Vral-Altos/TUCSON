@@ -8,6 +8,7 @@ import 'app.dart';
 import 'canvas/painters.dart';
 import 'canvas/plan_canvas.dart';
 import 'format.dart';
+import 'overlays/chat.dart';
 import 'overlays/chrome.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
@@ -123,6 +124,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       setState(() => _help = !_help);
       return KeyEventResult.handled;
     }
+    if (e.character == 'c' || e.character == 'C') {
+      _openChat();
+      return KeyEventResult.handled;
+    }
     if (e.character == 'i' || e.character == 'I') {
       ref.read(inspectorOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
@@ -130,10 +135,27 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     return KeyEventResult.ignored;
   }
 
+  void _openChat() {
+    setState(() => _palette = null);
+    if (ref.read(chatOpenProvider)) {
+      _chatKey.currentState?.inputFocus.requestFocus();
+    } else {
+      ref.read(chatOpenProvider.notifier).set(true);
+    }
+  }
+
+  void _closeChat() {
+    ref.read(chatOpenProvider.notifier).set(false);
+    _canvas?.focus.requestFocus();
+  }
+
+  final _chatKey = GlobalKey<ChatPanelState>();
+
   List<PaletteCommand> _commands() {
     final auth = ref.read(firebaseAuthProvider);
     return [
       PaletteCommand('Next actions', Icons.bolt_rounded, () => setState(() => _palette = PaletteMode.next), shortcut: '⌘J'),
+      PaletteCommand('Chat with TUCSON', Icons.forum_outlined, _openChat, shortcut: 'C'),
       PaletteCommand("TUCSON's changes", Icons.auto_awesome_rounded, () => setState(() => _palette = PaletteMode.tucson)),
       PaletteCommand('New node here', Icons.add_rounded, () => _canvas?.quickCreate(), shortcut: 'N'),
       PaletteCommand('New Flow canvas', Icons.account_tree_outlined, () => _newCanvas(CanvasKind.flow)),
@@ -186,6 +208,8 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       final p = context.palette;
       final sel = ref.watch(selectionProvider);
       final inspectorOpen = ref.watch(inspectorOpenProvider) && !ref.watch(editingProvider);
+      final chatOpen = ref.watch(chatOpenProvider);
+      const chatWidth = 400.0;
       final top = canvas.kind == CanvasKind.timescale ? RulerPainter.height + 10 : 12.0;
       return Scaffold(
         body: Focus(
@@ -204,11 +228,20 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     onDecisions: () => setState(() => _palette = PaletteMode.decisions),
                     onHelp: () => setState(() => _help = true),
                     onTucson: () => setState(() => _palette = PaletteMode.tucson),
+                    onChat: chatOpen ? _closeChat : _openChat,
+                    chatOpen: chatOpen,
                   ),
                 ]),
               ),
+              if (chatOpen)
+                Positioned(
+                  right: 12,
+                  bottom: 12,
+                  child: ChatPanel(key: _chatKey, canvas: canvas, onClose: _closeChat, width: chatWidth),
+                ),
+              // Beside the chat when both are open.
               if (inspectorOpen && !sel.isEmpty)
-                Positioned(top: top, right: 12, child: Inspector(onFocusNode: _focusNode)),
+                Positioned(top: top, right: chatOpen ? 12 + chatWidth + 10 : 12, child: Inspector(onFocusNode: _focusNode)),
               if (_palette != null || _help) ...[
                 Positioned.fill(
                   child: GestureDetector(

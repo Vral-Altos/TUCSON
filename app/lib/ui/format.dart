@@ -54,3 +54,13 @@ String formatDuration(Duration d) {
   final timeLike = RegExp(r'^@?\d{1,2}(:?\d{2})?(am|pm)?(-.+)?$', caseSensitive: false);
   return (at: q.startAt!, until: q.endAt, hasTime: tokens.any(timeLike.hasMatch));
 }
+
+/// How long ago, briefly: "now", "4m", "3h", "2d", else the day.
+String formatAgo(DateTime t, {DateTime? now}) {
+  final d = (now ?? DateTime.now()).difference(t);
+  if (d.inMinutes < 1) return 'now';
+  if (d.inHours < 1) return '${d.inMinutes}m';
+  if (d.inDays < 1) return '${d.inHours}h';
+  if (d.inDays < 7) return '${d.inDays}d';
+  return formatDay(t, now: now);
+}

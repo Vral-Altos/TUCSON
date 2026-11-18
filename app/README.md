@@ -77,6 +77,24 @@ dependency); drop it on empty canvas to create the next node there.
 (snapped to a step that follows the zoom; ⌘ for free); its edges resize it;
 ⌘ while dragging an untimed card drops it onto the timescale.
 
+**Resize** by the grips of a hovered or selected node: a card's corners and
+edges set its size on that canvas (8 px steps, ⌘ for free; a taller card
+wraps its title and shows its notes; double-click a grip for the kind's
+size again); a bar's end tabs are its start and end (not a calendar
+event's).
+
+## Chat with TUCSON
+
+**C** (or *Chat* in the status bar, or ⌘K) opens the chat beside the canvas.
+It is the Console's mailbox: the same conversations (TUCSON project), run by
+the Mac worker or the cloud runner. Each message says which canvas you are on
+and what is selected (click the line above the input to leave it out), so
+"break this down" means the selection. TUCSON edits the plan as it answers;
+the canvas shows its edits live and ⌘K → *TUCSON* lists them to revert. Its
+reply streams in with what it is doing; *Stop* ends the turn. Calendar
+changes still wait for approval in the Console. *Propose to Calendar* opens
+its conversation here.
+
 All shortcuts: `?` in the app (`lib/ui/overlays/chrome.dart`, `HelpSheet`).
 Every edit is undoable (⌘Z / ⌘⇧Z), including deletes with their links.
 
@@ -90,7 +108,7 @@ Platform Firestore (`platform`), owner-only client rules in
 | `tucson_plan_nodes` | kind, title, notes, status, priority, startAt, endAt, dueAt |
 | `tucson_plan_links` | from, to, kind, condition, outcome |
 | `tucson_plan_canvases` | name, kind, order, view (x, y, scale, pxPerHour), showAllTimed |
-| `tucson_plan_placements` | `<canvasId>__<nodeId>`: x, y (timescale x is a time in ms) |
+| `tucson_plan_placements` | `<canvasId>__<nodeId>`: x, y (timescale x is a time in ms), w, h (a resized card) |
 | `tucson_plan_changes` | TUCSON's edits: summary, reason, writes (before/after), revertedAt |
 | `tucson_plan_sync/calendar` | the calendar mirror's last run |
 

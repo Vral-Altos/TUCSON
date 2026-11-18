@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:plan_core/plan_core.dart';
 
+import 'chat.dart';
 import 'plan_repository.dart';
 import 'prefs.dart';
 
@@ -47,6 +48,34 @@ final calendarSyncProvider = StreamProvider<Map<String, Object?>?>((ref) {
 });
 
 /// TUCSON's recent edits to the plan.
+final chatRepositoryProvider = Provider<ChatRepository?>((ref) {
+  final db = ref.watch(firestoreProvider);
+  return db == null ? null : ChatRepository(db);
+});
+
+/// TUCSON's conversations (the Console's), most recent first.
+final tucsonThreadsProvider = StreamProvider<List<ChatThread>>((ref) {
+  final repo = ref.watch(chatRepositoryProvider);
+  return repo == null ? Stream.value(const []) : repo.watchThreads();
+});
+
+final chatMessagesProvider = StreamProvider.family<List<ChatMessage>, String>((ref, threadId) {
+  final repo = ref.watch(chatRepositoryProvider);
+  return repo == null ? Stream.value(const []) : repo.watchMessages(threadId);
+});
+
+/// The chat overlay: open or not, and which conversation (null: the most
+/// recent, or a new one on the first message).
+final chatOpenProvider = NotifierProvider<FlagNotifier, bool>(FlagNotifier.new);
+final chatThreadProvider = NotifierProvider<ChatThreadNotifier, String?>(ChatThreadNotifier.new);
+
+class ChatThreadNotifier extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void open(String? id) => state = id;
+}
+
 final agentChangesProvider = StreamProvider<List<AgentChange>>((ref) {
   final repo = ref.watch(repositoryProvider);
   return repo == null ? Stream.value(const []) : repo.watchAgentChanges();

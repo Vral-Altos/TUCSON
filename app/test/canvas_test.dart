@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:plan_core/plan_core.dart';
 import 'package:tucson_app/data/providers.dart';
 import 'package:tucson_app/ui/app.dart';
+import 'package:tucson_app/ui/canvas/node_card.dart';
 import 'package:tucson_app/ui/workspace.dart';
 
 Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
@@ -170,5 +171,124 @@ void main() {
     expect(find.textContaining('Sent to TUCSON'), findsOneWidget);
     await unmount(tester);
   });
-}
 
+  /// Hovers [from], presses, drags to [to] in steps, releases (a mouse).
+  Future<void> mouseDrag(WidgetTester tester, Offset from, Offset to) async {
+    final g = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await g.addPointer(location: from - const Offset(30, 30));
+    await g.moveTo(from);
+    await tester.pump(const Duration(milliseconds: 30));
+    await g.down(from);
+    for (var i = 1; i <= 8; i++) {
+      await g.moveTo(Offset.lerp(from, to, i / 8)!);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await g.removePointer();
+    await settle(tester);
+  }
+
+  Rect cardRect(WidgetTester tester, String title) =>
+      tester.getRect(find.ancestor(of: find.text(title), matching: find.byType(NodeCard)).first);
+
+  testWidgets('dragging a card\'s corner grip resizes it on this canvas; double-clicking the grip resets it', (tester) async {
+    final db = await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 'n1', kind: NodeKind.task, title: 'Write spec')));
+    await tester.pump(const Duration(milliseconds: 500)); // the fit animation
+    final r = cardRect(tester, 'Write spec');
+    final scale = r.width / 228;
+    await mouseDrag(tester, r.bottomRight - const Offset(2, 2), r.bottomRight + Offset(100 * scale, 66 * scale));
+    var p = (await docs(db, PlanCollections.placements)).single;
+    expect((p['x'], p['y'], p['w'], p['h']), (0.0, 0.0, 328.0, 120.0)); // 8 px steps
+    expect(cardRect(tester, 'Write spec').width, closeTo(328 * scale, 1));
+    // Moving it keeps the size.
+    final moved = cardRect(tester, 'Write spec');
+    await mouseDrag(tester, moved.center, moved.center + const Offset(40, 0));
+    p = (await docs(db, PlanCollections.placements)).single;
+    expect((p['w'], p['h']), (328.0, 120.0));
+    expect(p['x'], greaterThan(0));
+    // ⌘Z twice: back where and how big it was.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await settle(tester);
+    p = (await docs(db, PlanCollections.placements)).single;
+    expect(p.containsKey('w'), isFalse);
+    // Resize again, then double-click the grip: the kind's size.
+    final r2 = cardRect(tester, 'Write spec');
+    await mouseDrag(tester, r2.bottomRight - const Offset(2, 2), r2.bottomRight + Offset(80 * scale, 0));
+    expect((await docs(db, PlanCollections.placements)).single['w'], 312.0); // 228 + 80, to 8 px
+    final r3 = cardRect(tester, 'Write spec');
+    await doubleClick(tester, r3.bottomRight - const Offset(2, 2));
+    expect((await docs(db, PlanCollections.placements)).single.containsKey('w'), isFalse);
+    await unmount(tester);
+  });
+
+  testWidgets('dragging a bar\'s start grip on the timescale moves its start time, not its end', (tester) async {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day, now.hour); // the timescale opens on now
+    final db = await pumpWorkspace(tester, seed: (db) async {
+      await db.collection(PlanCollections.canvases).doc('t')
+          .set(const PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale, pxPerHour: 60).toFields());
+      await db.collection(PlanCollections.nodes).doc('n1').set(PlanNode(
+        id: 'n1', kind: NodeKind.task, title: 'Deep work', startAt: start, endAt: start.add(const Duration(hours: 2)),
+      ).toFields());
+    });
+    await tester.pump(const Duration(milliseconds: 500));
+    final r = cardRect(tester, 'Deep work');
+    expect(r.width, closeTo(120, 1)); // 2 h at 60 px an hour
+    await mouseDrag(tester, r.centerLeft + const Offset(2, 0), r.centerLeft + const Offset(-118, 0));
+    final n = (await docs(db, PlanCollections.nodes)).single;
+    expect(((n['startAt'] as dynamic).toDate(), (n['endAt'] as dynamic).toDate()),
+        (start.subtract(const Duration(hours: 2)), start.add(const Duration(hours: 2))));
+    await unmount(tester);
+  });
+
+  testWidgets('chat: C opens it; a message goes to TUCSON with the canvas and selection; replies and work in progress show', (tester) async {
+    final db = await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 'n1', kind: NodeKind.task, title: 'Write spec')));
+    await selectCentre(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await settle(tester);
+    expect(find.text('Ask TUCSON'), findsOneWidget);
+    expect(find.text('Plan · 1 selected'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('chat-input')), 'Break this down');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settle(tester);
+
+    final thread = (await docs(db, 'threads')).single;
+    expect((thread['agent'], thread['title'], thread['project']), ('tucson', 'Break this down', 'TUCSON'));
+    final sent = (await docs(db, 'messages')).single;
+    expect((sent['threadId'], sent['role'], sent['kind'], sent['status']), (thread['id'], 'operator', 'turn', 'queued'));
+    expect(sent['text'], allOf(startsWith('Break this down'), contains('canvas "Plan" (flow, id k)'), contains('task "Write spec" (id n1)')));
+    // The bubble shows what was typed; the context is a chip.
+    expect(find.text('Break this down'), findsWidgets);
+    expect(find.textContaining('TUCSON app context'), findsNothing);
+    expect(find.text('Waiting for TUCSON…'), findsOneWidget);
+
+    // The worker takes it and streams progress; Stop asks it to end the turn.
+    await db.collection('messages').doc(sent['id'] as String)
+        .update({'status': 'running', 'partial': 'Splitting it into', 'activity': 'plan_overview'});
+    await settle(tester);
+    expect(find.text('plan_overview'), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    await settle(tester);
+    expect((await db.collection('messages').doc(sent['id'] as String).get()).data()!['cancelRequested'], isTrue);
+
+    // Its reply (Markdown) lands under the message.
+    await db.collection('messages').doc(sent['id'] as String).update({'status': 'done'});
+    await db.collection('messages').add({
+      'threadId': thread['id'], 'role': 'agent', 'agent': 'tucson', 'text': 'Added **3 tasks** under it.',
+      'createdAt': DateTime.now().add(const Duration(seconds: 1)),
+    });
+    await settle(tester);
+    expect(find.textContaining('3 tasks'), findsOneWidget);
+    expect(find.text('Waiting for TUCSON…'), findsNothing);
+
+    // Esc in the input closes it.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await settle(tester);
+    expect(find.text('Ask TUCSON'), findsNothing);
+    expect(find.byKey(const ValueKey('chat-input')), findsNothing);
+    await unmount(tester);
+  });
+}

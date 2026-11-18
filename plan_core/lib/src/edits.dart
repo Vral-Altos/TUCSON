@@ -95,12 +95,27 @@ class PlanEdits {
   ]);
 
   /// Moves and retimes in one step (a drag on the timescale does both).
+  /// Moves placements (a card keeps the size it was given unless [p] sets
+  /// one) and reschedules nodes.
   Change move({Iterable<Placement> placements = const [], Iterable<PlanNode> nodes = const [], String label = 'Move'}) =>
       Change(label, [
-        for (final p in placements)
+        for (final p in placements.map(_keepSize))
           if (data.placements[p.id] != p) _placement(data.placements[p.id], p),
         ...updateNodes(nodes).writes,
       ]);
+
+  Placement _keepSize(Placement p) {
+    final old = data.placements[p.id];
+    return old == null ? p : p.copyWith(w: p.w ?? old.w, h: p.h ?? old.h);
+  }
+
+  /// Gives a card on [canvasId] a size ([w]/[h] null: back to its kind's).
+  Change resize(String canvasId, String nodeId, {double? w, double? h}) {
+    final old = data.placements[placementId(canvasId, nodeId)];
+    if (old == null) return Change('Resize', const []);
+    final next = old.copyWith(w: w, h: h);
+    return Change('Resize', [if (next != old) _placement(old, next)]);
+  }
 
   /// Removes nodes everywhere: their links and placements go with them.
   /// Calendar events are not deleted here (the calendar owns them; the next
@@ -174,7 +189,7 @@ class PlanEdits {
       writes.add(_node(null, copy));
       final p = data.placements[placementId(canvasId, id)];
       if (p != null) {
-        writes.add(_placement(null, Placement(canvasId: canvasId, nodeId: copy.id, x: p.x + dx, y: p.y + dy)));
+        writes.add(_placement(null, p.copyWith(nodeId: copy.id, x: p.x + dx, y: p.y + dy)));
       }
     }
     for (final l in data.links.values) {

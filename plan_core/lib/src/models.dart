@@ -324,17 +324,24 @@ abstract class Placement with _$Placement {
     required String nodeId,
     required double x,
     required double y,
+
+    /// A card's size on this canvas when the operator resized it (else the
+    /// kind's default). Timed nodes on a timescale size by their times.
+    double? w,
+    double? h,
   }) = _Placement;
 
   String get id => placementId(canvasId, nodeId);
 
-  Map<String, Object?> toFields() => {'canvasId': canvasId, 'nodeId': nodeId, 'x': x, 'y': y};
+  Map<String, Object?> toFields() => {'canvasId': canvasId, 'nodeId': nodeId, 'x': x, 'y': y, 'w': ?w, 'h': ?h};
 
   static Placement fromFields(Map<String, Object?> f) => Placement(
     canvasId: _str(f['canvasId']),
     nodeId: _str(f['nodeId']),
     x: _num(f['x']),
     y: _num(f['y']),
+    w: f['w'] is num ? (f['w'] as num).toDouble() : null,
+    h: f['h'] is num ? (f['h'] as num).toDouble() : null,
   );
 }
 

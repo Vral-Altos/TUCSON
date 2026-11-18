@@ -96,31 +96,6 @@ class PlanRepository {
   Future<void> markReverted(String changeId) =>
       _col(PlanCollections.changes).doc(changeId).update({'revertedAt': Timestamp.now()});
 
-  /// Asks TUCSON something in a new Console conversation (the mailbox: the
-  /// Mac worker or the cloud runner answers; the operator follows it in the
-  /// Console). Returns the thread id.
-  Future<String> askTucson({required String title, required String text}) async {
-    final thread = db.collection('threads').doc();
-    await thread.set({
-      'agent': 'tucson',
-      'title': title.length > 200 ? '${title.substring(0, 199)}…' : title,
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
-      'closed': false,
-      'project': 'TUCSON',
-      'projectSet': true,
-    });
-    await db.collection('messages').add({
-      'threadId': thread.id,
-      'role': 'operator',
-      'kind': 'turn',
-      'text': text,
-      'status': 'queued',
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-    return thread.id;
-  }
-
   /// Saves a canvas's view (not part of undo history).
   Future<void> saveView(String canvasId, {required double x, required double y, required double scale, double? pxPerHour}) =>
       _col(PlanCollections.canvases).doc(canvasId).update({

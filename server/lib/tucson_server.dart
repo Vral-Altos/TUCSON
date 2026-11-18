@@ -282,15 +282,19 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       }, required: ['canvas']): (a) => plan.deleteCanvas(_str(a, 'canvas'), reason: '${a['reason'] ?? ''}'),
       _tool('plan_place',
           'Puts nodes on a canvas (or moves them there). Without x/y each goes beside its parent there, or below '
-          'the rest; on a timescale x is a time (ms since epoch) for untimed nodes.',
+          'the rest; on a timescale x is a time (ms since epoch) for untimed nodes. w/h size a card (Flow, or '
+          'untimed on a timescale; 140–720 × 44–480 px); a card keeps its size otherwise.',
           {
             'canvas': Schema.string(),
             'nodeIds': Schema.list(items: Schema.string()),
             'x': Schema.num(),
             'y': Schema.num(),
+            'w': Schema.num(),
+            'h': Schema.num(),
             'reason': Schema.string(),
           }, required: ['canvas', 'nodeIds']): (a) => plan.place(_str(a, 'canvas'), _ids(a, 'nodeIds'),
-          x: (a['x'] as num?)?.toDouble(), y: (a['y'] as num?)?.toDouble(), reason: '${a['reason'] ?? ''}'),
+          x: (a['x'] as num?)?.toDouble(), y: (a['y'] as num?)?.toDouble(),
+          w: (a['w'] as num?)?.toDouble(), h: (a['h'] as num?)?.toDouble(), reason: '${a['reason'] ?? ''}'),
       _tool('plan_unplace', 'Takes nodes off a canvas (they stay in the plan).', {
         'canvas': Schema.string(),
         'nodeIds': Schema.list(items: Schema.string()),

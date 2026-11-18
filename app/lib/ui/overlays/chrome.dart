@@ -180,8 +180,17 @@ class _TabState extends State<_Tab> {
 
 /// Bottom left: whether edits are saved, and what needs attention.
 class StatusBar extends ConsumerWidget {
-  const StatusBar({super.key, required this.onNext, required this.onDecisions, required this.onHelp, required this.onTucson});
-  final VoidCallback onNext, onDecisions, onHelp, onTucson;
+  const StatusBar({
+    super.key,
+    required this.onNext,
+    required this.onDecisions,
+    required this.onHelp,
+    required this.onTucson,
+    required this.onChat,
+    this.chatOpen = false,
+  });
+  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat;
+  final bool chatOpen;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -222,8 +231,41 @@ class StatusBar extends ConsumerWidget {
         if (a.overdue.isNotEmpty) ...[const SizedBox(width: 8), link('${a.overdue.length} overdue', p.danger, onNext)],
         if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', p.warning, onDecisions)],
         const SizedBox(width: 8),
+        _ChatButton(onTap: onChat, open: chatOpen),
+        const SizedBox(width: 4),
         link('?', p.muted, onHelp),
       ]),
+    );
+  }
+}
+
+/// Opens the chat; shows when TUCSON is working on a message.
+class _ChatButton extends ConsumerWidget {
+  const _ChatButton({required this.onTap, required this.open});
+  final VoidCallback onTap;
+  final bool open;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    return Tooltip(
+      message: open ? 'Close the chat (Esc)' : 'Chat with TUCSON (C)',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: open ? p.accent.withValues(alpha: 0.16) : null,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.forum_outlined, size: 13, color: p.accent),
+            const SizedBox(width: 5),
+            Text('Chat', style: TextStyle(fontSize: 11.5, color: p.accent, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -276,6 +318,10 @@ class HelpSheet extends StatelessWidget {
       ('⌘-drag (timescale)', 'Draw a time block'),
       ('Right-click', 'Add a node of any kind'),
     ]),
+    ('TUCSON', [
+      ('C', 'Chat with TUCSON (it sees the canvas and your selection)'),
+      ('⌘K → TUCSON', 'Its edits; ↵ reverts one'),
+    ]),
     ('Quick entry', [
       ('#task #ms #p #d …', 'Kind (goal, project, milestone, feature, task, subtask, session, event, decision, note)'),
       ('@fri @14:30 @9-11am', 'When'),
@@ -292,6 +338,8 @@ class HelpSheet extends StatelessWidget {
       ('Y · K (link)', 'Take branch · cycle link kind'),
       ('⌘D · ⌫', 'Duplicate · delete'),
       ('Arrows', 'Nudge (timescale: by the snap step)'),
+      ('Drag a grip', "Resize a card (⌘ for free); a bar's ends are its start and end"),
+      ('Double-click a grip', "A card back to its kind's size"),
       ('⌘Z · ⌘⇧Z', 'Undo · redo'),
     ]),
     ('Move around', [

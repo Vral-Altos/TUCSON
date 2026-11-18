@@ -77,6 +77,27 @@ void main() {
       expect(autoPosition(data, 'empty'), (x: 0.0, y: 0.0));
     });
 
+    test('a card keeps its size when moved, duplicated or auto-placed beside', () {
+      final data = PlanData(nodes: {
+        'p': const PlanNode(id: 'p', kind: NodeKind.project, title: 'P'),
+      }, placements: {
+        'k__p': const Placement(canvasId: 'k', nodeId: 'p', x: 0, y: 0, w: 400, h: 120),
+      });
+      var i = 0;
+      final edits = PlanEdits(data, (_) => 'n${i++}', clock: () => DateTime(2026, 11, 18));
+      final moved = edits.move(placements: [const Placement(canvasId: 'k', nodeId: 'p', x: 50, y: 60)]);
+      expect(moved.writes.single.after, {'canvasId': 'k', 'nodeId': 'p', 'x': 50.0, 'y': 60.0, 'w': 400.0, 'h': 120.0});
+      final resized = edits.resize('k', 'p', w: 300, h: 120);
+      expect(resized.writes.single.after!['w'], 300.0);
+      expect(resized.inverse.writes.single.after!['w'], 400.0);
+      expect(edits.resize('k', 'p', w: 400, h: 120).writes, isEmpty);
+      expect(edits.resize('k', 'p').writes.single.after!.containsKey('w'), isFalse); // back to the default
+      final (dup, _) = edits.duplicate({'p'}, 'k');
+      expect(dup.writes.firstWhere((w) => w.collection == PlanCollections.placements).after!['w'], 400.0);
+      expect(autoPosition(data, 'k', parentId: 'p').x, 472.0); // 400 + 72
+      expect(Placement.fromFields(moved.writes.single.after!).h, 120.0);
+    });
+
     test('unknown or missing values fall back instead of throwing', () {
       final node = PlanNode.fromFields('x', {'kind': 'bogus', 'priority': 9, 'startAt': '2026-11-18T10:00:00'});
       expect(node.kind, NodeKind.task);

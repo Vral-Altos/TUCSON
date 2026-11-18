@@ -91,6 +91,13 @@ class NodeCard extends StatelessWidget {
   Widget _card(Palette p, Color hue) {
     final big = node.kind == NodeKind.goal || node.kind == NodeKind.project;
     final dashed = flags.contingent && !flags.offPath;
+    // A card made taller than its kind's size: the title wraps, then the
+    // notes show under the meta line.
+    final room = size.height - cardSize(node.kind).height;
+    final hasNotes = node.notes.trim().isNotEmpty;
+    final lineH = big ? 18.0 : 15.6;
+    final titleLines = room < lineH ? 1 : (hasNotes ? 2 : (1 + room ~/ lineH).clamp(1, 8));
+    final showNotes = hasNotes && room - (titleLines - 1) * lineH >= 22;
     final body = Container(
       decoration: BoxDecoration(
         color: p.surface,
@@ -102,29 +109,42 @@ class NodeCard extends StatelessWidget {
       child: Stack(
         children: [
           Positioned(left: 0, top: 0, bottom: 0, width: 3, child: ColoredBox(color: hue)),
-          Padding(
-            padding: EdgeInsets.fromLTRB(13, big ? 11 : 9, 11, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    _statusIcon(p, hue, big ? 16 : 14),
-                    const SizedBox(width: 7),
+          Positioned.fill(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(13, big ? 11 : 9, 11, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: titleLines > 1 ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+                    children: [
+                      _statusIcon(p, hue, big ? 16 : 14),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          node.title.isEmpty ? 'Untitled' : node.title,
+                          maxLines: titleLines,
+                          overflow: TextOverflow.ellipsis,
+                          style: _title(p, big ? 15 : 13, weight: big ? FontWeight.w700 : FontWeight.w600),
+                        ),
+                      ),
+                      if (node.priority > 0) _priority(p),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  _meta(p, hue),
+                  if (showNotes) ...[
+                    const SizedBox(height: 7),
                     Expanded(
                       child: Text(
-                        node.title.isEmpty ? 'Untitled' : node.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: _title(p, big ? 15 : 13, weight: big ? FontWeight.w700 : FontWeight.w600),
+                        node.notes.trim(),
+                        overflow: TextOverflow.fade,
+                        style: TextStyle(fontSize: 11.5, color: p.muted, height: 1.35),
                       ),
                     ),
-                    if (node.priority > 0) _priority(p),
                   ],
-                ),
-                const SizedBox(height: 5),
-                _meta(p, hue),
-              ],
+                ],
+              ),
             ),
           ),
           if (flags.progress != null && flags.progress!.total > 0)

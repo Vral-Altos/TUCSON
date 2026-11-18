@@ -1,3 +1,4 @@
+import 'package:chat_mesh/chat_mesh.dart' show chatRepositoryProvider;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
@@ -6,6 +7,7 @@ import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
+import 'chat.dart' show tucsonFolder;
 
 /// The details of the one selected node or link, beside the canvas. Every
 /// field saves on Enter or when it loses focus; Esc in a field restores it.
@@ -745,7 +747,13 @@ class _AskTucsonState extends ConsumerState<_AskTucson> {
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
-      final thread = await repo.ask(title: 'Calendar: ${widget.node.title}', text: requestFor(widget.node));
+      final thread = await repo.startThread(
+        agent: 'tucson',
+        folder: tucsonFolder,
+        folderSet: true,
+        title: 'Calendar: ${widget.node.title}',
+        text: requestFor(widget.node),
+      );
       // Follow the conversation in the chat; approve the proposal in the Console.
       ref.read(chatThreadProvider.notifier).open(thread);
       ref.read(chatOpenProvider.notifier).set(true);

@@ -20,7 +20,7 @@ Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
   final db = FakeFirebaseFirestore();
   await seed?.call(db);
   await tester.pumpWidget(ProviderScope(
-    overrides: [firestoreProvider.overrideWithValue(db)],
+    overrides: [firestoreProvider.overrideWithValue(db), ...tucsonChatOverrides],
     child: const TucsonApp(home: Workspace()),
   ));
   for (var i = 0; i < 6; i++) {
@@ -171,7 +171,7 @@ void main() {
     await tester.tap(find.text('Propose to Calendar'));
     await settle(tester);
     final threads = await docs(db, 'threads');
-    expect((threads.single['agent'], threads.single['title'], threads.single['closed']), ('tucson', 'Calendar: Deep work', false));
+    expect((threads.single['agent'], threads.single['title'], threads.single['closed'], threads.single['folder']), ('tucson', 'Calendar: Deep work', false, 'area/mission-control'));
     final message = (await docs(db, 'messages')).single;
     expect((message['threadId'], message['role'], message['kind'], message['status']), (threads.single['id'], 'operator', 'turn', 'queued'));
     expect(message['text'], allOf(contains('n1'), contains('tucsonNode'), contains('Thu 19 Nov 14:00–16:00')));
@@ -258,47 +258,49 @@ void main() {
     await settle(tester);
     expect(find.text('Ask TUCSON'), findsOneWidget);
     expect(find.text('Plan · 1 selected'), findsOneWidget);
-    await tester.enterText(find.byKey(const ValueKey('chat-input')), 'Break this down');
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    final input = find.descendant(of: find.byType(ChatPanel), matching: find.byType(TextField));
+    await tester.enterText(input, 'Break this down');
+    await settle(tester);
+    await tester.tap(find.descendant(of: find.byType(ChatPanel), matching: find.byTooltip('Send')));
     await settle(tester);
 
     final thread = (await docs(db, 'threads')).single;
-    expect((thread['agent'], thread['title'], thread['project']), ('tucson', 'Break this down', 'TUCSON'));
+    expect((thread['agent'], thread['title'], thread['folder'], thread['folderSet']), ('tucson', 'Break this down', 'area/mission-control', true));
     final sent = (await docs(db, 'messages')).single;
     expect((sent['threadId'], sent['role'], sent['kind'], sent['status']), (thread['id'], 'operator', 'turn', 'queued'));
     expect(sent['text'], allOf(startsWith('Break this down'), contains('canvas "Plan" (flow, id k)'), contains('task "Write spec" (id n1)')));
-    // The bubble shows what was typed; the context is a chip.
-    expect(find.text('Break this down'), findsWidgets);
+    // The bubble shows what was typed; the context is a chip, not text.
+    expect(find.text('Break this down', findRichText: true), findsNWidgets(2)); // the bubble and the header
     expect(find.textContaining('TUCSON app context'), findsNothing);
-    expect(find.text('Waiting for TUCSON…'), findsOneWidget);
-    expect(find.text('Plan · 1 selected'), findsNWidgets(2)); // the composer and the sent message's chip
-    expect(OperatorMessage.contextSummary('canvas "Plan" (flow, id k); selected: task "A" (id a), task "B" (id b) and 3 more'),
-        'Plan · 5 selected');
+    expect(find.text('Plan · 1 selected'), findsNWidgets(2)); // the composer's chip and the sent message's
+    expect(find.textContaining('Waking the cloud runner'), findsOneWidget);
+    expect(tucsonContextSummary('canvas "Plan" (flow, id k); selected: task "A" (id a), task "B" (id b) and 3 more'), 'Plan · 5 selected');
 
     // The worker takes it and streams progress; Stop asks it to end the turn.
     await db.collection('messages').doc(sent['id'] as String)
-        .update({'status': 'running', 'partial': 'Splitting it into', 'activity': 'plan_overview'});
+        .update({'status': 'running', 'partial': 'Splitting it into', 'activity': 'plan_overview', 'claimedBy': 'mac'});
     await settle(tester);
-    expect(find.text('plan_overview'), findsOneWidget);
+    expect(find.textContaining('plan_overview'), findsOneWidget);
     await tester.tap(find.text('Stop'));
     await settle(tester);
     expect((await db.collection('messages').doc(sent['id'] as String).get()).data()!['cancelRequested'], isTrue);
 
-    // Its reply (Markdown) lands under the message.
+    // Its reply (Markdown) lands under the message, in place of the progress.
     await db.collection('messages').doc(sent['id'] as String).update({'status': 'done'});
     await db.collection('messages').add({
       'threadId': thread['id'], 'role': 'agent', 'agent': 'tucson', 'text': 'Added **3 tasks** under it.',
       'createdAt': DateTime.now().add(const Duration(seconds: 1)),
     });
     await settle(tester);
-    expect(find.textContaining('3 tasks'), findsOneWidget);
-    expect(find.text('Waiting for TUCSON…'), findsNothing);
+    expect(find.textContaining('3 tasks', findRichText: true), findsOneWidget);
+    expect(find.textContaining('plan_overview'), findsNothing);
 
     // Esc in the input closes it.
+    await tester.tap(input);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await settle(tester);
     expect(find.text('Ask TUCSON'), findsNothing);
-    expect(find.byKey(const ValueKey('chat-input')), findsNothing);
+    expect(find.byType(ChatPanel), findsNothing);
     await unmount(tester);
   });
 }

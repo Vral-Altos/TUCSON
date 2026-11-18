@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:plan_core/plan_core.dart';
 
-import 'chat.dart';
+import 'package:chat_mesh/chat_mesh.dart';
 import 'plan_repository.dart';
 import 'prefs.dart';
 
@@ -46,21 +46,29 @@ final calendarSyncProvider = StreamProvider<Map<String, Object?>?>((ref) {
   return repo == null ? Stream.value(null) : repo.watchCalendarSync();
 });
 
-/// TUCSON's recent edits to the plan.
-final chatRepositoryProvider = Provider<ChatRepository?>((ref) {
-  final db = ref.watch(firestoreProvider);
-  return db == null ? null : ChatRepository(db);
-});
+/// The chat (meshes/chat_mesh) on the platform database, as TUCSON: put
+/// in every ProviderScope that shows the chat panel (main, tests).
+final tucsonChatOverrides = [
+  chatRepositoryProvider.overrideWith((ref) {
+    final db = ref.watch(firestoreProvider);
+    return db == null ? null : ChatRepository(db, source: 'tucson');
+  }),
+  appContextSummaryProvider.overrideWithValue(tucsonContextSummary),
+];
 
-/// TUCSON's conversations (the Console's), most recent first.
+/// `Plan · 2 selected` for TUCSON's context line (the sent message's chip).
+String tucsonContextSummary(String line) {
+  final canvas = RegExp(r'canvas "([^"]*)"').firstMatch(line)?.group(1) ?? 'canvas';
+  final ids = RegExp(r'\(id [^)]+\)').allMatches(line).length;
+  final more = int.tryParse(RegExp(r'and (\d+) more').firstMatch(line)?.group(1) ?? '') ?? 0;
+  final n = ids + more;
+  return n <= 0 ? canvas : '$canvas · $n selected';
+}
+
+/// TUCSON's conversations (Genie's Mission Control), most recent first.
 final tucsonThreadsProvider = StreamProvider<List<ChatThread>>((ref) {
   final repo = ref.watch(chatRepositoryProvider);
-  return repo == null ? Stream.value(const []) : repo.watchThreads();
-});
-
-final chatMessagesProvider = StreamProvider.family<List<ChatMessage>, String>((ref, threadId) {
-  final repo = ref.watch(chatRepositoryProvider);
-  return repo == null ? Stream.value(const []) : repo.watchMessages(threadId);
+  return repo == null ? Stream.value(const []) : repo.threadsOf('tucson');
 });
 
 /// The chat overlay: open or not, and which conversation (null: the most

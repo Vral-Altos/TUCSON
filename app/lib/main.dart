@@ -21,6 +21,7 @@ Future<void> main() async {
       overrides: [
         firebaseAuthProvider.overrideWithValue(firebase?.auth),
         firestoreProvider.overrideWithValue(firebase?.db),
+        ...tucsonChatOverrides,
       ],
       child: const TucsonApp(),
     ),

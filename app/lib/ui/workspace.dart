@@ -138,7 +138,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   void _openChat() {
     setState(() => _palette = null);
     if (ref.read(chatOpenProvider)) {
-      _chatKey.currentState?.inputFocus.requestFocus();
+      _chatKey.currentState?.focusInput();
     } else {
       ref.read(chatOpenProvider.notifier).set(true);
     }

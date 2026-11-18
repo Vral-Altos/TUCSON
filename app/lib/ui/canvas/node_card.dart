@@ -224,7 +224,7 @@ class NodeCard extends StatelessWidget {
       children: [
         Positioned.fill(child: dashed ? CustomPaint(foregroundPainter: _DashedBorder(p.warning, 7), child: bar) : bar),
         // Too narrow for its title: the title sits to its right.
-        if (narrow)
+        if (narrow && w > 4)
           Positioned(
             left: w + 6,
             top: 0,

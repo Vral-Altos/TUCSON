@@ -173,18 +173,23 @@ Map<String, double> packLanes({
   double top = 0,
   double gap = 6,
 }) {
-  final taken = [...fixed];
+  // Items go in start order, so a lane is free for an item when its last
+  // packed item ends before the item starts: one number per lane. Placed
+  // boxes (few) are checked directly.
+  final laneRight = <double>[];
   final result = <String, double>{};
   final order = items.entries.toList()..sort((a, b) => a.value.left.compareTo(b.value.left));
   for (final MapEntry(key: id, value: span) in order) {
+    final width = math.max(span.right - span.left, 1.0);
     for (var lane = 0; ; lane++) {
+      if (lane == laneRight.length) laneRight.add(double.negativeInfinity);
+      if (laneRight[lane] + gap > span.left) continue;
       final y = top + lane * laneHeight;
-      final box = Box(span.left, y, math.max(span.right - span.left, 1), itemHeight);
-      if (!taken.any((t) => t.overlaps(box, gap: gap))) {
-        taken.add(box);
-        result[id] = y;
-        break;
-      }
+      final box = Box(span.left, y, width, itemHeight);
+      if (fixed.any((t) => t.overlaps(box, gap: gap))) continue;
+      laneRight[lane] = span.left + width;
+      result[id] = y;
+      break;
     }
   }
   return result;

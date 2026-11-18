@@ -166,7 +166,16 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     super.dispose();
   }
 
+  /// Node widgets exist only for this world rect (the view plus a margin);
+  /// leaving it rebuilds. Null until the canvas has a size.
+  Rect? _window;
+
   void _onView() {
+    if (mounted && !view.size.isEmpty) {
+      final vis = view.visibleWorld;
+      final w = _window;
+      if (w == null || !w.contains(vis.topLeft) || !w.contains(vis.bottomRight)) setState(() {});
+    }
     if (view.timeEpoch != _layoutEpoch) {
       // The time scale changed: bars change width, so lay out and rebuild.
       _layoutEpoch = view.timeEpoch;
@@ -1205,7 +1214,16 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final nodesOnCanvas = l.order;
     _cards.removeWhere((id, _) => !l.boxes.containsKey(id));
     final dragging = _drag is _MoveDrag ? (_drag as _MoveDrag).ids : const <String>{};
-    final paintOrder = [...nodesOnCanvas.where((id) => !dragging.contains(id)), ...nodesOnCanvas.where(dragging.contains)];
+    // Widgets only near the view (a calendar can bring hundreds of events).
+    final vis = view.size.isEmpty ? null : view.visibleWorld;
+    _window = vis?.inflate(math.max(vis.width, vis.height));
+    bool near(String id) {
+      if (_window == null || dragging.contains(id)) return true;
+      final r = l.boxes[id]!.rect;
+      return _window!.overlaps(Rect.fromLTWH(r.left, r.top, r.width + 230, r.height));
+    }
+    final shown = nodesOnCanvas.where(near);
+    final paintOrder = [...shown.where((id) => !dragging.contains(id)), ...shown.where(dragging.contains)];
     final children = [
       for (final id in paintOrder) _card(_nodeOverrides[id] ?? data.nodes[id]!, l.boxes[id]!, analysis),
     ];

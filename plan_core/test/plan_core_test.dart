@@ -336,5 +336,13 @@ void main() {
       );
       expect(lanes, {'a': 50, 'c': 100, 'b': 0});
     });
+
+    test('lane packing stays fast for a calendar\'s worth of events', () {
+      final items = {for (var i = 0; i < 2000; i++) 'e$i': (left: i * 37.0, right: i * 37.0 + 120)};
+      final sw = Stopwatch()..start();
+      final lanes = packLanes(fixed: const [], items: items, laneHeight: 48, itemHeight: 40);
+      expect(sw.elapsedMilliseconds, lessThan(200));
+      expect(lanes.values.toSet().length, 4); // 120 px wide, every 37 px: four lanes
+    });
   });
 }

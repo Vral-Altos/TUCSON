@@ -106,7 +106,8 @@ class CanvasLayout {
             if (!placements.containsKey(n.id) && node(n.id)!.isTimed) n.id: bar(node(n.id)!, 0),
         };
         // A bar too narrow for its title shows it to the right: keep that clear too.
-        double reach(String id, Rect r) => r.width < 90 && shapeOf(node(id)!) == NodeShape.bar
+        // (Hairline bars, zoomed far out, show no title and need no room for one.)
+        double reach(String id, Rect r) => r.width < 90 && r.width > 4 && shapeOf(node(id)!) == NodeShape.bar
             ? r.right + 12 + (node(id)!.title.length * 6.5).clamp(40, 220)
             : r.right;
         final lanes = packLanes(

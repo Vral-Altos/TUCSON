@@ -378,7 +378,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       // Continue from the node just made; the plan may not show it yet.
       final made = PlanNode(id: id, kind: kind, title: q.title, startAt: start, endAt: end);
       final world = isTimescale && start != null
-          ? Rect.fromLTWH(view.time.xOf(start), e.world.dy, end == null ? pointWidth : view.time.widthOf(end.difference(start)), barHeight)
+          ? Rect.fromLTWH(view.time.xOf(start), e.world.dy, end == null ? pointWidthFor(q.title) : view.time.widthOf(end.difference(start)), barHeight)
           : Rect.fromLTWH(e.world.dx, y, size.width, size.height);
       // At once, so the editor never loses focus between nodes.
       if (next == Continuation.child) {
@@ -1220,7 +1220,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     bool near(String id) {
       if (_window == null || dragging.contains(id)) return true;
       final r = l.boxes[id]!.rect;
-      return _window!.overlaps(Rect.fromLTWH(r.left, r.top, r.width + 230, r.height));
+      return _window!.overlaps(r);
     }
     final shown = nodesOnCanvas.where(near);
     final paintOrder = [...shown.where((id) => !dragging.contains(id)), ...shown.where(dragging.contains)];
@@ -1274,6 +1274,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               children: children,
             ),
           ),
+          if (isTimescale)
+            IgnorePointer(
+              child: CustomPaint(
+                painter: StickyLabelsPainter(view: view, layout: layout, nodes: data.nodes, analysis: analysis, palette: p),
+              ),
+            ),
           IgnorePointer(
             child: CustomPaint(
               painter: InteractionPainter(
@@ -1458,8 +1464,7 @@ class _NodesDelegate extends FlowDelegate {
     for (var i = 0; i < ids.length; i++) {
       final b = boxes[ids[i]];
       if (b == null) continue;
-      // Bars can carry their title to the right, so allow for it.
-      final r = view.rectToScreen(b.shape == NodeShape.bar ? Rect.fromLTWH(b.rect.left, b.rect.top, b.rect.width + 230, b.rect.height) : b.rect);
+      final r = view.rectToScreen(b.rect);
       if (!r.overlaps(screen)) continue;
       context.paintChild(i, transform: Matrix4.identity()
         ..translateByDouble(r.left, r.top, 0, 1)

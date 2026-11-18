@@ -19,7 +19,12 @@ One fullscreen canvas, a few overlays, nothing else. Desktop edits; below
   `1100 1200 1300` to alternate hours to days `21 TUE` to weeks as you zoom
   (LH2 §2.2.3). ⌘-scroll or pinch stretches time; text stays the same size.
   Dependencies scheduled out of order are drawn red. Every timed node shows
-  here (lanes packed automatically) until you place it.
+  here until you place it, in rows packed **by time** (items share a row
+  only when their times don't overlap), so zooming never moves anything up
+  or down. Titles are always inside their shape: a short bar fades its
+  title at its edge, a bar starting off screen keeps its title pinned to the
+  left edge, and a milestone is a pill (diamond on its moment, title inside)
+  that shrinks to its diamond rather than run into its neighbour.
 
 A node exists once; canvases show it through placements. Tabs (bottom left)
 hold any number of canvases; each remembers its view.
@@ -99,7 +104,8 @@ undo applies its inverse (`lib/data/plan_repository.dart`, `plan_edits.dart`).
 
 `lib/ui/canvas/plan_canvas.dart`: the grid, links and pointer feedback are
 painters that repaint on view changes; nodes are widgets in a `Flow` that
-paints only those in view with the view's transform. Panning and zooming
+paints only those in view with the view's transform; on the timescale a
+painter pins the titles of bars cut off at the left edge. Panning and zooming
 rebuild nothing; hit-testing runs against the layout. Cards rebuild only when
 their node or its derived state changes.
 

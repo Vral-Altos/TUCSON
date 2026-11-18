@@ -4,20 +4,23 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:plan_core/plan_core.dart';
 
+import '../format.dart';
 import '../theme.dart';
 import 'layout.dart';
+import 'node_card.dart';
 import 'view.dart';
 
 /// Laid-out text, cached by content and style (labels repaint every frame).
 class _TextCache {
-  final _cache = <(String, double, int, FontWeight, double), TextPainter>{};
+  final _cache = <(String, double, int, FontWeight, double, double), TextPainter>{};
 
-  TextPainter get(String text, double size, Color color, {FontWeight weight = FontWeight.w500, double maxWidth = 260}) {
-    final key = (text, size, color.toARGB32(), weight, maxWidth);
+  TextPainter get(String text, double size, Color color,
+      {FontWeight weight = FontWeight.w500, double maxWidth = 260, double spacing = 0.2}) {
+    final key = (text, size, color.toARGB32(), weight, maxWidth, spacing);
     return _cache.putIfAbsent(key, () {
       if (_cache.length > 600) _cache.clear();
       return TextPainter(
-        text: TextSpan(text: text, style: TextStyle(fontSize: size, color: color, fontWeight: weight, letterSpacing: 0.2, fontFamily: labelFontFamily)),
+        text: TextSpan(text: text, style: TextStyle(fontSize: size, color: color, fontWeight: weight, letterSpacing: spacing, fontFamily: labelFontFamily)),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
@@ -434,4 +437,54 @@ class InteractionPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(InteractionPainter old) => old.palette != palette || old.readOnly != readOnly;
+}
+
+/// Keeps a timescale bar's title readable when the bar starts off the left
+/// edge of the screen: the title (and time) ride along that edge, inside the
+/// bar, as in a calendar. Drawn over the bar in its own fill colour.
+class StickyLabelsPainter extends CustomPainter {
+  StickyLabelsPainter({required this.view, required this.layout, required this.nodes, required this.analysis, required this.palette})
+    : super(repaint: Listenable.merge([view, layout]));
+
+  final CanvasView view;
+  final ValueNotifier<CanvasLayout> layout;
+  final Map<String, PlanNode> nodes;
+  final PlanAnalysis analysis;
+  final Palette palette;
+
+  static const _inset = 9.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = palette;
+    canvas.clipRect(Offset.zero & size);
+    for (final b in layout.value.boxes.values) {
+      if (b.shape != NodeShape.bar) continue;
+      final r = view.rectToScreen(b.rect);
+      if (r.left >= 0 || r.right < 22 || r.bottom < 0 || r.top > size.height) continue;
+      final n = nodes[b.id];
+      if (n == null) continue;
+      final o = NodeCard.opacityOf(n, NodeFlags.of(n.id, analysis));
+      final hue = p.kind(n.kind);
+      final fill = Color.lerp(p.canvas, NodeCard.barFill(p, hue), o)!;
+      final ink = Color.lerp(p.canvas, p.text, o)!;
+      final muted = Color.lerp(p.canvas, p.muted, o)!;
+      // Whole steps, so a slow pan reuses laid-out text.
+      final room = ((r.right - _inset - 6) / 8).floorToDouble() * 8;
+      if (room < 16) continue;
+      final title = _text.get(n.title.isEmpty ? 'Untitled' : n.title, 12, ink,
+          weight: FontWeight.w600, maxWidth: room, spacing: 0);
+      final time = r.right >= 72
+          ? _text.get(formatSpan(n.startAt!, n.endAt, withDay: false), 10, muted, weight: FontWeight.w400, maxWidth: room, spacing: 0)
+          : null;
+      // Cover whatever of the bar's own label is still on screen.
+      final cover = math.min(r.right - 1, _inset + math.max(title.width, time?.width ?? 0) + 8);
+      canvas.drawRect(Rect.fromLTRB(0, r.top + 1, cover, r.bottom - 1), Paint()..color = fill);
+      title.paint(canvas, Offset(_inset, r.top + 5));
+      time?.paint(canvas, Offset(_inset, r.top + 5 + 14.4 + 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(StickyLabelsPainter old) => old.nodes != nodes || old.analysis != analysis || old.palette != palette;
 }

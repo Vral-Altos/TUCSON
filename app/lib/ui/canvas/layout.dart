@@ -14,7 +14,15 @@ Size cardSize(NodeKind k) => switch (k) {
 /// Timescale bars.
 const double barHeight = 40;
 const double laneHeight = 48;
-const double pointWidth = 200; // a milestone's diamond plus its label
+
+/// A milestone's pill (diamond and title inside), sized to its title.
+double pointWidthFor(String title) => (pointInset + 16 + 6 + 12 + (title.isEmpty ? 8 : title.length) * 6.6).clamp(64, 220).toDouble();
+
+/// The narrowest a crowded milestone pill gets: just the diamond.
+const double pointMinWidth = 28;
+
+/// Pill edge to diamond: the diamond's centre sits on the moment.
+const double pointInset = 6;
 
 enum NodeShape { card, bar, point }
 
@@ -27,7 +35,7 @@ class NodeBox {
   final NodeShape shape;
 
   /// Where links attach: a point's diamond, otherwise the rect.
-  Rect get anchorRect => shape == NodeShape.point ? Rect.fromLTWH(rect.left, rect.top, 16, rect.height) : rect;
+  Rect get anchorRect => shape == NodeShape.point ? Rect.fromLTWH(rect.left + pointInset, rect.top, 16, rect.height) : rect;
 }
 
 /// Every visible node's box on one canvas, in paint order.
@@ -80,47 +88,55 @@ class CanvasLayout {
       }
     } else {
       final scale = TimeScale(pxPerHour);
+      NodeShape shapeOf(PlanNode n) => n.kind.isPoint || n.endAt == null ? NodeShape.point : NodeShape.bar;
       Rect bar(PlanNode n, double y) {
-        if (n.kind.isPoint || n.endAt == null) {
-          return Rect.fromLTWH(scale.xOf(n.startAt!) - 8, y, pointWidth, barHeight);
+        if (shapeOf(n) == NodeShape.point) {
+          return Rect.fromLTWH(scale.xOf(n.startAt!) - pointInset - 8, y, pointWidthFor(n.title), barHeight);
         }
         final w = scale.widthOf(n.endAt!.difference(n.startAt!));
         return Rect.fromLTWH(scale.xOf(n.startAt!), y, w < 4 ? 4 : w, barHeight);
       }
 
-      NodeShape shapeOf(PlanNode n) => n.kind.isPoint || n.endAt == null ? NodeShape.point : NodeShape.bar;
+      // Rows are packed by time, not by pixels, so zooming never moves a node
+      // up or down: two items share a row exactly when their times don't
+      // overlap, at every zoom. Labels live inside the shapes, so nothing
+      // needs room beside them.
+      double ms(DateTime t) => t.millisecondsSinceEpoch.toDouble();
+      ({double left, double right}) span(PlanNode n) =>
+          (left: ms(n.startAt!), right: shapeOf(n) == NodeShape.point ? ms(n.startAt!) + 1 : ms(n.endAt!));
 
+      final fixed = <Box>[];
       for (final p in placements.values) {
         final n = node(p.nodeId);
         if (n == null) continue;
         if (n.isTimed) {
           boxes[n.id] = NodeBox(n.id, bar(n, p.y), shapeOf(n));
+          final s = span(n);
+          fixed.add(Box(s.left, p.y, s.right - s.left, barHeight));
         } else {
           final x = scale.xOf(DateTime.fromMillisecondsSinceEpoch(p.x.round()));
-          boxes[n.id] = NodeBox(n.id, Offset(x, p.y) & cardSize(n.kind), NodeShape.card);
+          final size = cardSize(n.kind);
+          boxes[n.id] = NodeBox(n.id, Offset(x, p.y) & size, NodeShape.card);
+          fixed.add(Box(p.x, p.y, size.width / pxPerHour * 3600000, size.height));
         }
       }
       if (canvas.showAllTimed) {
-        final loose = {
+        final loose = [
           for (final n in data.nodes.values)
-            if (!placements.containsKey(n.id) && node(n.id)!.isTimed) n.id: bar(node(n.id)!, 0),
-        };
-        // A bar too narrow for its title shows it to the right: keep that clear too.
-        // (Hairline bars, zoomed far out, show no title and need no room for one.)
-        double reach(String id, Rect r) => r.width < 90 && r.width > 4 && shapeOf(node(id)!) == NodeShape.bar
-            ? r.right + 12 + (node(id)!.title.length * 6.5).clamp(40, 220)
-            : r.right;
+            if (!placements.containsKey(n.id) && node(n.id)!.isTimed) node(n.id)!,
+        ];
         final lanes = packLanes(
-          fixed: [for (final b in boxes.values) Box(b.rect.left, b.rect.top, reach(b.id, b.rect) - b.rect.left, b.rect.height)],
-          items: {for (final e in loose.entries) e.key: (left: e.value.left, right: reach(e.key, e.value))},
+          fixed: fixed,
+          items: {for (final n in loose) n.id: span(n)},
           laneHeight: laneHeight,
           itemHeight: barHeight,
+          gap: 0,
         );
-        for (final e in loose.entries) {
-          final n = node(e.key)!;
-          boxes[e.key] = NodeBox(e.key, e.value.translate(0, lanes[e.key]!), shapeOf(n));
+        for (final n in loose) {
+          boxes[n.id] = NodeBox(n.id, bar(n, lanes[n.id]!), shapeOf(n));
         }
       }
+      _fitPoints(boxes);
     }
 
     final order = boxes.keys.toList()
@@ -130,6 +146,38 @@ class CanvasLayout {
         return c != 0 ? c : a.compareTo(b);
       });
     return CanvasLayout(boxes, order);
+  }
+
+  /// A milestone pill shrinks (down to its diamond) rather than run into the
+  /// next thing in its row; its title is clipped inside it.
+  static void _fitPoints(Map<String, NodeBox> boxes) {
+    final points = [for (final b in boxes.values) if (b.shape == NodeShape.point) b];
+    if (points.isEmpty) return;
+    final rows = <double, List<double>>{};
+    for (final b in boxes.values) {
+      (rows[b.rect.top] ??= []).add(b.rect.left);
+    }
+    for (final lefts in rows.values) {
+      lefts.sort();
+    }
+    for (final p in points) {
+      final lefts = rows[p.rect.top]!;
+      var lo = 0, hi = lefts.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (lefts[mid] <= p.rect.left) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      if (lo == lefts.length) continue;
+      final room = lefts[lo] - p.rect.left - 4;
+      if (room < p.rect.width) {
+        final w = room < pointMinWidth ? pointMinWidth : room;
+        boxes[p.id] = NodeBox(p.id, Rect.fromLTWH(p.rect.left, p.rect.top, w, p.rect.height), NodeShape.point);
+      }
+    }
   }
 }
 

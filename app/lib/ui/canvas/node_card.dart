@@ -62,8 +62,7 @@ class NodeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final hue = p.kind(node.kind);
-    final closed = node.status.isClosed;
-    final opacity = flags.offPath ? 0.32 : (node.status == NodeStatus.dropped ? 0.4 : (closed ? 0.62 : 1.0));
+    final opacity = opacityOf(node, flags);
     final child = switch (shape) {
       NodeShape.point => _point(p, hue),
       NodeShape.bar => _bar(p, hue),
@@ -71,6 +70,14 @@ class NodeCard extends StatelessWidget {
     };
     return SizedBox.fromSize(size: size, child: Opacity(opacity: opacity, child: child));
   }
+
+  /// How faded a node is drawn: off plan, dropped, done.
+  static double opacityOf(PlanNode node, NodeFlags flags) => flags.offPath
+      ? 0.32
+      : (node.status == NodeStatus.dropped ? 0.4 : (node.status.isClosed ? 0.62 : 1.0));
+
+  /// A bar's (opaque) fill.
+  static Color barFill(Palette p, Color hue) => Color.alphaBlend(hue.withValues(alpha: p.dark ? 0.2 : 0.13), p.surface);
 
   TextStyle _title(Palette p, double size, {FontWeight weight = FontWeight.w600}) => TextStyle(
     fontSize: size,
@@ -178,97 +185,112 @@ class NodeCard extends StatelessWidget {
     );
   }
 
+  /// A bar spanning the node's time. Its title is always inside it, clipped
+  /// to the bar: a short bar shows what fits, a sliver shows only its colour.
   Widget _bar(Palette p, Color hue) {
     final w = size.width;
     final label = node.title.isEmpty ? 'Untitled' : node.title;
-    final narrow = w < 90;
     final dashed = flags.contingent && !flags.offPath;
+    final icon = node.status == NodeStatus.done || flags.blocked || node.isFromCalendar;
     final bar = Container(
       decoration: BoxDecoration(
-        color: Color.alphaBlend(hue.withValues(alpha: p.dark ? 0.2 : 0.13), p.surface),
-        borderRadius: BorderRadius.circular(7),
-        border: dashed ? null : Border.all(color: hue.withValues(alpha: flags.overdue ? 0 : 0.45)),
+        color: barFill(p, hue),
+        borderRadius: BorderRadius.circular(w < 14 ? 2 : 7),
+        border: dashed || w < 8 ? null : Border.all(color: hue.withValues(alpha: flags.overdue ? 0 : 0.45)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
-          Positioned(left: 0, top: 0, bottom: 0, width: 3, child: ColoredBox(color: hue)),
-          if (!narrow)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(9, 5, 6, 0),
+          Positioned(left: 0, top: 0, bottom: 0, width: w < 6 ? w : 3, child: ColoredBox(color: hue)),
+          if (w >= 22)
+            Positioned(
+              left: w < 40 ? 5 : 9,
+              right: w < 40 ? 2 : 6,
+              top: 5,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(children: [
-                    if (node.status == NodeStatus.done || flags.blocked || node.isFromCalendar) ...[
-                      _statusIcon(p, hue, 12),
-                      const SizedBox(width: 4),
-                    ],
-                    Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: _title(p, 12))),
+                    if (icon && w >= 64) ...[_statusIcon(p, hue, 12), const SizedBox(width: 4)],
+                    Expanded(
+                      child: Text(label,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: w < 64 ? TextOverflow.fade : TextOverflow.ellipsis,
+                          style: _title(p, 12)),
+                    ),
                   ]),
-                  const SizedBox(height: 2),
-                  Text(
-                    formatSpan(node.startAt!, node.endAt, withDay: false),
-                    maxLines: 1,
-                    overflow: TextOverflow.clip,
-                    style: TextStyle(fontSize: 10, color: p.muted, height: 1.1),
-                  ),
+                  if (w >= 72) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      formatSpan(node.startAt!, node.endAt, withDay: false),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.clip,
+                      style: TextStyle(fontSize: 10, color: p.muted, height: 1.1),
+                    ),
+                  ],
                 ],
               ),
             ),
         ],
       ),
     );
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Positioned.fill(child: dashed ? CustomPaint(foregroundPainter: _DashedBorder(p.warning, 7), child: bar) : bar),
-        // Too narrow for its title: the title sits to its right.
-        if (narrow && w > 4)
-          Positioned(
-            left: w + 6,
-            top: 0,
-            bottom: 0,
-            width: 220,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: _title(p, 12, weight: FontWeight.w500)),
-            ),
-          ),
-      ],
-    );
+    return dashed ? CustomPaint(foregroundPainter: _DashedBorder(p.warning, 7), child: bar) : bar;
   }
 
-  Widget _point(Palette p, Color hue) => Row(
-    children: [
-      SizedBox(
-        width: 16,
-        height: 16,
-        child: Transform.rotate(
-          angle: math.pi / 4,
-          child: Container(
-            margin: const EdgeInsets.all(2.5),
-            decoration: BoxDecoration(
-              color: node.status == NodeStatus.done ? p.success : hue,
-              borderRadius: BorderRadius.circular(2),
-              border: Border.all(color: p.surface, width: 1.5),
+  /// A milestone: a pill starting at its moment, the diamond (on the moment)
+  /// and its title inside. Crowded, it shrinks to the diamond.
+  Widget _point(Palette p, Color hue) {
+    final w = size.width;
+    final dashed = flags.contingent && !flags.offPath;
+    final pill = Container(
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(hue.withValues(alpha: p.dark ? 0.16 : 0.1), p.surface),
+        borderRadius: BorderRadius.circular(barHeight / 2),
+        border: dashed ? null : Border.all(color: hue.withValues(alpha: flags.overdue ? 0 : 0.45)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      padding: const EdgeInsets.only(left: pointInset),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: Transform.rotate(
+              angle: math.pi / 4,
+              child: Container(
+                margin: const EdgeInsets.all(2.5),
+                decoration: BoxDecoration(
+                  color: node.status == NodeStatus.done ? p.success : hue,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
             ),
           ),
-        ),
-      ),
-      const SizedBox(width: 6),
-      Expanded(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(node.title.isEmpty ? 'Untitled' : node.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: _title(p, 12)),
-            Text(formatTime(node.startAt!), style: TextStyle(fontSize: 10, color: p.muted, height: 1.2)),
+          if (w >= 40) ...[
+            const SizedBox(width: 6),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(node.title.isEmpty ? 'Untitled' : node.title,
+                      maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: _title(p, 12)),
+                  if (w >= 80)
+                    Text(formatTime(node.startAt!),
+                        maxLines: 1, softWrap: false, overflow: TextOverflow.clip,
+                        style: TextStyle(fontSize: 10, color: p.muted, height: 1.2)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
           ],
-        ),
+        ],
       ),
-    ],
-  );
+    );
+    return dashed ? CustomPaint(foregroundPainter: _DashedBorder(p.warning, barHeight / 2), child: pill) : pill;
+  }
 }
 
 class _DashedBorder extends CustomPainter {

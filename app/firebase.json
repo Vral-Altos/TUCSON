@@ -1,0 +1,25 @@
+{
+  "hosting": {
+    "site": "va-tucson",
+    "public": "build/web",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "headers": [
+      {
+        "//": "Flutter's file names are not versioned, so every file revalidates (ETags); otherwise a deploy shows stale code.",
+        "source": "**",
+        "headers": [
+          {"key": "Cache-Control", "value": "no-cache"},
+          {"key": "X-Frame-Options", "value": "DENY"},
+          {"key": "Referrer-Policy", "value": "no-referrer"},
+          {"key": "X-Content-Type-Options", "value": "nosniff"}
+        ]
+      }
+    ],
+    "rewrites": [{"source": "**", "destination": "/index.html"}]
+  },
+  "emulators": {
+    "auth": {"port": 9099},
+    "firestore": {"port": 8080},
+    "ui": {"enabled": false}
+  }
+}

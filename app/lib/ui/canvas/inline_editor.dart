@@ -1,0 +1,210 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:plan_core/plan_core.dart';
+
+import '../format.dart';
+import '../theme.dart';
+
+/// What to do after committing: nothing, or start the next node right away.
+enum Continuation { none, child, sibling }
+
+/// The one-line editor that creates and renames nodes in place. Quick-entry
+/// tokens (`#kind @time ~duration ^due !`) are parsed as you type and shown
+/// underneath, so a node is fully set up without leaving the keyboard.
+class InlineEditor extends StatefulWidget {
+  const InlineEditor({
+    super.key,
+    required this.initial,
+    required this.onSubmit,
+    required this.onCancel,
+    required this.now,
+    this.session = 0,
+    this.day,
+    this.kindHint,
+    this.fixedTime,
+    this.placeholder = 'Name it…',
+    this.parse = true,
+    this.width = 300,
+  });
+
+  final String initial;
+  final void Function(String text, Continuation next) onSubmit;
+  final VoidCallback onCancel;
+  final DateTime now;
+
+  /// A new session (the next node) resets the text but keeps the focus.
+  final int session;
+
+  /// The day a bare time falls on.
+  final DateTime? day;
+  final NodeKind? kindHint;
+
+  /// The time the node gets unless the text gives one (timescale creation).
+  final (DateTime, DateTime?)? fixedTime;
+  final String placeholder;
+
+  /// Parse quick-entry tokens (off for plain text, like a branch condition).
+  final bool parse;
+  final double width;
+
+  @override
+  State<InlineEditor> createState() => _InlineEditorState();
+}
+
+class _InlineEditorState extends State<InlineEditor> {
+  late final controller = TextEditingController(text: widget.initial)
+    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+  final focus = FocusNode();
+  bool _done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => focus.requestFocus());
+    focus.addListener(() {
+      // Clicking away commits (empty text cancels).
+      // ignore: avoid_print
+      if (!focus.hasFocus && !_done) _submit(Continuation.none);
+    });
+  }
+
+  @override
+  void didUpdateWidget(InlineEditor old) {
+    super.didUpdateWidget(old);
+    if (old.session != widget.session) {
+      _done = false;
+      if (widget.initial.isNotEmpty) {
+        controller.text = widget.initial;
+        controller.selection = TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+      }
+      if (!focus.hasFocus) focus.requestFocus();
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    focus.dispose();
+    super.dispose();
+  }
+
+  void _submit(Continuation next) {
+    if (_done) return;
+    final text = controller.text.trim();
+    if (text.isEmpty) {
+      _done = true;
+      widget.onCancel();
+      return;
+    }
+    if (next == Continuation.none || !widget.parse) {
+      _done = true;
+      widget.onSubmit(text, next);
+      return;
+    }
+    // On to the next node: clear now (not on the next frame) so no keystroke is lost.
+    controller.clear();
+    widget.onSubmit(text, next);
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final cmd = HardwareKeyboard.instance.isMetaPressed || HardwareKeyboard.instance.isControlPressed;
+    if (e.logicalKey == LogicalKeyboardKey.escape) {
+      _done = true;
+      widget.onCancel();
+      return KeyEventResult.handled;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.tab && widget.parse) {
+      _submit(Continuation.child);
+      return KeyEventResult.handled;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.enter && cmd && widget.parse) {
+      _submit(Continuation.sibling);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Material(
+      type: MaterialType.transparency,
+      child: Container(
+        width: widget.width,
+        padding: const EdgeInsets.all(6),
+        decoration: panelDecoration(p, radius: 12).copyWith(border: Border.all(color: p.accent.withValues(alpha: 0.7), width: 1.2)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Focus(
+              onKeyEvent: _onKey,
+              child: TextField(
+                controller: controller,
+                focusNode: focus,
+                style: TextStyle(fontSize: 14, color: p.text, fontWeight: FontWeight.w500),
+                decoration: InputDecoration(
+                  hintText: widget.placeholder,
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                ),
+                onSubmitted: (_) => _submit(Continuation.none),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            if (widget.parse) ...[
+              Container(height: 1, color: p.border, margin: const EdgeInsets.symmetric(vertical: 4)),
+              Padding(padding: const EdgeInsets.fromLTRB(6, 2, 6, 2), child: _Preview(this)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Preview extends StatelessWidget {
+  const _Preview(this.state);
+  final _InlineEditorState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final w = state.widget;
+    final q = QuickEntry.parse(state.controller.text, now: w.now, day: w.day, kindHint: w.kindHint);
+    final kind = q.kind ?? w.kindHint ?? NodeKind.task;
+    var start = q.startAt, end = q.endAt;
+    if (start == null && w.fixedTime != null) {
+      start = w.fixedTime!.$1;
+      end = kind.isPoint ? null : (q.duration != null ? start.add(q.duration!) : w.fixedTime!.$2);
+    }
+    final small = TextStyle(fontSize: 11, color: p.muted);
+    final chips = <Widget>[
+      _chip(p, Icon(kindIcon(kind), size: 12, color: p.kind(kind)), kind.label, p.kind(kind)),
+      if (start != null) _chip(p, Icon(Icons.schedule_rounded, size: 12, color: p.muted), formatSpan(start, end), null),
+      if (q.dueAt != null) _chip(p, Icon(Icons.flag_outlined, size: 12, color: p.danger), 'due ${formatDay(q.dueAt!)}', null),
+      if (q.priority != null) _chip(p, null, '!' * q.priority!, p.warning),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(spacing: 6, runSpacing: 4, children: chips),
+        const SizedBox(height: 5),
+        Text('#kind  @time  ~dur  ^due  !prio   ·   Tab child   ⌘↵ sibling   Esc', style: small.copyWith(fontSize: 10, color: p.faint)),
+      ],
+    );
+  }
+
+  Widget _chip(Palette p, Widget? icon, String label, Color? color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(color: p.canvas, borderRadius: BorderRadius.circular(5), border: Border.all(color: p.border)),
+    child: Row(mainAxisSize: MainAxisSize.min, children: [
+      if (icon != null) ...[icon, const SizedBox(width: 4)],
+      Text(label, style: TextStyle(fontSize: 11, color: color ?? p.text, fontWeight: FontWeight.w600)),
+    ]),
+  );
+}

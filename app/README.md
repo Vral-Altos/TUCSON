@@ -1,0 +1,120 @@
+# TUCSON app
+
+The operator's planning canvas (Flutter web, Firebase Hosting site `va-tucson`
+in `vral-altos`): **https://tucson.vraltos.dev** (also https://va-tucson.web.app).
+It grew out of LH2 (`Repositories/LH2_old`): its spec, kinds and branch model,
+rebuilt from scratch on a custom canvas engine.
+
+One fullscreen canvas, a few overlays, nothing else. Desktop edits; below
+700 px wide (a phone) it is read-only: pan, pinch, tap for details, Next.
+
+## Canvases
+
+- **Flow** — free 2-D. Nodes (goal, project, milestone, feature, task,
+  subtask, session, event, decision, note) joined by connectors:
+  **breakdown** (part of), **dependency** (after) and **branch** (a scenario
+  that happens if its condition holds; pending, taken or rejected).
+- **Timescale** — x is time. Timed nodes are bars from start to end (a
+  milestone is a diamond); untimed ones float. The sticky ruler thins from
+  `1100 1200 1300` to alternate hours to days `21 TUE` to weeks as you zoom
+  (LH2 §2.2.3). ⌘-scroll or pinch stretches time; text stays the same size.
+  Dependencies scheduled out of order are drawn red. Every timed node shows
+  here (lanes packed automatically) until you place it.
+
+A node exists once; canvases show it through placements. Tabs (bottom left)
+hold any number of canvases; each remembers its view.
+
+## What the plan means (shared with the agent)
+
+`../plan_core` derives, for the app and TUCSON's MCP server alike:
+**off plan** (only behind a rejected branch: faded), **contingent** (behind a
+pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
+**overdue**, **slipped**, **open decisions**, breakdown **progress**, and the
+**next actions** (⌘J). Taking a branch rejects its pending siblings.
+
+## Entering things without losing the thread
+
+Double-click (or N) and type one line; tokens are parsed live:
+
+    Ship beta #ms ^fri !!          milestone, due Friday, priority 2
+    Gym @tmr @7-8am                tomorrow 07:00–08:00
+    Deep work ~2h                  on the timescale: 2 h from where you clicked
+
+`#kind` (aliases: g p m f t st s e d n, or any prefix), `@date @time @range`,
+`~duration`, `^due`, `! !! !!!`. **Tab** commits and starts a child (kind one
+level down: goal → project → milestone → feature → task → subtask; a
+decision's children are branches), **⌘↵** a sibling, **Esc** stops. The
+editor never loses focus between nodes. Rename (↵ / double-click) takes the
+same tokens.
+
+Drag the ● handle of a hovered card onto another to link (kind inferred:
+broader → narrower is a breakdown, out of a decision a branch, otherwise a
+dependency); drop it on empty canvas to create the next node there.
+⌘-drag on the timescale draws a time block. Dragging a bar moves it in time
+(snapped to a step that follows the zoom; ⌘ for free); its edges resize it;
+⌘ while dragging an untimed card drops it onto the timescale.
+
+All shortcuts: `?` in the app (`lib/ui/overlays/chrome.dart`, `HelpSheet`).
+Every edit is undoable (⌘Z / ⌘⇧Z), including deletes with their links.
+
+## Data
+
+Platform Firestore (`platform`), owner-only client rules in
+`apps/console/firestore.rules` (the one rules file for that database):
+
+| Collection | Holds |
+|---|---|
+| `tucson_plan_nodes` | kind, title, notes, status, priority, startAt, endAt, dueAt |
+| `tucson_plan_links` | from, to, kind, condition, outcome |
+| `tucson_plan_canvases` | name, kind, order, view (x, y, scale, pxPerHour), showAllTimed |
+| `tucson_plan_placements` | `<canvasId>__<nodeId>`: x, y (timescale x is a time in ms) |
+
+Every edit is a `Change` (documents before/after) applied in one batch;
+undo applies its inverse (`lib/data/plan_repository.dart`, `plan_edits.dart`).
+
+## Rendering
+
+`lib/ui/canvas/plan_canvas.dart`: the grid, links and pointer feedback are
+painters that repaint on view changes; nodes are widgets in a `Flow` that
+paints only those in view with the view's transform. Panning and zooming
+rebuild nothing; hit-testing runs against the layout. Cards rebuild only when
+their node or its derived state changes.
+
+## Develop
+
+```
+flutter pub get && dart run build_runner build -d      # also in ../plan_core
+flutter analyze && flutter test
+```
+
+Debug builds use the emulators only (Auth :9099, Firestore :8080).
+
+## End-to-end test (emulators)
+
+`e2e/tucson_e2e.py` drives a release build with mouse and keyboard (semantics
+off) and checks Firestore after each step:
+
+```
+java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar --port 8087 --rules ../../../apps/console/firestore.rules &
+(cd ../../../apps/console && JAVA_HOME=/opt/homebrew/opt/openjdk@21 npx firebase-tools emulators:start --only auth --project vral-altos) &
+flutter build web --release --dart-define-from-file=.env --dart-define=USE_EMULATORS=true \
+  --dart-define=FIRESTORE_EMULATOR_PORT=8087 -o build/e2e
+(cd build/e2e && python3 -m http.server 5056 --bind 127.0.0.1) &
+../../Autobench/server/.venv/bin/python e2e/tucson_e2e.py /tmp/tucson-e2e
+```
+
+Known: with Flutter's *semantics* on (a screen reader), a semantics-tree
+change next to the focused editor can blur it; normal use is unaffected.
+
+## Deploy
+
+```
+flutter build web --release --dart-define-from-file=.env   # .env: Firebase web config (not committed)
+npx firebase-tools deploy --only hosting --project vral-altos
+```
+
+Rules for the plan collections deploy from `apps/console`
+(`npx firebase-tools deploy --only firestore --project vral-altos`).
+Hosting site, web app and `tucson.vraltos.dev` are Terraform (`infra/`,
+`var.apps`, `domains.tf`); DNS is at Porkbun (CNAME `tucson` →
+`va-tucson.web.app`). Icons: `python3 tool/make_icons.py`.

@@ -1,5 +1,5 @@
 name: tucson_server
-description: TUCSON's MCP server — Google Calendar (propose, commit, rollback), scoped Notion access and the scheduling log, for the TUCSON agent.
+description: TUCSON's MCP server — Google Calendar (propose, commit, rollback), scoped Notion access, the scheduling log and the operator's plan (the TUCSON app's canvases), for the TUCSON agent.
 version: 0.1.0
 publish_to: none
 
@@ -8,6 +8,8 @@ environment:
 
 dependencies:
   dart_mcp: ^0.5.2
+  plan_core:
+    path: ../plan_core
   service_mesh:
     path: ../../../meshes/service_mesh
 

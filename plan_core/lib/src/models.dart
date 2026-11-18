@@ -1,0 +1,322 @@
+import 'package:freezed_annotation/freezed_annotation.dart';
+
+part 'models.freezed.dart';
+
+/// Firestore collections of the plan (platform database). The app writes them
+/// under the owner-only client rules (`apps/console/firestore.rules`); the MCP
+/// server reads and writes them with IAM.
+abstract final class PlanCollections {
+  static const nodes = 'tucson_plan_nodes';
+  static const links = 'tucson_plan_links';
+  static const canvases = 'tucson_plan_canvases';
+  static const placements = 'tucson_plan_placements';
+}
+
+/// What a node is. Order is the breakdown order: a goal breaks down into
+/// projects, a project into milestones, and so on.
+enum NodeKind {
+  goal,
+  project,
+  milestone,
+  feature,
+  task,
+  subtask,
+  session,
+  event,
+  decision,
+  note;
+
+  /// Depth in the goal → subtask breakdown; null for kinds outside it.
+  int? get rank => switch (this) {
+    goal => 0,
+    project => 1,
+    milestone => 2,
+    feature => 3,
+    task => 4,
+    subtask => 5,
+    session => 6,
+    _ => null,
+  };
+
+  /// A point in time (one instant on the timescale), not a span.
+  bool get isPoint => this == milestone;
+
+  String get label => switch (this) {
+    goal => 'Goal',
+    project => 'Project',
+    milestone => 'Milestone',
+    feature => 'Feature',
+    task => 'Task',
+    subtask => 'Subtask',
+    session => 'Session',
+    event => 'Event',
+    decision => 'Decision',
+    note => 'Note',
+  };
+
+  static NodeKind parse(Object? v) =>
+      NodeKind.values.firstWhere((k) => k.name == v, orElse: () => NodeKind.task);
+}
+
+enum NodeStatus {
+  planned,
+  active,
+  done,
+  dropped;
+
+  bool get isClosed => this == done || this == dropped;
+
+  static NodeStatus parse(Object? v) =>
+      NodeStatus.values.firstWhere((k) => k.name == v, orElse: () => NodeStatus.planned);
+}
+
+/// breakdown: parent → child (a goal into projects, a task into subtasks).
+/// dependency: `from` must finish before `to` can start.
+/// branch: `to` is the scenario that follows `from` when [PlanLink.condition]
+/// holds; its [PlanLink.outcome] says whether it did.
+enum LinkKind {
+  breakdown,
+  dependency,
+  branch;
+
+  static LinkKind parse(Object? v) =>
+      LinkKind.values.firstWhere((k) => k.name == v, orElse: () => LinkKind.dependency);
+}
+
+/// A branch's outcome: still open, taken (this scenario is the plan), or
+/// rejected (the condition did not hold; what lies only behind it is off the plan).
+enum BranchOutcome {
+  pending,
+  taken,
+  rejected;
+
+  static BranchOutcome parse(Object? v) =>
+      BranchOutcome.values.firstWhere((k) => k.name == v, orElse: () => BranchOutcome.pending);
+}
+
+enum CanvasKind {
+  flow,
+  timescale;
+
+  static CanvasKind parse(Object? v) =>
+      CanvasKind.values.firstWhere((k) => k.name == v, orElse: () => CanvasKind.flow);
+}
+
+DateTime? _time(Object? v) => switch (v) {
+  DateTime t => t,
+  String s => DateTime.tryParse(s),
+  _ => null,
+};
+
+String _str(Object? v, [String fallback = '']) => v is String ? v : fallback;
+
+double _num(Object? v, [double fallback = 0]) => v is num ? v.toDouble() : fallback;
+
+/// One thing in the plan. It exists once; canvases show it through
+/// [Placement]s. Timed when it has [startAt] (and [endAt], except point kinds).
+@freezed
+abstract class PlanNode with _$PlanNode {
+  const PlanNode._();
+
+  const factory PlanNode({
+    required String id,
+    required NodeKind kind,
+    required String title,
+    @Default('') String notes,
+    @Default(NodeStatus.planned) NodeStatus status,
+
+    /// 0 none, 1 low, 2 medium, 3 high.
+    @Default(0) int priority,
+    DateTime? startAt,
+    DateTime? endAt,
+    DateTime? dueAt,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) = _PlanNode;
+
+  bool get isTimed => startAt != null;
+
+  /// The end used for layout and checks: [endAt], or [startAt] for points.
+  DateTime? get effectiveEnd => endAt ?? startAt;
+
+  Duration? get duration =>
+      startAt != null && endAt != null ? endAt!.difference(startAt!) : null;
+
+  /// Plain fields as stored (timestamps as [DateTime]); `id` is the document id.
+  Map<String, Object?> toFields() => {
+    'kind': kind.name,
+    'title': title,
+    'notes': notes,
+    'status': status.name,
+    'priority': priority,
+    'startAt': startAt,
+    'endAt': endAt,
+    'dueAt': dueAt,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+  };
+
+  static PlanNode fromFields(String id, Map<String, Object?> f) => PlanNode(
+    id: id,
+    kind: NodeKind.parse(f['kind']),
+    title: _str(f['title']),
+    notes: _str(f['notes']),
+    status: NodeStatus.parse(f['status']),
+    priority: (f['priority'] is num) ? (f['priority'] as num).toInt().clamp(0, 3) : 0,
+    startAt: _time(f['startAt']),
+    endAt: _time(f['endAt']),
+    dueAt: _time(f['dueAt']),
+    createdAt: _time(f['createdAt']),
+    updatedAt: _time(f['updatedAt']),
+  );
+}
+
+@freezed
+abstract class PlanLink with _$PlanLink {
+  const PlanLink._();
+
+  const factory PlanLink({
+    required String id,
+    required String from,
+    required String to,
+    required LinkKind kind,
+
+    /// For a branch: when this scenario applies ("visa approved", "rain").
+    @Default('') String condition,
+    @Default(BranchOutcome.pending) BranchOutcome outcome,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) = _PlanLink;
+
+  Map<String, Object?> toFields() => {
+    'from': from,
+    'to': to,
+    'kind': kind.name,
+    'condition': condition,
+    'outcome': outcome.name,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+  };
+
+  static PlanLink fromFields(String id, Map<String, Object?> f) => PlanLink(
+    id: id,
+    from: _str(f['from']),
+    to: _str(f['to']),
+    kind: LinkKind.parse(f['kind']),
+    condition: _str(f['condition']),
+    outcome: BranchOutcome.parse(f['outcome']),
+    createdAt: _time(f['createdAt']),
+    updatedAt: _time(f['updatedAt']),
+  );
+}
+
+/// A canvas (a tab). Its view (pan, zoom, time scale) is saved so the tab
+/// reopens where it was left.
+@freezed
+abstract class PlanCanvas with _$PlanCanvas {
+  const PlanCanvas._();
+
+  const factory PlanCanvas({
+    required String id,
+    required String name,
+    required CanvasKind kind,
+    @Default(0) double order,
+
+    /// Screen = world × [viewScale] + ([viewX], [viewY]).
+    @Default(0) double viewX,
+    @Default(0) double viewY,
+    @Default(1) double viewScale,
+
+    /// Timescale only: pixels per hour, and whether every timed node shows
+    /// (not only those placed on this canvas).
+    @Default(60) double pxPerHour,
+    @Default(true) bool showAllTimed,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) = _PlanCanvas;
+
+  Map<String, Object?> toFields() => {
+    'name': name,
+    'kind': kind.name,
+    'order': order,
+    'viewX': viewX,
+    'viewY': viewY,
+    'viewScale': viewScale,
+    'pxPerHour': pxPerHour,
+    'showAllTimed': showAllTimed,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+  };
+
+  static PlanCanvas fromFields(String id, Map<String, Object?> f) => PlanCanvas(
+    id: id,
+    name: _str(f['name'], 'Untitled'),
+    kind: CanvasKind.parse(f['kind']),
+    order: _num(f['order']),
+    viewX: _num(f['viewX']),
+    viewY: _num(f['viewY']),
+    viewScale: _num(f['viewScale'], 1),
+    pxPerHour: _num(f['pxPerHour'], 60),
+    showAllTimed: f['showAllTimed'] is bool ? f['showAllTimed'] as bool : true,
+    createdAt: _time(f['createdAt']),
+    updatedAt: _time(f['updatedAt']),
+  );
+}
+
+/// Where a node sits on a canvas. Flow: [x], [y] in world pixels. Timescale:
+/// [y] in pixels; [x] is a time (ms since epoch), used only while the node is
+/// untimed, so it stays at the same moment however the scale changes.
+@freezed
+abstract class Placement with _$Placement {
+  const Placement._();
+
+  const factory Placement({
+    required String canvasId,
+    required String nodeId,
+    required double x,
+    required double y,
+  }) = _Placement;
+
+  String get id => placementId(canvasId, nodeId);
+
+  Map<String, Object?> toFields() => {'canvasId': canvasId, 'nodeId': nodeId, 'x': x, 'y': y};
+
+  static Placement fromFields(Map<String, Object?> f) => Placement(
+    canvasId: _str(f['canvasId']),
+    nodeId: _str(f['nodeId']),
+    x: _num(f['x']),
+    y: _num(f['y']),
+  );
+}
+
+String placementId(String canvasId, String nodeId) => '${canvasId}__$nodeId';
+
+/// The whole plan, as loaded.
+class PlanData {
+  PlanData({
+    Map<String, PlanNode>? nodes,
+    Map<String, PlanLink>? links,
+    Map<String, PlanCanvas>? canvases,
+    Map<String, Placement>? placements,
+  }) : nodes = nodes ?? const {},
+       links = links ?? const {},
+       canvases = canvases ?? const {},
+       placements = placements ?? const {};
+
+  final Map<String, PlanNode> nodes;
+  final Map<String, PlanLink> links;
+  final Map<String, PlanCanvas> canvases;
+
+  /// Keyed by [placementId].
+  final Map<String, Placement> placements;
+
+  List<PlanCanvas> get orderedCanvases =>
+      canvases.values.toList()..sort((a, b) => a.order.compareTo(b.order));
+
+  Iterable<Placement> placementsOn(String canvasId) =>
+      placements.values.where((p) => p.canvasId == canvasId);
+
+  /// Links whose ends both exist.
+  Iterable<PlanLink> get liveLinks =>
+      links.values.where((l) => nodes.containsKey(l.from) && nodes.containsKey(l.to));
+}

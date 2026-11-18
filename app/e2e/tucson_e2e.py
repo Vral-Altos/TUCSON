@@ -1,0 +1,338 @@
+"""TUCSON end to end, on the emulators (README, "End-to-end test").
+
+Drives a release build in headless Chromium with the mouse and keyboard only
+(Flutter semantics stay off, as for a real user) and checks what lands in
+Firestore: quick entry with tokens, Tab / ⌘↵ chains, branches with conditions
+and a taken scenario, status keys, undo / redo, delete and restore, moving,
+linking by the handle, the Timescale (create, move, resize, draw a range),
+the palette, the read-only phone layout, both themes, and no errors.
+
+    python3 e2e/tucson_e2e.py <screenshot dir>
+"""
+import datetime as dt
+import json
+import sys
+import time
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+URL = 'http://localhost:5056/'
+DB = 'http://127.0.0.1:8087/v1/projects/vral-altos/databases/platform/documents'
+OUT = sys.argv[1]
+W, H = 1440, 900
+SGT = dt.timezone(dt.timedelta(hours=8))
+failures = []
+
+
+def check(cond, what):
+    print(('ok   ' if cond else 'FAIL ') + what)
+    if not cond:
+        failures.append(what)
+
+
+def clear():
+    req = urllib.request.Request(
+        'http://127.0.0.1:8087/emulator/v1/projects/vral-altos/databases/platform/documents', method='DELETE')
+    urllib.request.urlopen(req).read()
+
+
+def plain(v):
+    (k, x), = v.items()
+    if k == 'integerValue': return int(x)
+    if k == 'doubleValue': return float(x)
+    if k == 'timestampValue': return dt.datetime.fromisoformat(x.replace('Z', '+00:00')).astimezone(SGT)
+    if k == 'nullValue': return None
+    return x
+
+
+def docs(collection):
+    req = urllib.request.Request(f'{DB}/{collection}?pageSize=300', headers={'Authorization': 'Bearer owner'})
+    out = {}
+    for d in json.load(urllib.request.urlopen(req)).get('documents', []):
+        out[d['name'].rsplit('/', 1)[1]] = {k: plain(v) for k, v in d.get('fields', {}).items()}
+    return out
+
+
+def by_title(title):
+    return next(((i, n) for i, n in docs('tucson_plan_nodes').items() if n['title'] == title), (None, None))
+
+
+def links_between(a, b):
+    return [l for l in docs('tucson_plan_links').values() if l['from'] == a and l['to'] == b]
+
+
+def sign_in(page):
+    page.goto(URL)
+    page.wait_for_selector('flt-glass-pane', state='attached', timeout=60000)
+    page.wait_for_timeout(2500)
+    vp = page.viewport_size
+    page.screenshot(path=f'{OUT}/00_sign_in_{vp["width"]}.png')
+    with page.expect_popup() as pop:
+        page.mouse.click(vp['width'] / 2, vp['height'] / 2 + 73)  # "Sign in with Google"
+    p = pop.value
+    p.wait_for_load_state()
+    p.get_by_text('Add new account').click()
+    p.locator('#email-input').fill('siddharth.chitikela@gmail.com')
+    p.locator('#display-name-input').fill('Operator')
+    p.locator('#sign-in').click()
+    page.wait_for_timeout(3500)
+    page.evaluate("document.querySelectorAll('.firebase-emulator-warning').forEach(e => e.remove())")
+
+
+def entry(page, text, then='Enter'):
+    page.keyboard.type(text, delay=30)
+    page.keyboard.press(then)
+    page.wait_for_timeout(250)
+
+
+def settle(page, ms=700):
+    page.wait_for_timeout(ms)
+
+
+def find(page, query):
+    """⌘K, type, ↵: the node is flown to the centre (or placed there) and selected."""
+    page.keyboard.press('Meta+k')
+    page.wait_for_timeout(300)
+    page.keyboard.type(query, delay=20)
+    page.wait_for_timeout(200)
+    page.keyboard.press('Enter')
+    page.wait_for_timeout(700)
+
+
+clear()
+with sync_playwright() as pw:
+    browser = pw.chromium.launch()
+    page = browser.new_page(viewport={'width': W, 'height': H}, color_scheme='dark')
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+    sign_in(page)
+    canvases = docs('tucson_plan_canvases')
+    check(sorted((c['name'], c['kind']) for c in canvases.values()) == [('Plan', 'flow'), ('Schedule', 'timescale')],
+          'a new plan gets a Flow and a Timescale canvas')
+    page.screenshot(path=f'{OUT}/01_empty.png')
+
+    # ── Flow: one chain of thought, typed ───────────────────────────────
+    today = dt.datetime.now(SGT).replace(hour=0, minute=0, second=0, microsecond=0)
+    page.mouse.dblclick(200, 260)
+    settle(page, 400)
+    entry(page, 'Launch TUCSON #goal !!', 'Tab')
+    entry(page, 'Build the app', 'Tab')
+    entry(page, 'Timescale canvas #ms ^fri', 'Tab')
+    entry(page, 'Lane packing #task @tmr @9-11', 'Meta+Enter')
+    entry(page, 'Ruler labels ~2h', 'Enter')
+    page.keyboard.press('Escape')
+    settle(page)
+    page.screenshot(path=f'{OUT}/02_chain.png')
+    g, goal = by_title('Launch TUCSON')
+    p, proj = by_title('Build the app')
+    m, ms = by_title('Timescale canvas')
+    lp, lane = by_title('Lane packing')
+    rl, ruler = by_title('Ruler labels')
+    check(goal and goal['kind'] == 'goal' and goal['priority'] == 2, 'goal with !! priority')
+    check(proj and proj['kind'] == 'project', 'Tab from a goal makes a project')
+    friday = today + dt.timedelta(days=(4 - today.weekday()) % 7)
+    check(ms and ms['kind'] == 'milestone' and ms['dueAt'] == friday.replace(hour=23, minute=59), '#ms ^fri: milestone due Friday')
+    tmr = today + dt.timedelta(days=1)
+    check(lane and lane['startAt'] == tmr.replace(hour=9) and lane['endAt'] == tmr.replace(hour=11), '@tmr @9-11 schedules it')
+    check(ruler and ruler['kind'] == 'task' and ruler['startAt'] is None, '⌘↵ sibling keeps the kind; a duration alone schedules nothing')
+    check(all(links_between(a, b) and links_between(a, b)[0]['kind'] == 'breakdown'
+              for a, b in [(g, p), (p, m), (m, lp), (m, rl)]), 'each step is a breakdown link from its parent')
+
+    # ── Scenarios: a decision with two branches ─────────────────────────
+    page.mouse.dblclick(200, 640)
+    settle(page, 400)
+    entry(page, 'Visa outcome #decision', 'Tab')
+    entry(page, 'Book flights', 'Meta+Enter')
+    entry(page, 'File an appeal', 'Enter')
+    page.keyboard.press('Escape')
+    settle(page)
+    d, _ = by_title('Visa outcome')
+    bf, _ = by_title('Book flights')
+    fa, _ = by_title('File an appeal')
+    b1, b2 = links_between(d, bf), links_between(d, fa)
+    check(b1 and b2 and b1[0]['kind'] == b2[0]['kind'] == 'branch' and b1[0]['outcome'] == 'pending',
+          "a decision's children are pending branches")
+    # Centre the decision; its first branch's label sits midway to the first child.
+    find(page, 'Visa')
+    page.screenshot(path=f'{OUT}/03_decision.png')
+    page.mouse.click(W / 2, H / 2 + 200)  # empty canvas: clear the selection, keep the focus
+    settle(page, 300)
+    page.mouse.click(W / 2 + 114 + 85, H / 2)  # the first branch's condition pill
+    settle(page, 300)
+    page.keyboard.press('Enter')  # edit the condition
+    settle(page, 300)
+    entry(page, 'Approved')
+    page.keyboard.press('y')  # take this branch
+    settle(page)
+    links = docs('tucson_plan_links')
+    taken = [l for l in links.values() if l['from'] == d and l['to'] == bf]
+    other = [l for l in links.values() if l['from'] == d and l['to'] == fa]
+    check(taken and taken[0]['condition'] == 'Approved', 'condition typed on the branch')
+    check(taken and taken[0]['outcome'] == 'taken' and other and other[0]['outcome'] == 'rejected',
+          'Y takes the branch and rejects the alternative')
+    page.keyboard.press('Escape')
+    page.screenshot(path=f'{OUT}/04_branch_taken.png')
+
+    # ── Status keys, undo and redo ──────────────────────────────────────
+    find(page, 'Lane packing')
+    page.keyboard.press('d')
+    settle(page)
+    check(docs('tucson_plan_nodes')[lp]['status'] == 'done', 'D marks the selection done')
+    page.keyboard.press('Meta+z')
+    settle(page)
+    check(docs('tucson_plan_nodes')[lp]['status'] == 'planned', '⌘Z undoes it')
+    page.keyboard.press('Meta+Shift+z')
+    settle(page)
+    check(docs('tucson_plan_nodes')[lp]['status'] == 'done', '⌘⇧Z redoes it')
+
+    # ── Delete and restore (with its link) ──────────────────────────────
+    find(page, 'Ruler labels')
+    page.keyboard.press('Backspace')
+    settle(page)
+    check(rl not in docs('tucson_plan_nodes') and not links_between(m, rl), 'Backspace deletes the node and its link')
+    page.keyboard.press('Meta+z')
+    settle(page)
+    check(rl in docs('tucson_plan_nodes') and links_between(m, rl), '⌘Z restores both')
+
+    # ── Move by dragging ────────────────────────────────────────────────
+    find(page, 'Build the app')
+    pid = f"{next(i for i, c in docs('tucson_plan_canvases').items() if c['name'] == 'Plan')}__{p}"
+    before = docs('tucson_plan_placements')[pid]
+    page.mouse.move(W / 2, H / 2)
+    page.mouse.down()
+    page.mouse.move(W / 2 + 100, H / 2 + 60, steps=12)
+    page.mouse.up()
+    settle(page)
+    after = docs('tucson_plan_placements')[pid]
+    check(abs((after['x'] - before['x']) - 100) < 3 and abs((after['y'] - before['y']) - 60) < 3, 'dragging moves the card')
+
+    # ── Link by the handle ──────────────────────────────────────────────
+    page.mouse.click(W / 2, H - 120)
+    page.keyboard.press('Escape')
+    page.mouse.dblclick(180, H - 120)
+    settle(page, 300)
+    entry(page, 'Write release notes')
+    page.mouse.dblclick(760, H - 120)
+    settle(page, 300)
+    entry(page, 'Publish')
+    page.keyboard.press('Escape')
+    settle(page)
+    page.mouse.move(180 + 200, H - 120)  # over the card's right end: the handle shows
+    settle(page, 200)
+    page.mouse.move(180 + 228 + 10, H - 120)  # onto the handle
+    page.mouse.down()
+    page.mouse.move(760 + 100, H - 120, steps=15)
+    page.screenshot(path=f'{OUT}/05_linking.png')
+    page.mouse.up()
+    settle(page)
+    wr, _ = by_title('Write release notes')
+    pu, _ = by_title('Publish')
+    made = links_between(wr, pu)
+    check(made and made[0]['kind'] == 'dependency', 'dragging the handle onto a node links them (task → task: dependency)')
+
+    # ── Palette ─────────────────────────────────────────────────────────
+    page.keyboard.press('Meta+j')
+    settle(page, 400)
+    page.screenshot(path=f'{OUT}/06_next_actions.png')
+    page.keyboard.press('Escape')
+    page.mouse.click(W - 40, 40)
+    page.keyboard.press('f')
+    settle(page)
+    page.screenshot(path=f'{OUT}/07_flow.png')
+
+    # ── Timescale ───────────────────────────────────────────────────────
+    page.keyboard.press('Meta+2')
+    settle(page, 1200)
+    page.mouse.click(W - 40, H - 60)
+    page.keyboard.press('t')
+    settle(page, 600)
+    t0 = time.time()
+    now = dt.datetime.now(SGT)
+
+    def x_of(t):  # 60 px an hour, now at 30% of the width
+        return W * 0.3 + (t - now).total_seconds() / 60
+
+    slot = (now + dt.timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+    page.mouse.dblclick(x_of(slot) + 2, 140)  # lane 1 (y 120–160 on screen)
+    settle(page, 300)
+    entry(page, 'Deep work ~2h')
+    page.keyboard.press('Escape')
+    settle(page)
+    dw, deep = by_title('Deep work')
+    check(deep and deep['startAt'] == slot and deep['endAt'] == slot + dt.timedelta(hours=2),
+          'double-click on the timescale: starts at the snapped time; ~2h sets the length')
+    page.mouse.move(x_of(slot) + 40, 140)
+    page.mouse.down()
+    page.mouse.move(x_of(slot) + 40 + 120, 140, steps=12)
+    page.mouse.up()
+    settle(page)
+    deep = docs('tucson_plan_nodes')[dw]
+    check(deep['startAt'] == slot + dt.timedelta(hours=2) and deep['endAt'] == slot + dt.timedelta(hours=4),
+          'dragging a bar moves it in time, snapped, keeping its length')
+    right = x_of(slot + dt.timedelta(hours=4))
+    page.mouse.move(right - 2, 140)
+    settle(page, 150)
+    page.mouse.down()
+    page.mouse.move(right + 60, 140, steps=10)
+    page.mouse.up()
+    settle(page)
+    deep = docs('tucson_plan_nodes')[dw]
+    check(deep['endAt'] == slot + dt.timedelta(hours=5) and deep['startAt'] == slot + dt.timedelta(hours=2),
+          'dragging the right edge changes only the end')
+    a = slot + dt.timedelta(hours=1)
+    page.keyboard.down('Meta')
+    page.mouse.move(x_of(a) + 1, 240)
+    page.mouse.down()
+    page.mouse.move(x_of(a + dt.timedelta(minutes=90)) + 1, 242, steps=10)
+    page.screenshot(path=f'{OUT}/08_range.png')
+    page.mouse.up()
+    page.keyboard.up('Meta')
+    settle(page, 300)
+    entry(page, 'Gym')
+    page.keyboard.press('Escape')
+    settle(page)
+    _, gym = by_title('Gym')
+    check(gym and gym['kind'] == 'task' and gym['startAt'] == a and gym['endAt'] == a + dt.timedelta(minutes=90),
+          '⌘-drag draws a time block')
+    page.keyboard.down('Meta')
+    for _ in range(5):
+        page.mouse.wheel(0, 120)
+        page.wait_for_timeout(50)
+    page.keyboard.up('Meta')
+    settle(page, 1500)  # the view is saved 0.7 s after it stops changing
+    page.screenshot(path=f'{OUT}/09_timescale_zoomed_out.png')
+    check(docs('tucson_plan_canvases')  # the zoom is saved with the canvas
+          and next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Schedule')['pxPerHour'] < 60,
+          'the time scale is saved with the canvas')
+    page.close()
+
+    # ── Light theme ─────────────────────────────────────────────────────
+    page = browser.new_page(viewport={'width': W, 'height': H}, color_scheme='light')
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    sign_in(page)
+    page.mouse.click(W - 40, 40)
+    page.keyboard.press('Meta+1')
+    settle(page, 900)
+    page.keyboard.press('f')
+    settle(page)
+    page.screenshot(path=f'{OUT}/10_flow_light.png')
+    page.close()
+
+    # ── Phone: read-only ────────────────────────────────────────────────
+    count = len(docs('tucson_plan_nodes'))
+    page = browser.new_page(viewport={'width': 390, 'height': 844}, color_scheme='dark', is_mobile=True, has_touch=True)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    sign_in(page)
+    settle(page, 1200)
+    page.screenshot(path=f'{OUT}/11_phone.png')
+    page.mouse.dblclick(195, 600)
+    settle(page)
+    check(len(docs('tucson_plan_nodes')) == count, 'the phone layout creates nothing')
+    browser.close()
+
+real = [e for e in errors if 'Cross-Origin-Opener-Policy' not in e and 'status of 400' not in e]
+check(not real, 'no errors in the page' + ('' if not real else f': {real[:3]}'))
+print(f'\n{len(failures)} failure(s)')
+sys.exit(1 if failures else 0)

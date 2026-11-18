@@ -1,0 +1,31 @@
+name: tucson_app
+description: "TUCSON — the operator's planning canvas: Flow and Timescale canvases over the plan in the platform Firestore."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  cloud_firestore: ^6.7.1
+  firebase_auth: ^6.4.0
+  firebase_core: ^4.12.1
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.3.1
+  freezed_annotation: ^3.1.0
+  google_fonts: ^8.2.1
+  plan_core:
+    path: ../plan_core
+  web: ^1.1.1
+
+dev_dependencies:
+  build_runner: ^2.15.0
+  fake_cloud_firestore: ^4.4.0
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  freezed: ">=3.0.0 <3.2.5"
+
+flutter:
+  uses-material-design: true

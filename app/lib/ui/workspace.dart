@@ -1,0 +1,373 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:plan_core/plan_core.dart';
+
+import '../data/plan_repository.dart';
+import '../data/providers.dart';
+import 'app.dart';
+import 'canvas/painters.dart';
+import 'canvas/plan_canvas.dart';
+import 'format.dart';
+import 'overlays/chrome.dart';
+import 'overlays/inspector.dart';
+import 'overlays/palette.dart';
+import 'theme.dart';
+
+/// Below this width TUCSON is read-only (a phone).
+const phoneBreakpoint = 700.0;
+
+/// The whole app once signed in: one fullscreen canvas and a few overlays.
+class Workspace extends ConsumerStatefulWidget {
+  const Workspace({super.key});
+
+  @override
+  ConsumerState<Workspace> createState() => _WorkspaceState();
+}
+
+class _WorkspaceState extends ConsumerState<Workspace> {
+  final _canvasKeys = <String, GlobalKey<PlanCanvasState>>{};
+  PaletteMode? _palette;
+  bool _help = false;
+  bool _seeding = false;
+
+  PlanCanvasState? get _canvas {
+    final id = ref.read(activeCanvasProvider);
+    return id == null ? null : _canvasKeys[id]?.currentState;
+  }
+
+  /// A new plan gets a Flow canvas and a Timescale canvas.
+  void _seedCanvases(PlanData data) {
+    if (_seeding || data.canvases.isNotEmpty) return;
+    _seeding = true;
+    final repo = ref.read(repositoryProvider);
+    if (repo == null) return;
+    final edits = ref.read(editsProvider);
+    final (a, flowId) = edits.createCanvas('Plan', CanvasKind.flow);
+    final (b, _) = edits.createCanvas('Schedule', CanvasKind.timescale);
+    repo.apply(Change('Canvases', [...a.writes, ...b.writes.map((w) => DocWrite(w.collection, w.id, after: {...w.after!, 'order': 2.0}))]));
+    ref.read(activeCanvasProvider.notifier).open(flowId);
+  }
+
+  void _newCanvas(CanvasKind kind) {
+    final data = ref.read(planProvider);
+    final n = data.canvases.values.where((c) => c.kind == kind).length + 1;
+    final (change, id) = ref.read(editsProvider).createCanvas(kind == CanvasKind.flow ? 'Flow $n' : 'Timescale $n', kind);
+    ref.read(historyProvider.notifier).apply(change);
+    ref.read(activeCanvasProvider.notifier).open(id);
+  }
+
+  void _focusNode(String id) {
+    final c = _canvas;
+    if (c == null) return;
+    if (c.layout.value.boxes.containsKey(id)) {
+      c.flyTo(id);
+    } else {
+      c.place(id);
+    }
+  }
+
+  bool get _canvasHasFocus {
+    final f = _canvas?.focus;
+    return f != null && FocusManager.instance.primaryFocus == f;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_global);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_global);
+    super.dispose();
+  }
+
+  /// ⌘K, ⌘J and ⌘1…9 work wherever the focus is.
+  bool _global(KeyEvent e) {
+    if (e is! KeyDownEvent || !mounted || MediaQuery.sizeOf(context).width < phoneBreakpoint) return false;
+    if (_help && e.logicalKey == LogicalKeyboardKey.escape) {
+      _closeOverlays();
+      return true;
+    }
+    final cmd = HardwareKeyboard.instance.isMetaPressed || HardwareKeyboard.instance.isControlPressed;
+    if (!cmd) return false;
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.keyK) {
+      setState(() => _palette = _palette == null ? PaletteMode.search : null);
+      return true;
+    }
+    if (k == LogicalKeyboardKey.keyJ) {
+      setState(() => _palette = PaletteMode.next);
+      return true;
+    }
+    const digits = [
+      LogicalKeyboardKey.digit1, LogicalKeyboardKey.digit2, LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4, LogicalKeyboardKey.digit5, LogicalKeyboardKey.digit6,
+      LogicalKeyboardKey.digit7, LogicalKeyboardKey.digit8, LogicalKeyboardKey.digit9,
+    ];
+    final i = digits.indexOf(k);
+    final canvases = ref.read(planProvider).orderedCanvases;
+    if (i >= 0 && i < canvases.length) {
+      setState(() => _palette = null);
+      ref.read(activeCanvasProvider.notifier).open(canvases[i].id);
+      return true;
+    }
+    return false;
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    if (!_canvasHasFocus) return KeyEventResult.ignored;
+    if (e.character == '?') {
+      setState(() => _help = !_help);
+      return KeyEventResult.handled;
+    }
+    if (e.character == 'i' || e.character == 'I') {
+      ref.read(inspectorOpenProvider.notifier).toggle();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  List<PaletteCommand> _commands() {
+    final auth = ref.read(firebaseAuthProvider);
+    return [
+      PaletteCommand('Next actions', Icons.bolt_rounded, () => setState(() => _palette = PaletteMode.next), shortcut: '⌘J'),
+      PaletteCommand('New node here', Icons.add_rounded, () => _canvas?.quickCreate(), shortcut: 'N'),
+      PaletteCommand('New Flow canvas', Icons.account_tree_outlined, () => _newCanvas(CanvasKind.flow)),
+      PaletteCommand('New Timescale canvas', Icons.view_timeline_outlined, () => _newCanvas(CanvasKind.timescale)),
+      PaletteCommand('Zoom to fit', Icons.fit_screen_outlined, () => _canvas?.fit(), shortcut: 'F'),
+      PaletteCommand('Go to today', Icons.today_outlined, () => _canvas?.goToday(), shortcut: 'T'),
+      PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
+      PaletteCommand('Theme: system → dark → light', Icons.contrast_rounded, () => ref.read(themeModeProvider.notifier).cycle()),
+      PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
+      if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
+    ];
+  }
+
+  void _closeOverlays() {
+    setState(() {
+      _palette = null;
+      _help = false;
+    });
+    _canvas?.focus.requestFocus();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stream = ref.watch(planStreamProvider);
+    final data = ref.watch(planProvider);
+    ref.listen(historyProvider.select((h) => h.error), (_, error) {
+      if (error == null) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not saved: $error')));
+      ref.read(historyProvider.notifier).clearError();
+    });
+
+    if (stream.hasError) {
+      return Notice(icon: Icons.cloud_off_rounded, title: 'No connection to the plan', body: '${stream.error}');
+    }
+    if (!stream.hasValue) return const Scaffold(body: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+    if (data.canvases.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _seedCanvases(data));
+      return const Scaffold(body: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+    }
+    var activeId = ref.watch(activeCanvasProvider);
+    if (activeId == null || !data.canvases.containsKey(activeId)) {
+      activeId = data.orderedCanvases.first.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) => ref.read(activeCanvasProvider.notifier).open(activeId!));
+    }
+    final canvas = data.canvases[activeId]!;
+    final key = _canvasKeys.putIfAbsent(canvas.id, GlobalKey<PlanCanvasState>.new);
+
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth < phoneBreakpoint) return PhoneWorkspace(canvas: canvas);
+      final p = context.palette;
+      final sel = ref.watch(selectionProvider);
+      final inspectorOpen = ref.watch(inspectorOpenProvider) && !ref.watch(editingProvider);
+      final top = canvas.kind == CanvasKind.timescale ? RulerPainter.height + 10 : 12.0;
+      return Scaffold(
+        body: Focus(
+          onKeyEvent: _onKey,
+          child: Stack(
+            children: [
+              Positioned.fill(child: PlanCanvasView(key: key, canvas: canvas)),
+              Positioned(
+                left: 12,
+                bottom: 12,
+                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  CanvasTabs(onNew: _newCanvas),
+                  const SizedBox(width: 8),
+                  StatusBar(
+                    onNext: () => setState(() => _palette = PaletteMode.next),
+                    onDecisions: () => setState(() => _palette = PaletteMode.decisions),
+                    onHelp: () => setState(() => _help = true),
+                  ),
+                ]),
+              ),
+              if (inspectorOpen && !sel.isEmpty)
+                Positioned(top: top, right: 12, child: Inspector(onFocusNode: _focusNode)),
+              if (_palette != null || _help) ...[
+                Positioned.fill(
+                  child: GestureDetector(
+                    onTap: _closeOverlays,
+                    child: ColoredBox(color: Colors.black.withValues(alpha: p.dark ? 0.35 : 0.12)),
+                  ),
+                ),
+                if (_palette != null)
+                  Positioned(
+                    top: 90,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: CommandPalette(
+                        key: ValueKey(_palette),
+                        mode: _palette!,
+                        commands: _commands(),
+                        inView: _canvas?.layout.value.boxes.keys.toSet() ?? const {},
+                        onNode: _focusNode,
+                        onClose: _closeOverlays,
+                      ),
+                    ),
+                  ),
+                if (_help)
+                  Center(
+                    child: Focus(
+                      autofocus: true,
+                      onKeyEvent: (_, e) {
+                        if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.escape || e.character == '?')) {
+                          _closeOverlays();
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: HelpSheet(onClose: _closeOverlays),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      );
+    });
+  }
+}
+
+/// A phone: the same canvases, read-only. Pan, pinch, tap for details.
+class PhoneWorkspace extends ConsumerWidget {
+  const PhoneWorkspace({super.key, required this.canvas});
+  final PlanCanvas canvas;
+
+  void _details(BuildContext context) => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.55,
+      maxChildSize: 0.92,
+      builder: (context, scroll) => SingleChildScrollView(
+        controller: scroll,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+          child: Inspector(onFocusNode: (_) {}, readOnly: true, width: double.infinity),
+        ),
+      ),
+    ),
+  );
+
+  void _next(BuildContext context, WidgetRef ref) {
+    final data = ref.read(planProvider);
+    final a = ref.read(analysisProvider);
+    final next = a.nextActions(data);
+    final p = context.palette;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      builder: (_) => ListView(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: Text('Next actions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.text)),
+          ),
+          if (next.isEmpty) Padding(padding: const EdgeInsets.all(20), child: Text('Nothing actionable.', style: TextStyle(color: p.muted))),
+          for (final n in next)
+            ListTile(
+              dense: true,
+              leading: Icon(kindIcon(n.kind), color: p.kind(n.kind), size: 18),
+              title: Text(n.title, style: TextStyle(color: p.text)),
+              subtitle: Text(
+                [
+                  if (a.overdue.contains(n.id)) 'overdue',
+                  if (n.dueAt != null) 'due ${formatDay(n.dueAt!)}',
+                  if (n.startAt != null) formatSpan(n.startAt!, n.endAt),
+                ].join(' · '),
+                style: TextStyle(color: a.overdue.contains(n.id) ? p.danger : p.muted, fontSize: 12),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final data = ref.watch(planProvider);
+    final canvases = data.orderedCanvases;
+    return Scaffold(
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              top: 52,
+              child: PlanCanvasView(key: ValueKey('phone-${canvas.id}'), canvas: canvas, readOnly: true, onNodeTap: (_) => _details(context)),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: 52,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(color: p.surface, border: Border(bottom: BorderSide(color: p.border))),
+                child: Row(children: [
+                  const TucsonMark(size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: canvas.id,
+                        isExpanded: true,
+                        dropdownColor: p.surface,
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.text),
+                        items: [for (final c in canvases) DropdownMenuItem(value: c.id, child: Text(c.name))],
+                        onChanged: (id) => id == null ? null : ref.read(activeCanvasProvider.notifier).open(id),
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _next(context, ref),
+                    icon: const Icon(Icons.bolt_rounded, size: 18),
+                    label: const Text('Next'),
+                  ),
+                ]),
+              ),
+            ),
+            Positioned(
+              right: 12,
+              bottom: 12,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: panelDecoration(p, radius: 8),
+                child: Text('Read-only on a phone', style: TextStyle(fontSize: 11, color: p.muted)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

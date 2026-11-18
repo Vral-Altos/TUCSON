@@ -1,22 +1,26 @@
 /// TUCSON's MCP server: the operator's Google Calendar (read, propose,
 /// commit, rollback), Notion (read what is shared; write only beneath the
-/// TUCSON root) and TUCSON's override/preference log, for the TUCSON agent
-/// on the Mac and in the cloud. Stdio only; opens no port.
+/// TUCSON root), TUCSON's override/preference log and the operator's plan
+/// (the TUCSON app's Flow and Timescale canvases), for the TUCSON agent on
+/// the Mac and in the cloud. Stdio only; opens no port.
 library;
 
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:dart_mcp/server.dart';
+import 'package:plan_core/plan_core.dart';
 import 'package:service_mesh/service_mesh.dart';
 
 import 'src/calendar_api.dart';
 import 'src/notion_api.dart';
+import 'src/plan.dart';
 import 'src/schedule.dart';
 
 export 'src/calendar_api.dart';
 export 'src/credentials.dart';
 export 'src/notion_api.dart';
+export 'src/plan.dart';
 export 'src/schedule.dart';
 
 base class TucsonServer extends MCPServer with ToolsSupport {
@@ -29,13 +33,16 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
        schedule = Schedule(calendar, db, clock: clock),
+       plan = PlanStore(db, clock: clock),
        super.fromStreamChannel(
          implementation: Implementation(name: 'tucson', version: '0.1.0'),
          instructions:
              "The operator's Google Calendar and Notion, for TUCSON. Calendar "
              'writes go through calendar_propose (validated, stored, nothing '
              'written) then calendar_commit only after the operator approves. '
-             'Every commit is a version: calendar_versions and calendar_rollback.',
+             'Every commit is a version: calendar_versions and calendar_rollback. '
+          "The operator's plan (goals → subtasks, dependencies, conditional branches, scheduled blocks) is "
+          'in plan_overview; follow taken branches, treat contingent items as possible, ignore off-plan ones.',
        ) {
     final tools = <Tool, Future<Object?> Function(Map<String, Object?>)>{
       _tool('calendar_list_calendars', 'The calendars of the operator\'s account (id, name, time zone, access).',
@@ -163,6 +170,44 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         'pageId': Schema.string(),
         'properties': Schema.object(),
       }, required: ['pageId', 'properties']): _notionUpdate,
+      _tool('plan_overview',
+          "The operator's plan from the TUCSON app, interpreted: every open node (goal, project, milestone, feature, "
+          'task, subtask, session, event, decision, note) with its times and flags — offPlan (only behind a rejected '
+          'branch: that scenario did not happen), contingent (behind a pending branch: may happen), blocked (an '
+          'unfinished dependency first), overdue, slipped, openDecision — the links (breakdown, dependency, branch '
+          'with its condition and outcome; conflict when scheduled out of order), the open decisions and the next '
+          'actions. Follow taken branches; plan around contingent ones; ignore off-plan ones.',
+          {
+            'canvas': Schema.string(description: 'Only what is on this canvas (name or id).'),
+            'includeClosed': Schema.bool(description: 'Include done and dropped nodes. Default false.'),
+          }, readOnly: true): (a) => plan.overview(canvas: a['canvas'] as String?, includeClosed: a['includeClosed'] == true),
+      _tool('plan_next_actions',
+          'What can be worked on now: open, on the plan, unblocked and actionable; overdue first, then by due date, '
+          'start and priority. Each says if it is contingent.',
+          {'limit': Schema.int(description: 'Default 20.')}, readOnly: true): (a) => plan.nextActions(limit: _int(a, 'limit', 20, 100)),
+      _tool('plan_resolve_branch',
+          'Records which scenario happened, on the operator\'s word (quote it in reason): taken (this branch is the '
+          'plan; its pending alternatives are rejected), rejected, or pending again. Returns what fell off or came '
+          'back onto the plan.',
+          {
+            'linkId': Schema.string(description: 'A branch link id from plan_overview.'),
+            'outcome': Schema.string(description: 'taken | rejected | pending'),
+            'reason': Schema.string(description: "The operator's words."),
+          }, required: ['linkId', 'outcome', 'reason']): _resolveBranch,
+      _tool('plan_update_node',
+          "Changes a node of the operator's plan on their word: status (planned, active, done, dropped), title, "
+          'priority (0-3), notes, startAt / endAt / dueAt (ISO 8601 with offset), or clear: [startAt, endAt, dueAt].',
+          {
+            'id': Schema.string(),
+            'status': Schema.string(),
+            'title': Schema.string(),
+            'priority': Schema.int(),
+            'notes': Schema.string(),
+            'startAt': Schema.string(),
+            'endAt': Schema.string(),
+            'dueAt': Schema.string(),
+            'clear': Schema.list(items: Schema.string()),
+          }, required: ['id']): (a) => plan.updateNode(_str(a, 'id'), a),
     };
     tools.forEach((tool, handler) => registerTool(tool, _wrap(tool.name, handler)));
   }
@@ -171,6 +216,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final NotionApi notion;
   final Firestore db;
   final Schedule schedule;
+  final PlanStore plan;
   final Telemetry? telemetry;
   final DateTime Function() _clock;
 
@@ -251,6 +297,13 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   };
 
   // ---- Calendar
+
+  Future<Object?> _resolveBranch(Map<String, Object?> a) {
+    final outcome = BranchOutcome.values.where((o) => o.name == a['outcome']).firstOrNull;
+    if (outcome == null) throw const FormatException('outcome must be taken, rejected or pending');
+    _str(a, 'reason');
+    return plan.resolve(_str(a, 'linkId'), outcome);
+  }
 
   Future<Object?> _listCalendars(Map<String, Object?> a) async => [
     for (final c in await calendar.listCalendars())

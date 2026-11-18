@@ -1,0 +1,1462 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:plan_core/plan_core.dart';
+
+import '../../data/plan_repository.dart';
+import '../../data/providers.dart';
+import '../theme.dart';
+import 'context_menu.dart';
+import 'inline_editor.dart';
+import 'layout.dart';
+import 'node_card.dart';
+import 'painters.dart';
+import 'view.dart';
+
+/// One canvas, fullscreen: Flow (free 2-D) or Timescale (x is time).
+///
+/// Rendering: the background, links and interaction layers are painters that
+/// repaint on view changes; nodes are widgets in a [Flow] that paints only the
+/// visible ones with the view transform. Panning and zooming rebuild nothing.
+/// Hit-testing is done here against the layout, not by the widgets.
+class PlanCanvasView extends ConsumerStatefulWidget {
+  const PlanCanvasView({super.key, required this.canvas, this.readOnly = false, this.onNodeTap});
+
+  final PlanCanvas canvas;
+
+  /// Phone: pan, pinch and tap only.
+  final bool readOnly;
+  final void Function(String nodeId)? onNodeTap;
+
+  @override
+  ConsumerState<PlanCanvasView> createState() => PlanCanvasState();
+}
+
+sealed class _Drag {}
+
+class _PanDrag extends _Drag {}
+
+class _MoveDrag extends _Drag {
+  _MoveDrag(this.startWorld, this.ids, this.boxes);
+  final Offset startWorld;
+  final Set<String> ids;
+
+  /// Each node's box when the drag began.
+  final Map<String, NodeBox> boxes;
+  bool moved = false;
+}
+
+class _ResizeDrag extends _Drag {
+  _ResizeDrag(this.id, this.left, this.node);
+  final String id;
+  final bool left;
+  final PlanNode node;
+}
+
+class _LinkDrag extends _Drag {
+  _LinkDrag(this.from, this.startScreen);
+  final String from;
+  final Offset startScreen;
+}
+
+class _MarqueeDrag extends _Drag {
+  _MarqueeDrag(this.startWorld, this.base);
+  final Offset startWorld;
+  final Set<String> base;
+  Rect? rect;
+}
+
+class _RangeDrag extends _Drag {
+  _RangeDrag(this.startWorld);
+  final Offset startWorld;
+  (DateTime, DateTime)? range;
+  double laneY = 0;
+}
+
+/// The inline editor's job.
+sealed class _Edit {
+  const _Edit(this.screenAnchor);
+  final Offset Function() screenAnchor;
+}
+
+class _CreateEdit extends _Edit {
+  const _CreateEdit(super.screenAnchor, {required this.world, this.kindHint, this.linkFrom, this.linkFromKind, this.time});
+  final Offset world;
+  final NodeKind? kindHint;
+  final String? linkFrom;
+  final NodeKind? linkFromKind;
+  final (DateTime, DateTime?)? time;
+}
+
+class _RenameEdit extends _Edit {
+  const _RenameEdit(super.screenAnchor, this.nodeId);
+  final String nodeId;
+}
+
+class _ConditionEdit extends _Edit {
+  const _ConditionEdit(super.screenAnchor, this.linkId);
+  final String linkId;
+}
+
+class PlanCanvasState extends ConsumerState<PlanCanvasView> {
+  late CanvasView view;
+  final layout = ValueNotifier(CanvasLayout.empty);
+  final interaction = ValueNotifier(const InteractionState());
+  final rulerHighlight = ValueNotifier<(DateTime, DateTime?)?>(null);
+  final selectedNodes = ValueNotifier<Set<String>>(const {});
+  final focus = FocusNode(debugLabel: 'canvas');
+
+  _Drag? _drag;
+  _Edit? _editValue;
+
+  _Edit? get _edit => _editValue;
+
+  set _edit(_Edit? e) {
+    _editValue = e;
+    ref.read(editingProvider.notifier).set(e != null);
+  }
+
+  /// Bumped for every new edit; the one node editor resets on it and keeps focus.
+  int _editSession = 0;
+  ({Offset at, List<MenuItem> items, String? title})? _menu;
+  Map<String, Placement> _placementOverrides = const {};
+  Map<String, PlanNode> _nodeOverrides = const {};
+  bool _clearOverridesOnData = false;
+  Timer? _overrideTimeout;
+  Timer? _saveView;
+  bool _spaceHeld = false;
+  bool _framed = false;
+  Offset _pointer = Offset.zero;
+  DateTime _lastDown = DateTime(0);
+  Offset _lastDownAt = Offset.zero;
+  String? _hoveredLink;
+  MouseCursor _cursor = SystemMouseCursors.basic;
+  final _cards = <String, (Object, Widget)>{};
+  int _layoutEpoch = -1;
+
+  bool get isTimescale => widget.canvas.kind == CanvasKind.timescale;
+
+  bool get _cmd => HardwareKeyboard.instance.isMetaPressed || HardwareKeyboard.instance.isControlPressed;
+
+  bool get _shift => HardwareKeyboard.instance.isShiftPressed;
+
+  @override
+  void initState() {
+    super.initState();
+    final c = widget.canvas;
+    view = CanvasView(timescale: isTimescale, pan: Offset(c.viewX, c.viewY), scale: c.viewScale, pxPerHour: c.pxPerHour);
+    // A saved view belongs to the desktop; a phone frames the content itself.
+    _framed = !widget.readOnly && (c.viewX != 0 || c.viewY != 0 || c.viewScale != 1);
+    view.addListener(_onView);
+  }
+
+  @override
+  void dispose() {
+    view.removeListener(_onView);
+    if (_editValue != null) WidgetsBinding.instance.addPostFrameCallback((_) => _editingFlag?.set(false));
+    _flushViewSave();
+    _overrideTimeout?.cancel();
+    _anim?.cancel();
+    focus.dispose();
+    super.dispose();
+  }
+
+  void _onView() {
+    if (view.timeEpoch != _layoutEpoch) {
+      // The time scale changed: bars change width, so lay out and rebuild.
+      _layoutEpoch = view.timeEpoch;
+      if (mounted) setState(() {});
+    }
+    if (widget.readOnly) return;
+    _saveView?.cancel();
+    _saveView = Timer(const Duration(milliseconds: 700), _saveViewNow);
+  }
+
+  /// Kept from the last build: the view is also saved from dispose(), where `ref` is gone.
+  PlanRepository? _repo;
+  FlagNotifier? _editingFlag;
+
+  /// Saves a pending view change now (on dispose, before the timer fires).
+  void _flushViewSave() {
+    if (_saveView?.isActive != true) return;
+    _saveView!.cancel();
+    _saveViewNow();
+  }
+
+  void _saveViewNow() {
+    if (widget.readOnly) return;
+    _repo?.saveView(widget.canvas.id,
+        x: view.pan.dx, y: view.pan.dy, scale: view.scale, pxPerHour: isTimescale ? view.pxPerHour : null);
+  }
+
+  PlanData get _data => ref.read(planProvider);
+
+  HistoryNotifier get _history => ref.read(historyProvider.notifier);
+
+  void _apply(Change c) => _history.apply(c);
+
+  // ───────────────────────────── layout ─────────────────────────────
+
+  CanvasLayout _computeLayout(PlanData data) => CanvasLayout.of(
+    data: data,
+    canvas: widget.canvas,
+    pxPerHour: view.pxPerHour,
+    placementOverrides: _placementOverrides,
+    nodeOverrides: _nodeOverrides,
+  );
+
+  void _relayout({bool rebuild = false}) {
+    if (rebuild) {
+      setState(() {});
+    } else {
+      layout.value = _computeLayout(_data);
+    }
+  }
+
+  void _setOverrides(Map<String, Placement> placements, Map<String, PlanNode> nodes, {bool sizes = false}) {
+    _placementOverrides = placements;
+    _nodeOverrides = nodes;
+    _relayout(rebuild: sizes);
+  }
+
+  /// Keeps drag overrides until the written data comes back, so nothing jumps.
+  void _releaseOverridesAfterWrite() {
+    _clearOverridesOnData = true;
+    _overrideTimeout?.cancel();
+    _overrideTimeout = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      _clearOverridesOnData = false;
+      _setOverrides(const {}, const {}, sizes: true);
+    });
+  }
+
+  // ───────────────────────────── public commands ─────────────────────────────
+
+  Offset get viewCenter => Offset(view.size.width / 2, view.size.height / 2);
+
+  /// Frames everything (or [ids]).
+  void fit([Set<String>? ids]) {
+    final l = layout.value;
+    Rect? r;
+    for (final id in ids ?? l.boxes.keys.toSet()) {
+      final b = l.boxes[id];
+      if (b != null) r = r == null ? b.rect : r.expandToInclude(b.rect);
+    }
+    if (r == null) return;
+    if (widget.readOnly && !isTimescale) {
+      // A phone: fill the width, but stay readable; start at the top left.
+      final s = ((view.size.width - 32) / r.width).clamp(0.4, 1.0);
+      final fitsAll = r.width * s <= view.size.width - 32 && r.height * s <= view.size.height - 32;
+      final pan = fitsAll
+          ? Offset(view.size.width / 2, view.size.height / 2) - r.center * s
+          : Offset(16 - r.left * s, 16 - r.top * s);
+      _animateTo(pan, s);
+      return;
+    }
+    final f = view.framing(r.inflate(isTimescale ? 40 : 0));
+    _animateTo(f.pan + (isTimescale ? Offset(0, RulerPainter.height / 2) : Offset.zero), f.scale);
+  }
+
+  void flyTo(String nodeId) {
+    final b = layout.value.boxes[nodeId];
+    if (b == null) return;
+    final scale = isTimescale ? 1.0 : math.max(view.scale, 0.8);
+    _animateTo(Offset(view.size.width / 2, view.size.height / 2) - b.rect.center * scale, scale);
+    ref.read(selectionProvider.notifier).nodes({nodeId});
+  }
+
+  void goToday() {
+    if (!isTimescale) return;
+    final x = view.time.xOf(DateTime.now());
+    _animateTo(Offset(view.size.width * 0.3 - x, view.pan.dy), 1);
+  }
+
+  /// Puts an existing node on this canvas at the centre and selects it.
+  void place(String nodeId) {
+    final world = view.toWorld(viewCenter);
+    final node = _data.nodes[nodeId];
+    if (node == null) return;
+    final size = cardSize(node.kind);
+    final x = isTimescale ? view.time.timeAt(world.dx).millisecondsSinceEpoch.toDouble() : world.dx - size.width / 2;
+    final y = isTimescale ? _laneY(world.dy) : world.dy - size.height / 2;
+    final edits = ref.read(editsProvider);
+    _apply(edits.move(placements: [Placement(canvasId: widget.canvas.id, nodeId: nodeId, x: x, y: y)], label: 'Place'));
+    ref.read(selectionProvider.notifier).nodes({nodeId});
+  }
+
+  /// Starts creating a node at the pointer (or the centre).
+  void quickCreate({NodeKind? kind}) {
+    final screen = (_pointer == Offset.zero || !(Offset.zero & view.size).contains(_pointer)) ? viewCenter : _pointer;
+    _startCreate(view.toWorld(screen), kindHint: kind);
+  }
+
+  Timer? _anim;
+
+  void _animateTo(Offset pan, double scale) {
+    _anim?.cancel();
+    final from = view.pan, fromScale = view.scale;
+    final start = DateTime.now();
+    const ms = 320;
+    _anim = Timer.periodic(const Duration(milliseconds: 16), (t) {
+      final k = (DateTime.now().difference(start).inMilliseconds / ms).clamp(0.0, 1.0);
+      final e = Curves.easeOutCubic.transform(k);
+      view.set(pan: Offset.lerp(from, pan, e), scale: fromScale + (scale - fromScale) * e);
+      if (k >= 1) t.cancel();
+    });
+  }
+
+  // ───────────────────────────── creation & editing ─────────────────────────────
+
+  double _laneY(double y) => (y / laneHeight).floorToDouble() * laneHeight;
+
+  void _startCreate(Offset world,
+      {NodeKind? kindHint, String? linkFrom, NodeKind? linkFromKind, (DateTime, DateTime?)? time, double? laneY}) {
+    if (widget.readOnly) return;
+    if (isTimescale && time == null) {
+      final t = TimeScale.snap(view.time.timeAt(world.dx), view.time.snapStep);
+      time = (t, t.add(const Duration(hours: 1)));
+    }
+    final anchorWorld = isTimescale ? Offset(world.dx, laneY ?? _laneY(world.dy)) : world;
+    setState(() {
+      _menu = null;
+      _editSession++;
+      _edit = _CreateEdit(() => view.toScreen(anchorWorld),
+          world: anchorWorld, kindHint: kindHint, linkFrom: linkFrom, linkFromKind: linkFromKind ?? _data.nodes[linkFrom]?.kind, time: time);
+    });
+  }
+
+  void _commitCreate(_CreateEdit e, String text, Continuation next) {
+    final now = DateTime.now();
+    final q = QuickEntry.parse(text, now: now, day: e.time?.$1, kindHint: e.kindHint);
+    final kind = q.kind ?? e.kindHint ?? NodeKind.task;
+    var start = q.startAt, end = q.endAt;
+    if (start == null && e.time != null) {
+      start = e.time!.$1;
+      end = kind.isPoint ? null : (q.duration != null ? start.add(q.duration!) : e.time!.$2);
+    }
+    final size = cardSize(kind);
+    final double x, y;
+    if (isTimescale) {
+      x = (start ?? view.time.timeAt(e.world.dx)).millisecondsSinceEpoch.toDouble();
+      y = e.world.dy;
+    } else {
+      x = e.world.dx;
+      y = e.world.dy - size.height / 2;
+    }
+    final (change, id) = ref.read(editsProvider).createNode(
+      kind: kind,
+      title: q.title.isEmpty ? text : q.title,
+      canvasId: widget.canvas.id,
+      x: x,
+      y: y,
+      priority: q.priority ?? 0,
+      startAt: start,
+      endAt: end,
+      dueAt: q.dueAt,
+      linkFrom: e.linkFrom,
+      linkFromKind: e.linkFromKind,
+    );
+    _apply(change);
+    ref.read(selectionProvider.notifier).nodes({id});
+    if (next == Continuation.none) {
+      setState(() => _edit = null);
+      focus.requestFocus();
+    } else {
+      // Continue from the node just made; the plan may not show it yet.
+      final made = PlanNode(id: id, kind: kind, title: q.title, startAt: start, endAt: end);
+      final world = isTimescale && start != null
+          ? Rect.fromLTWH(view.time.xOf(start), e.world.dy, end == null ? pointWidth : view.time.widthOf(end.difference(start)), barHeight)
+          : Rect.fromLTWH(e.world.dx, y, size.width, size.height);
+      // At once, so the editor never loses focus between nodes.
+      if (next == Continuation.child) {
+        _addChild(id, assumeWorld: world, assumeNode: made);
+      } else {
+        _addSibling(id, assumeWorld: world, assumeNode: made, parent: e.linkFrom, parentKind: e.linkFromKind);
+      }
+    }
+  }
+
+  /// A new node linked from [parentId], to its right, below its other children.
+  void _addChild(String parentId, {Rect? assumeWorld, PlanNode? assumeNode}) {
+    final box = layout.value.boxes[parentId]?.rect ?? assumeWorld;
+    final parent = _data.nodes[parentId] ?? assumeNode;
+    if (box == null || parent == null) return;
+    final kids = _data.liveLinks.where((l) => l.from == parentId).map((l) => layout.value.boxes[l.to]?.rect).whereType<Rect>();
+    final childKind = _childKind(parent.kind);
+    if (isTimescale) {
+      final start = parent.effectiveEnd ?? view.time.timeAt(box.right + 40);
+      final lane = kids.isEmpty ? box.top : kids.map((r) => r.bottom).reduce(math.max) + (laneHeight - barHeight);
+      _startCreate(Offset(view.time.xOf(start), lane), kindHint: childKind, linkFrom: parentId, linkFromKind: parent.kind,
+          time: (start, start.add(const Duration(hours: 1))), laneY: lane);
+      return;
+    }
+    final y = kids.isEmpty ? box.center.dy : kids.map((r) => r.bottom).reduce(math.max) + 16 + cardSize(childKind).height / 2;
+    final x = box.right + (parent.kind == NodeKind.decision ? 170 : 72);
+    _ensureVisible(Rect.fromLTWH(x, y - 30, 320, 120));
+    _startCreate(Offset(x, y), kindHint: childKind, linkFrom: parentId, linkFromKind: parent.kind);
+  }
+
+  /// A new node under [id], with the same parent.
+  void _addSibling(String id, {Rect? assumeWorld, PlanNode? assumeNode, String? parent, NodeKind? parentKind}) {
+    final box = layout.value.boxes[id]?.rect ?? assumeWorld;
+    final node = _data.nodes[id] ?? assumeNode;
+    if (box == null || node == null) return;
+    parent ??= _data.liveLinks.where((l) => l.to == id).map((l) => l.from).firstOrNull;
+    parentKind ??= _data.nodes[parent]?.kind;
+    if (isTimescale) {
+      final start = node.effectiveEnd ?? view.time.timeAt(box.right);
+      _startCreate(Offset(view.time.xOf(start), box.top), kindHint: node.kind, linkFrom: parent, linkFromKind: parentKind,
+          time: (start, start.add(node.duration ?? const Duration(hours: 1))), laneY: box.top);
+      return;
+    }
+    final y = box.bottom + 16 + cardSize(node.kind).height / 2;
+    _ensureVisible(Rect.fromLTWH(box.left, y - 30, 320, 120));
+    _startCreate(Offset(box.left, y), kindHint: node.kind, linkFrom: parent, linkFromKind: parentKind);
+  }
+
+  NodeKind _childKind(NodeKind k) => switch (k) {
+    NodeKind.goal => NodeKind.project,
+    NodeKind.project => NodeKind.milestone,
+    NodeKind.milestone => NodeKind.feature,
+    NodeKind.feature => NodeKind.task,
+    NodeKind.task => NodeKind.subtask,
+    NodeKind.subtask => NodeKind.subtask,
+    NodeKind.decision => NodeKind.task,
+    _ => NodeKind.task,
+  };
+
+  void _ensureVisible(Rect world) {
+    final s = view.rectToScreen(world);
+    final bounds = Offset.zero & view.size;
+    if (bounds.deflate(24).contains(s.topLeft) && bounds.deflate(24).contains(s.bottomRight)) return;
+    var d = Offset.zero;
+    if (s.right > bounds.right - 300) d += Offset(bounds.right - 300 - s.right, 0);
+    if (s.left < 24) d += Offset(24 - s.left, 0);
+    if (s.bottom > bounds.bottom - 120) d += Offset(0, bounds.bottom - 120 - s.bottom);
+    if (s.top < 80) d += Offset(0, 80 - s.top);
+    _animateTo(view.pan + d, view.scale);
+  }
+
+  void _startRename(String nodeId) {
+    if (widget.readOnly || _data.nodes[nodeId] == null) return;
+    setState(() {
+      _menu = null;
+      _editSession++;
+      _edit = _RenameEdit(() {
+        final b = layout.value.boxes[nodeId];
+        return b == null ? viewCenter : view.toScreen(b.rect.topLeft);
+      }, nodeId);
+    });
+  }
+
+  void _commitRename(String nodeId, String text, Continuation next) {
+    final node = _data.nodes[nodeId];
+    if (next == Continuation.none || node == null) {
+      setState(() => _edit = null);
+      focus.requestFocus();
+    }
+    if (node == null) return;
+    final q = QuickEntry.parse(text, now: DateTime.now(), day: node.startAt, kindHint: node.kind);
+    var updated = node.copyWith(
+      title: q.title.isEmpty ? node.title : q.title,
+      kind: q.kind ?? node.kind,
+      priority: q.priority ?? node.priority,
+      dueAt: q.dueAt ?? node.dueAt,
+    );
+    if (q.startAt != null) {
+      updated = updated.copyWith(startAt: q.startAt, endAt: updated.kind.isPoint ? null : q.endAt);
+    } else if (q.duration != null && node.startAt != null) {
+      updated = updated.copyWith(endAt: node.startAt!.add(q.duration!));
+    }
+    _apply(ref.read(editsProvider).updateNodes([updated], label: 'Rename'));
+    if (next == Continuation.child) _addChild(nodeId);
+    if (next == Continuation.sibling) _addSibling(nodeId);
+  }
+
+  void _startCondition(String linkId) {
+    if (widget.readOnly) return;
+    setState(() {
+      _menu = null;
+      _editSession++;
+      _edit = _ConditionEdit(() {
+        final r = LinksPainter.labelRects[linkId];
+        if (r != null) return view.toScreen(r.topLeft);
+        final l = _data.links[linkId];
+        final a = l == null ? null : layout.value.boxes[l.from], b = l == null ? null : layout.value.boxes[l.to];
+        if (a == null || b == null) return viewCenter;
+        return view.toScreen(LinkPath.between(a.anchorRect, b.anchorRect).at(0.5));
+      }, linkId);
+    });
+  }
+
+  /// Commits whatever is being edited now. Read at commit time, not when the
+  /// editor was last built: typing can outrun a frame.
+  void _commitEditor(String text, Continuation next) {
+    switch (_edit) {
+      case final _CreateEdit e:
+        _commitCreate(e, text, next);
+      case final _RenameEdit e:
+        _commitRename(e.nodeId, text, next);
+      case _ConditionEdit() || null:
+        break;
+    }
+  }
+
+  void _cancelEdit() {
+    setState(() => _edit = null);
+    focus.requestFocus();
+  }
+
+  // ───────────────────────────── node operations ─────────────────────────────
+
+  Set<String> get _selected => ref.read(selectionProvider).nodes;
+
+  void _setStatus(Set<String> ids, NodeStatus status) {
+    final nodes = [for (final id in ids) if (_data.nodes[id] case final n?) n.copyWith(status: status)];
+    _apply(ref.read(editsProvider).updateNodes(nodes, label: 'Mark ${status.name}'));
+  }
+
+  void _toggleDone(Set<String> ids) {
+    final allDone = ids.every((id) => _data.nodes[id]?.status == NodeStatus.done);
+    _setStatus(ids, allDone ? NodeStatus.planned : NodeStatus.done);
+  }
+
+  void _setPriority(Set<String> ids, int p) {
+    final nodes = [for (final id in ids) if (_data.nodes[id] case final n?) n.copyWith(priority: p)];
+    _apply(ref.read(editsProvider).updateNodes(nodes, label: 'Priority'));
+  }
+
+  void _unschedule(Set<String> ids) {
+    final edits = ref.read(editsProvider);
+    final nodes = <PlanNode>[];
+    final placements = <Placement>[];
+    for (final id in ids) {
+      final n = _data.nodes[id];
+      if (n == null || !n.isTimed) continue;
+      nodes.add(n.copyWith(startAt: null, endAt: null));
+      final b = layout.value.boxes[id];
+      if (isTimescale && b != null) {
+        placements.add(Placement(canvasId: widget.canvas.id, nodeId: id, x: n.startAt!.millisecondsSinceEpoch.toDouble(), y: b.rect.top));
+      }
+    }
+    _apply(edits.move(placements: placements, nodes: nodes, label: 'Unschedule'));
+  }
+
+  void _deleteSelection() {
+    final sel = ref.read(selectionProvider);
+    final edits = ref.read(editsProvider);
+    if (sel.nodes.isNotEmpty) {
+      _apply(edits.deleteNodes(sel.nodes));
+    } else if (sel.links.isNotEmpty) {
+      _apply(edits.deleteLinks(sel.links));
+    }
+    ref.read(selectionProvider.notifier).clear();
+  }
+
+  void _duplicateSelection() {
+    final ids = _selected;
+    if (ids.isEmpty) return;
+    final (change, copies) = ref.read(editsProvider).duplicate(ids, widget.canvas.id, dx: isTimescale ? 0 : 32, dy: isTimescale ? laneHeight : 32);
+    _apply(change);
+    ref.read(selectionProvider.notifier).nodes(copies);
+  }
+
+  void _linkSelection() {
+    final ids = _selected.toList();
+    if (ids.length < 2) return;
+    final edits = ref.read(editsProvider);
+    final writes = <DocWrite>[];
+    for (final to in ids.skip(1)) {
+      writes.addAll(edits.createLink(ids.first, to).$1.writes);
+    }
+    _apply(Change('Link', writes));
+  }
+
+  void _nudge(Offset d) {
+    final ids = _selected;
+    if (ids.isEmpty) return;
+    final l = layout.value;
+    final placements = <Placement>[];
+    final nodes = <PlanNode>[];
+    for (final id in ids) {
+      final b = l.boxes[id];
+      final n = _data.nodes[id];
+      if (b == null || n == null) continue;
+      if (isTimescale && n.isTimed && d.dx != 0) {
+        final step = view.time.snapStep * (d.dx.sign.toInt());
+        nodes.add(n.copyWith(startAt: n.startAt!.add(step), endAt: n.endAt?.add(step)));
+      } else if (isTimescale) {
+        final p = _data.placements[placementId(widget.canvas.id, id)];
+        final x = p?.x ?? n.startAt?.millisecondsSinceEpoch.toDouble() ?? 0;
+        placements.add(Placement(canvasId: widget.canvas.id, nodeId: id,
+            x: n.isTimed ? x : x + d.dx / view.pxPerHour * 3600000, y: b.rect.top + d.dy.sign * laneHeight * (d.dy == 0 ? 0 : 1)));
+      } else {
+        final p = _data.placements[placementId(widget.canvas.id, id)];
+        if (p != null) placements.add(p.copyWith(x: p.x + d.dx, y: p.y + d.dy));
+      }
+    }
+    _apply(ref.read(editsProvider).move(placements: placements, nodes: nodes, label: 'Nudge'));
+  }
+
+  // ───────────────────────────── pointer ─────────────────────────────
+
+  bool _nearHandle(Offset screen) {
+    final h = interaction.value.hovered;
+    if (h == null || !interaction.value.showHandle) return false;
+    final b = layout.value.boxes[h];
+    if (b == null || b.shape == NodeShape.point) return false;
+    return (screen - InteractionPainter.handleOf(view.rectToScreen(b.rect))).distance <= 10;
+  }
+
+  /// A bar's resize edge under the pointer: true left, false right.
+  bool? _edgeAt(NodeBox b, Offset screen) {
+    if (!isTimescale || b.shape != NodeShape.bar) return null;
+    final r = view.rectToScreen(b.rect);
+    if (r.width < 18) return null;
+    if ((screen.dx - r.left).abs() <= 6) return true;
+    if ((screen.dx - r.right).abs() <= 6) return false;
+    return null;
+  }
+
+  String? _linkAt(Offset world) {
+    for (final MapEntry(key: id, value: r) in LinksPainter.labelRects.entries) {
+      if (r.contains(world)) return id;
+    }
+    final boxes = layout.value.boxes;
+    final tolerance = 6 / view.scale;
+    String? best;
+    var bestD = tolerance;
+    for (final l in _data.liveLinks) {
+      final a = boxes[l.from], b = boxes[l.to];
+      if (a == null || b == null) continue;
+      final path = LinkPath.between(a.anchorRect, b.anchorRect);
+      if (!a.rect.expandToInclude(b.rect).inflate(80).contains(world)) continue;
+      final d = path.distanceTo(world);
+      if (d < bestD) {
+        bestD = d;
+        best = l.id;
+      }
+    }
+    return best;
+  }
+
+  void _onDown(PointerDownEvent e) {
+    focus.requestFocus();
+    _pointer = e.localPosition;
+    if (_edit != null) return; // the editor commits as it loses focus
+    if (_menu != null) {
+      setState(() => _menu = null);
+      return;
+    }
+    final world = view.toWorld(e.localPosition);
+    if (e.buttons & kSecondaryMouseButton != 0) {
+      _openMenu(e.localPosition, world);
+      return;
+    }
+    if (e.buttons & kMiddleMouseButton != 0 || _spaceHeld) {
+      _drag = _PanDrag();
+      _setCursor(SystemMouseCursors.grabbing);
+      return;
+    }
+    final now = DateTime.now();
+    final isDouble = now.difference(_lastDown).inMilliseconds < 350 && (e.localPosition - _lastDownAt).distance < 6;
+    _lastDown = isDouble ? DateTime(0) : now;
+    _lastDownAt = e.localPosition;
+    final selection = ref.read(selectionProvider.notifier);
+
+    if (_nearHandle(e.localPosition)) {
+      _drag = _LinkDrag(interaction.value.hovered!, e.localPosition);
+      return;
+    }
+    final hit = layout.value.hit(world);
+    if (hit != null) {
+      if (isDouble) {
+        _startRename(hit.id);
+        return;
+      }
+      final edge = _edgeAt(hit, e.localPosition);
+      final node = _data.nodes[hit.id];
+      if (edge != null && node != null) {
+        selection.nodes({hit.id});
+        _drag = _ResizeDrag(hit.id, edge, node);
+        return;
+      }
+      final sel = ref.read(selectionProvider);
+      if (_shift || _cmd) {
+        selection.toggleNode(hit.id);
+      } else if (!sel.nodes.contains(hit.id)) {
+        selection.nodes({hit.id});
+      }
+      final ids = ref.read(selectionProvider).nodes.where(layout.value.boxes.containsKey).toSet();
+      if (ids.contains(hit.id)) {
+        _drag = _MoveDrag(world, ids, {for (final id in ids) id: layout.value.boxes[id]!});
+      }
+      return;
+    }
+    final link = _linkAt(world);
+    if (link != null) {
+      if (isDouble && _data.links[link]?.kind == LinkKind.branch) {
+        _startCondition(link);
+        return;
+      }
+      selection.link(link);
+      return;
+    }
+    if (isDouble) {
+      _startCreate(world);
+      return;
+    }
+    if (isTimescale && _cmd) {
+      _drag = _RangeDrag(world);
+      return;
+    }
+    _drag = _MarqueeDrag(world, _shift ? ref.read(selectionProvider).nodes : const {});
+  }
+
+  void _onMove(PointerMoveEvent e) {
+    _pointer = e.localPosition;
+    final drag = _drag;
+    final world = view.toWorld(e.localPosition);
+    switch (drag) {
+      case null:
+        return;
+      case _PanDrag():
+        view.panBy(e.delta);
+      case _MoveDrag():
+        _dragMove(drag, world, e.localPosition);
+      case _ResizeDrag():
+        _dragResize(drag, world);
+      case _LinkDrag():
+        final target = layout.value.hit(world, slop: 6 / view.scale);
+        interaction.value = InteractionState(
+          linkFrom: drag.from,
+          linkTo: world,
+          linkTarget: target?.id == drag.from ? null : target?.id,
+        );
+      case _MarqueeDrag():
+        drag.rect = Rect.fromPoints(drag.startWorld, world);
+        selectedNodes.value = {...drag.base, ...layout.value.within(drag.rect!)};
+        interaction.value = InteractionState(marquee: drag.rect);
+      case _RangeDrag():
+        final step = view.time.snapStep;
+        var a = TimeScale.snap(view.time.timeAt(math.min(drag.startWorld.dx, world.dx)), step);
+        var b = TimeScale.snap(view.time.timeAt(math.max(drag.startWorld.dx, world.dx)), step);
+        if (!b.isAfter(a)) b = a.add(step);
+        drag.range = (a, b);
+        drag.laneY = _laneY(drag.startWorld.dy);
+        rulerHighlight.value = (a, b);
+        interaction.value = InteractionState(
+          rangeDraft: Rect.fromLTRB(view.time.xOf(a), drag.laneY, view.time.xOf(b), drag.laneY + barHeight),
+        );
+    }
+  }
+
+  void _dragMove(_MoveDrag drag, Offset world, Offset screen) {
+    final delta = world - drag.startWorld;
+    if (!drag.moved) {
+      if ((delta * view.scale).distance < 3) return;
+      drag.moved = true;
+      _setCursor(SystemMouseCursors.grabbing);
+    }
+    final placements = <String, Placement>{};
+    final nodes = <String, PlanNode>{};
+    final cid = widget.canvas.id;
+    final snapOff = _cmd; // timed: ⌘ moves freely; untimed: ⌘ snaps onto the timescale
+    (DateTime, DateTime?)? highlight;
+    for (final MapEntry(key: id, value: box) in drag.boxes.entries) {
+      final n = _data.nodes[id];
+      if (n == null) continue;
+      if (!isTimescale) {
+        placements[id] = Placement(canvasId: cid, nodeId: id, x: box.rect.left + delta.dx, y: box.rect.top + delta.dy);
+        continue;
+      }
+      final y = snapOff ? box.rect.top + delta.dy : _laneY(box.rect.top + delta.dy + laneHeight / 2);
+      if (n.isTimed) {
+        final shift = Duration(milliseconds: (delta.dx / view.pxPerHour * 3600000).round());
+        var start = n.startAt!.add(shift);
+        if (!snapOff) start = TimeScale.snap(start, view.time.snapStep);
+        final moved = n.copyWith(startAt: start, endAt: n.endAt?.add(start.difference(n.startAt!)));
+        nodes[id] = moved;
+        placements[id] = Placement(canvasId: cid, nodeId: id, x: start.millisecondsSinceEpoch.toDouble(), y: y);
+        highlight ??= (moved.startAt!, moved.endAt);
+      } else if (snapOff) {
+        // ⌘ while dragging an untimed card: drop it onto the timescale.
+        final start = TimeScale.snap(view.time.timeAt(box.rect.left + delta.dx), view.time.snapStep);
+        final timed = n.copyWith(startAt: start, endAt: n.kind.isPoint ? null : start.add(const Duration(hours: 1)));
+        nodes[id] = timed;
+        placements[id] = Placement(canvasId: cid, nodeId: id, x: start.millisecondsSinceEpoch.toDouble(), y: _laneY(box.rect.top + delta.dy + laneHeight / 2));
+        highlight ??= (timed.startAt!, timed.endAt);
+      } else {
+        final t = view.time.timeAt(box.rect.left + delta.dx);
+        placements[id] = Placement(canvasId: cid, nodeId: id, x: t.millisecondsSinceEpoch.toDouble(), y: box.rect.top + delta.dy);
+      }
+    }
+    rulerHighlight.value = highlight;
+    final sizeChange = nodes.entries.any((e) => _data.nodes[e.key]?.isTimed != e.value.isTimed) ||
+        _nodeOverrides.entries.any((e) => _data.nodes[e.key]?.isTimed != e.value.isTimed);
+    _setOverrides(placements, nodes, sizes: sizeChange);
+    // Drags near an edge scroll the canvas.
+    const margin = 36.0;
+    var pan = Offset.zero;
+    if (screen.dx < margin) pan += const Offset(8, 0);
+    if (screen.dx > view.size.width - margin) pan += const Offset(-8, 0);
+    if (screen.dy < margin + (isTimescale ? RulerPainter.height : 0)) pan += const Offset(0, 8);
+    if (screen.dy > view.size.height - margin) pan += const Offset(0, -8);
+    if (pan != Offset.zero) view.panBy(pan);
+  }
+
+  void _dragResize(_ResizeDrag drag, Offset world) {
+    final n = drag.node;
+    final step = view.time.snapStep;
+    var t = view.time.timeAt(world.dx);
+    if (!_cmd) t = TimeScale.snap(t, step);
+    PlanNode next;
+    final minLen = _cmd ? const Duration(minutes: 5) : step;
+    if (drag.left) {
+      final latest = n.endAt!.subtract(minLen);
+      next = n.copyWith(startAt: t.isAfter(latest) ? latest : t);
+    } else {
+      final earliest = n.startAt!.add(minLen);
+      next = n.copyWith(endAt: t.isBefore(earliest) ? earliest : t);
+    }
+    rulerHighlight.value = (next.startAt!, next.endAt);
+    _setOverrides(const {}, {drag.id: next}, sizes: true);
+  }
+
+  void _onUp(PointerUpEvent e) {
+    final drag = _drag;
+    _drag = null;
+    rulerHighlight.value = null;
+    final world = view.toWorld(e.localPosition);
+    switch (drag) {
+      case null || _PanDrag():
+        break;
+      case _MoveDrag():
+        if (drag.moved) {
+          _apply(ref.read(editsProvider).move(
+            placements: _placementOverrides.values,
+            nodes: _nodeOverrides.values,
+            label: _nodeOverrides.isEmpty ? 'Move' : 'Reschedule',
+          ));
+          _releaseOverridesAfterWrite();
+        } else if (!_shift && !_cmd) {
+          final hit = layout.value.hit(world);
+          if (hit != null) {
+            ref.read(selectionProvider.notifier).nodes({hit.id});
+            widget.onNodeTap?.call(hit.id);
+          }
+        }
+      case _ResizeDrag():
+        _apply(ref.read(editsProvider).updateNodes(_nodeOverrides.values, label: 'Resize'));
+        _releaseOverridesAfterWrite();
+      case _LinkDrag():
+        final target = interaction.value.linkTarget;
+        interaction.value = const InteractionState();
+        if (target != null) {
+          final (change, linkId) = ref.read(editsProvider).createLink(drag.from, target);
+          _apply(change);
+          if (linkId != null) ref.read(selectionProvider.notifier).link(linkId);
+        } else if ((e.localPosition - drag.startScreen).distance > 24) {
+          // Dropped on empty canvas: create the next node right there.
+          _startCreate(world, linkFrom: drag.from, kindHint: _childKind(_data.nodes[drag.from]?.kind ?? NodeKind.task));
+        }
+      case _MarqueeDrag():
+        interaction.value = const InteractionState();
+        if (drag.rect == null || (drag.rect!.size * view.scale).longestSide < 4) {
+          if (!_shift) ref.read(selectionProvider.notifier).clear();
+        } else {
+          ref.read(selectionProvider.notifier).nodes(selectedNodes.value);
+        }
+      case _RangeDrag():
+        interaction.value = const InteractionState();
+        if (drag.range != null) {
+          _startCreate(Offset(view.time.xOf(drag.range!.$1), drag.laneY), time: drag.range, laneY: drag.laneY);
+        }
+    }
+    _updateHover(e.localPosition);
+  }
+
+  void _onCancel(PointerCancelEvent e) {
+    _drag = null;
+    rulerHighlight.value = null;
+    interaction.value = const InteractionState();
+    _setOverrides(const {}, const {}, sizes: true);
+  }
+
+  void _updateHover(Offset screen) {
+    _pointer = screen;
+    if (_drag != null) return;
+    final world = view.toWorld(screen);
+    final hit = layout.value.hit(world);
+    var hovered = hit?.id;
+    var handle = false;
+    // Keep the hovered node while the pointer is on its handle, just outside it.
+    final prev = interaction.value.hovered;
+    if (hit == null && prev != null && interaction.value.showHandle && _nearHandle(screen)) {
+      hovered = prev;
+      handle = true;
+    } else if (hit != null) {
+      handle = true; // any hovered card offers its connector handle
+    }
+    final link = hit == null ? _linkAt(world) : null;
+    if (link != _hoveredLink) setState(() => _hoveredLink = link);
+    final next = InteractionState(hovered: hovered, showHandle: handle && !widget.readOnly);
+    final cur = interaction.value;
+    if (cur.hovered != next.hovered || cur.showHandle != next.showHandle || cur.marquee != null || cur.linkFrom != null) {
+      interaction.value = next;
+    }
+    MouseCursor cursor = SystemMouseCursors.basic;
+    if (_spaceHeld) {
+      cursor = SystemMouseCursors.grab;
+    } else if (_nearHandle(screen)) {
+      cursor = SystemMouseCursors.precise;
+    } else if (hit != null && _edgeAt(hit, screen) != null) {
+      cursor = SystemMouseCursors.resizeLeftRight;
+    } else if (hit != null || link != null) {
+      cursor = SystemMouseCursors.click;
+    }
+    _setCursor(cursor);
+  }
+
+  void _setCursor(MouseCursor c) {
+    if (c != _cursor) setState(() => _cursor = c);
+  }
+
+  void _onSignal(PointerSignalEvent e) {
+    if (e is PointerScrollEvent) {
+      GestureBinding.instance.pointerSignalResolver.register(e, (event) {
+        final s = event as PointerScrollEvent;
+        if (_cmd) {
+          view.zoomAt(s.localPosition, math.exp(-s.scrollDelta.dy / 400));
+        } else {
+          var d = s.scrollDelta;
+          if (_shift && d.dx == 0) d = Offset(d.dy, 0);
+          view.panBy(-d);
+        }
+        if (_menu != null) setState(() => _menu = null);
+      });
+    } else if (e is PointerScaleEvent) {
+      view.zoomAt(e.localPosition, e.scale);
+    }
+  }
+
+  // ───────────────────────────── keyboard ─────────────────────────────
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    // Keys typed into an editor bubble up through here: leave them alone.
+    if (FocusManager.instance.primaryFocus != focus) return KeyEventResult.ignored;
+    final key = e.logicalKey;
+    if (key == LogicalKeyboardKey.space) {
+      if (e is KeyDownEvent || e is KeyRepeatEvent) {
+        if (!_spaceHeld) {
+          _spaceHeld = true;
+          _setCursor(SystemMouseCursors.grab);
+        }
+      } else if (e is KeyUpEvent) {
+        _spaceHeld = false;
+        _setCursor(SystemMouseCursors.basic);
+      }
+      return KeyEventResult.handled;
+    }
+    if (e is KeyUpEvent) return KeyEventResult.ignored;
+    if (widget.readOnly) return KeyEventResult.ignored;
+    final sel = ref.read(selectionProvider);
+    final one = sel.singleNode;
+    final cmd = _cmd, shift = _shift;
+    final repeat = e is KeyRepeatEvent;
+
+    if (key == LogicalKeyboardKey.escape) {
+      if (_menu != null) {
+        setState(() => _menu = null);
+      } else if (_drag != null) {
+        _onCancel(const PointerCancelEvent());
+      } else {
+        ref.read(selectionProvider.notifier).clear();
+      }
+      return KeyEventResult.handled;
+    }
+    if (cmd && key == LogicalKeyboardKey.keyZ) {
+      shift ? _history.redo() : _history.undo();
+      return KeyEventResult.handled;
+    }
+    if (cmd && key == LogicalKeyboardKey.keyY) {
+      _history.redo();
+      return KeyEventResult.handled;
+    }
+    if (cmd && key == LogicalKeyboardKey.keyA) {
+      ref.read(selectionProvider.notifier).nodes(layout.value.boxes.keys);
+      return KeyEventResult.handled;
+    }
+    if (cmd && key == LogicalKeyboardKey.keyD) {
+      if (!repeat) _duplicateSelection();
+      return KeyEventResult.handled;
+    }
+    if (cmd && (key == LogicalKeyboardKey.equal || key == LogicalKeyboardKey.add)) {
+      view.zoomAt(viewCenter, 1.25);
+      return KeyEventResult.handled;
+    }
+    if (cmd && key == LogicalKeyboardKey.minus) {
+      view.zoomAt(viewCenter, 0.8);
+      return KeyEventResult.handled;
+    }
+    if (cmd && key == LogicalKeyboardKey.digit0) {
+      if (isTimescale) {
+        view.zoomAt(viewCenter, 60 / view.pxPerHour);
+      } else {
+        view.zoomAt(viewCenter, 1 / view.scale);
+      }
+      return KeyEventResult.handled;
+    }
+    if (cmd && key == LogicalKeyboardKey.enter && one != null) {
+      _addSibling(one);
+      return KeyEventResult.handled;
+    }
+    if (cmd) return KeyEventResult.ignored; // ⌘K, ⌘1… belong to the workspace
+
+    if (key == LogicalKeyboardKey.delete || key == LogicalKeyboardKey.backspace) {
+      _deleteSelection();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab) {
+      if (one != null) _addChild(one);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.f2) {
+      if (one != null) {
+        _startRename(one);
+      } else if (sel.singleLink != null && _data.links[sel.singleLink]?.kind == LinkKind.branch) {
+        _startCondition(sel.singleLink!);
+      }
+      return KeyEventResult.handled;
+    }
+    final arrows = {
+      LogicalKeyboardKey.arrowLeft: const Offset(-1, 0),
+      LogicalKeyboardKey.arrowRight: const Offset(1, 0),
+      LogicalKeyboardKey.arrowUp: const Offset(0, -1),
+      LogicalKeyboardKey.arrowDown: const Offset(0, 1),
+    };
+    if (arrows[key] case final d? when sel.nodes.isNotEmpty) {
+      _nudge(d * (shift ? 80 : 8));
+      return KeyEventResult.handled;
+    }
+    if (repeat) return KeyEventResult.ignored;
+    switch (e.character?.toLowerCase()) {
+      case 'n':
+        quickCreate();
+      case 'd' when sel.nodes.isNotEmpty:
+        _toggleDone(sel.nodes);
+      case 'a' when sel.nodes.isNotEmpty:
+        _setStatus(sel.nodes, NodeStatus.active);
+      case 'x' when sel.nodes.isNotEmpty:
+        _setStatus(sel.nodes, NodeStatus.dropped);
+      case 'l':
+        _linkSelection();
+      case 'f':
+        fit(sel.nodes.isEmpty ? null : sel.nodes);
+      case 't':
+        goToday();
+      case 'u' when sel.nodes.isNotEmpty:
+        _unschedule(sel.nodes);
+      case '0' || '1' || '2' || '3' when sel.nodes.isNotEmpty:
+        _setPriority(sel.nodes, int.parse(e.character!));
+      case 'y' when sel.singleLink != null:
+        _apply(ref.read(editsProvider).resolve(sel.singleLink!, BranchOutcome.taken));
+      case 'k' when sel.singleLink != null:
+        _cycleLinkKind(sel.singleLink!);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _cycleLinkKind(String id) {
+    final l = _data.links[id];
+    if (l == null) return;
+    final next = LinkKind.values[(l.kind.index + 1) % LinkKind.values.length];
+    _apply(ref.read(editsProvider).updateLinks([l.copyWith(kind: next)], label: 'Link kind'));
+  }
+
+  // ───────────────────────────── context menu ─────────────────────────────
+
+  void _openMenu(Offset screen, Offset world) {
+    final p = context.palette;
+    final hit = layout.value.hit(world);
+    final edits = ref.read(editsProvider);
+    List<MenuItem> items;
+    String? title;
+    if (hit != null) {
+      if (!_selected.contains(hit.id)) ref.read(selectionProvider.notifier).nodes({hit.id});
+      final ids = _selected.contains(hit.id) ? _selected : {hit.id};
+      final n = _data.nodes[hit.id]!;
+      title = ids.length > 1 ? '${ids.length} nodes' : n.kind.label;
+      items = [
+        if (ids.length == 1) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
+        if (ids.length == 1) MenuItem('Add child', () => _addChild(hit.id), icon: Icons.subdirectory_arrow_right_rounded, shortcut: 'Tab'),
+        if (ids.length == 1) MenuItem('Add sibling', () => _addSibling(hit.id), icon: Icons.add_rounded, shortcut: '⌘↵'),
+        const MenuItem.divider(),
+        MenuItem(n.status == NodeStatus.done ? 'Reopen' : 'Mark done', () => _toggleDone(ids), icon: Icons.check_circle_outline_rounded, shortcut: 'D'),
+        MenuItem('Mark active', () => _setStatus(ids, NodeStatus.active), icon: Icons.play_circle_outline_rounded, shortcut: 'A'),
+        MenuItem('Drop', () => _setStatus(ids, NodeStatus.dropped), icon: Icons.block_rounded, shortcut: 'X'),
+        if (ids.any((id) => _data.nodes[id]?.isTimed ?? false))
+          MenuItem('Unschedule', () => _unschedule(ids), icon: Icons.event_busy_outlined, shortcut: 'U'),
+        if (ids.length > 1) MenuItem('Link first → others', _linkSelection, icon: Icons.trending_flat_rounded, shortcut: 'L'),
+        MenuItem('Duplicate', _duplicateSelection, icon: Icons.copy_rounded, shortcut: '⌘D'),
+        const MenuItem.divider(),
+        MenuItem('Remove from canvas', () => _apply(edits.unplace(widget.canvas.id, ids)), icon: Icons.visibility_off_outlined,
+            enabled: ids.any((id) => _data.placements.containsKey(placementId(widget.canvas.id, id)))),
+        MenuItem('Delete', () => _apply(edits.deleteNodes(ids)), icon: Icons.delete_outline_rounded, shortcut: '⌫', color: p.danger),
+      ];
+    } else if (_linkAt(world) case final linkId?) {
+      ref.read(selectionProvider.notifier).link(linkId);
+      final l = _data.links[linkId]!;
+      title = '${l.kind.name} link';
+      items = [
+        for (final k in LinkKind.values)
+          MenuItem(k.name[0].toUpperCase() + k.name.substring(1), () => _apply(edits.updateLinks([l.copyWith(kind: k)], label: 'Link kind')),
+              icon: l.kind == k ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded),
+        if (l.kind == LinkKind.branch) ...[
+          const MenuItem.divider(),
+          MenuItem('Edit condition', () => _startCondition(linkId), icon: Icons.edit_outlined, shortcut: '↵'),
+          MenuItem('Take this branch', () => _apply(edits.resolve(linkId, BranchOutcome.taken)), icon: Icons.check_rounded, shortcut: 'Y', color: p.success),
+          MenuItem('Reject', () => _apply(edits.resolve(linkId, BranchOutcome.rejected)), icon: Icons.close_rounded),
+          MenuItem('Back to pending', () => _apply(edits.resolve(linkId, BranchOutcome.pending)), icon: Icons.help_outline_rounded),
+        ],
+        const MenuItem.divider(),
+        MenuItem('Delete link', () => _apply(edits.deleteLinks({linkId})), icon: Icons.delete_outline_rounded, color: p.danger),
+      ];
+    } else {
+      title = 'Add';
+      items = [
+        for (final k in NodeKind.values)
+          MenuItem(k.label, () => _startCreate(world, kindHint: k), icon: kindIcon(k), color: null),
+        const MenuItem.divider(),
+        MenuItem('Zoom to fit', fit, icon: Icons.fit_screen_outlined, shortcut: 'F'),
+        if (isTimescale) MenuItem('Today', goToday, icon: Icons.today_outlined, shortcut: 'T'),
+      ];
+    }
+    final size = view.size;
+    final at = Offset(math.min(screen.dx, size.width - 240), math.min(screen.dy, math.max(8, size.height - 36.0 * items.length - 40)));
+    setState(() => _menu = (at: at, items: items, title: title));
+  }
+
+  // ───────────────────────────── build ─────────────────────────────
+
+  Widget _card(PlanNode node, NodeBox box, PlanAnalysis a) {
+    final flags = NodeFlags.of(node.id, a);
+    final key = (node, flags, box.shape, box.rect.size);
+    final cached = _cards[node.id];
+    if (cached != null && cached.$1 == key) return cached.$2;
+    final w = NodeCard(key: ValueKey(node.id), node: node, flags: flags, shape: box.shape, size: box.rect.size);
+    _cards[node.id] = (key, w);
+    return w;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    labelFontFamily = Theme.of(context).textTheme.bodyMedium?.fontFamily;
+    _repo = ref.watch(repositoryProvider);
+    _editingFlag = ref.read(editingProvider.notifier);
+    final data = ref.watch(planProvider);
+    final analysis = ref.watch(analysisProvider);
+    final now = ref.watch(nowProvider);
+    final selection = ref.watch(selectionProvider);
+    if (_clearOverridesOnData) {
+      // The written data is here: drop the drag overrides.
+      final settled = _nodeOverrides.entries.every((e) => data.nodes[e.key] == e.value || data.nodes[e.key] == null) &&
+          _placementOverrides.values.every((pl) => data.placements[pl.id] == pl);
+      if (settled) {
+        _clearOverridesOnData = false;
+        _overrideTimeout?.cancel();
+        _placementOverrides = const {};
+        _nodeOverrides = const {};
+      }
+    }
+    final l = _computeLayout(data);
+    layout.value = l;
+    selectedNodes.value = selection.nodes;
+    _layoutEpoch = view.timeEpoch;
+
+    final nodesOnCanvas = l.order;
+    _cards.removeWhere((id, _) => !l.boxes.containsKey(id));
+    final dragging = _drag is _MoveDrag ? (_drag as _MoveDrag).ids : const <String>{};
+    final paintOrder = [...nodesOnCanvas.where((id) => !dragging.contains(id)), ...nodesOnCanvas.where(dragging.contains)];
+    final children = [
+      for (final id in paintOrder) _card(_nodeOverrides[id] ?? data.nodes[id]!, l.boxes[id]!, analysis),
+    ];
+    final links = data.liveLinks.toList();
+
+    return LayoutBuilder(builder: (context, constraints) {
+      view.size = constraints.biggest;
+      if (!_framed && view.size.width > 0) {
+        _framed = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (isTimescale) {
+            final x = view.time.xOf(DateTime.now());
+            view.set(pan: Offset(view.size.width * 0.3 - x, RulerPainter.height + 20));
+          } else if (layout.value.boxes.isNotEmpty) {
+            fit();
+          } else {
+            view.set(pan: viewCenter);
+          }
+        });
+      }
+      final canvasLayers = Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(color: p.canvas),
+          RepaintBoundary(
+            child: CustomPaint(painter: isTimescale ? TimeGridPainter(view, p, now) : FlowGridPainter(view, p)),
+          ),
+          RepaintBoundary(
+            child: CustomPaint(
+              painter: LinksPainter(
+                view: view,
+                layout: layout,
+                links: links,
+                analysis: analysis,
+                selected: selection.links,
+                hovered: _hoveredLink,
+                palette: p,
+                timescale: isTimescale,
+                repaint: layout,
+              ),
+            ),
+          ),
+          IgnorePointer(
+            child: Flow(
+              clipBehavior: Clip.hardEdge,
+              delegate: _NodesDelegate(view, layout, paintOrder),
+              children: children,
+            ),
+          ),
+          IgnorePointer(
+            child: CustomPaint(
+              painter: InteractionPainter(
+                view: view,
+                layout: layout,
+                state: interaction,
+                selected: selectedNodes,
+                palette: p,
+                readOnly: widget.readOnly,
+              ),
+            ),
+          ),
+          if (isTimescale)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: RulerPainter.height,
+              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, p, now, rulerHighlight))),
+            ),
+          if (data.nodes.isEmpty && !widget.readOnly) const _EmptyHint(),
+        ],
+      );
+
+      if (widget.readOnly) return _readOnlyGestures(canvasLayers);
+
+      return Focus(
+        focusNode: focus,
+        autofocus: true,
+        onKeyEvent: _onKey,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            MouseRegion(
+              cursor: _cursor,
+              onHover: (e) => _updateHover(e.localPosition),
+              onExit: (_) {
+                if (interaction.value.hovered != null) interaction.value = const InteractionState();
+              },
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: _onDown,
+                onPointerMove: _onMove,
+                onPointerUp: _onUp,
+                onPointerCancel: _onCancel,
+                onPointerSignal: _onSignal,
+                onPointerPanZoomUpdate: (e) {
+                  if (e.scale != 1) {
+                    view.zoomAt(e.localPosition, 1 + (e.scale - 1) * 0.15);
+                  } else {
+                    view.panBy(e.panDelta);
+                  }
+                },
+                child: canvasLayers,
+              ),
+            ),
+            if (_edit != null) _editorOverlay(_edit!, data),
+            if (_menu != null)
+              Positioned(
+                left: _menu!.at.dx,
+                top: _menu!.at.dy,
+                child: ContextMenu(items: _menu!.items, title: _menu!.title, onClose: () => setState(() => _menu = null)),
+              ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _editorOverlay(_Edit edit, PlanData data) {
+    final now = DateTime.now();
+    final Widget editor;
+    switch (edit) {
+      case _CreateEdit():
+        editor = InlineEditor(
+          key: const ValueKey('node-editor'),
+          session: _editSession,
+          initial: '',
+          now: now,
+          day: edit.time?.$1,
+          kindHint: edit.kindHint,
+          fixedTime: edit.time,
+          placeholder: edit.linkFrom != null
+              ? 'Next: ${(edit.kindHint ?? NodeKind.task).label.toLowerCase()}…'
+              : 'New ${(edit.kindHint ?? NodeKind.task).label.toLowerCase()}…',
+          onSubmit: _commitEditor,
+          onCancel: _cancelEdit,
+        );
+      case _RenameEdit():
+        final n = data.nodes[edit.nodeId];
+        editor = InlineEditor(
+          key: const ValueKey('node-editor'),
+          session: _editSession,
+          initial: n?.title ?? '',
+          now: now,
+          day: n?.startAt,
+          kindHint: n?.kind,
+          onSubmit: _commitEditor,
+          onCancel: _cancelEdit,
+          width: math.max(300, (layout.value.boxes[edit.nodeId]?.rect.width ?? 0) * view.scale),
+        );
+      case _ConditionEdit():
+        editor = InlineEditor(
+          key: ValueKey('cond-${edit.linkId}'),
+          initial: data.links[edit.linkId]?.condition ?? '',
+          now: now,
+          parse: false,
+          width: 260,
+          placeholder: 'When does this branch apply?',
+          onSubmit: (text, _) {
+            final l = _data.links[edit.linkId];
+            setState(() => _edit = null);
+            focus.requestFocus();
+            if (l != null) _apply(ref.read(editsProvider).updateLinks([l.copyWith(condition: text)], label: 'Condition'));
+          },
+          onCancel: _cancelEdit,
+        );
+    }
+    return AnimatedBuilder(
+      animation: view,
+      builder: (context, child) {
+        final a = edit.screenAnchor();
+        final left = a.dx.clamp(8.0, math.max(8.0, view.size.width - 320)).toDouble();
+        final top = a.dy.clamp(8.0 + (isTimescale ? RulerPainter.height : 0), math.max(8.0, view.size.height - 140)).toDouble();
+        return Stack(children: [Positioned(left: left, top: top - (edit is _CreateEdit ? 18 : 6), child: child!)]);
+      },
+      child: editor,
+    );
+  }
+
+  // Phone: one finger pans, two pinch (time on the timescale), a tap opens.
+  Offset _gestureFocal = Offset.zero;
+  double _gestureScale = 1;
+
+  Widget _readOnlyGestures(Widget child) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onScaleStart: (d) {
+      _gestureFocal = d.localFocalPoint;
+      _gestureScale = 1;
+    },
+    onScaleUpdate: (d) {
+      view.panBy(d.localFocalPoint - _gestureFocal);
+      _gestureFocal = d.localFocalPoint;
+      if (d.pointerCount > 1) {
+        final s = isTimescale ? d.horizontalScale : d.scale;
+        view.zoomAt(d.localFocalPoint, s / _gestureScale);
+        _gestureScale = s;
+      }
+    },
+    onTapUp: (d) {
+      final hit = layout.value.hit(view.toWorld(d.localPosition), slop: 8);
+      if (hit != null) {
+        ref.read(selectionProvider.notifier).nodes({hit.id});
+        widget.onNodeTap?.call(hit.id);
+      } else {
+        ref.read(selectionProvider.notifier).clear();
+      }
+    },
+    child: child,
+  );
+}
+
+/// Paints only the nodes in view, each with the view's transform.
+class _NodesDelegate extends FlowDelegate {
+  _NodesDelegate(this.view, this.layout, this.ids) : super(repaint: Listenable.merge([view, layout]));
+
+  final CanvasView view;
+  final ValueNotifier<CanvasLayout> layout;
+  final List<String> ids;
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) {
+    final b = layout.value.boxes[ids[i]];
+    return b == null ? const BoxConstraints.tightFor(width: 0, height: 0) : BoxConstraints.tight(b.rect.size);
+  }
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final screen = Offset.zero & context.size;
+    final boxes = layout.value.boxes;
+    final s = view.scale;
+    for (var i = 0; i < ids.length; i++) {
+      final b = boxes[ids[i]];
+      if (b == null) continue;
+      // Bars can carry their title to the right, so allow for it.
+      final r = view.rectToScreen(b.shape == NodeShape.bar ? Rect.fromLTWH(b.rect.left, b.rect.top, b.rect.width + 230, b.rect.height) : b.rect);
+      if (!r.overlaps(screen)) continue;
+      context.paintChild(i, transform: Matrix4.identity()
+        ..translateByDouble(r.left, r.top, 0, 1)
+        ..scaleByDouble(s, s, 1, 1));
+    }
+  }
+
+  @override
+  bool shouldRelayout(_NodesDelegate old) => true;
+
+  @override
+  bool shouldRepaint(_NodesDelegate old) => true;
+}
+
+class _EmptyHint extends StatelessWidget {
+  const _EmptyHint();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final style = TextStyle(color: p.muted, fontSize: 13, height: 1.6);
+    return IgnorePointer(
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.blur_on_rounded, size: 34, color: p.faint),
+            const SizedBox(height: 10),
+            Text('No plan yet', style: TextStyle(color: p.text, fontSize: 16, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            Text('Double-click anywhere (or press N) and type.', style: style),
+            Text('Ship v1 #milestone ^fri !!      Gym @tmr @7-8am', style: style.copyWith(fontFamily: 'monospace', fontSize: 12, color: p.faint)),
+            Text('Press ? for every shortcut.', style: style),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -4,7 +4,8 @@ library;
 import 'dart:convert';
 
 import 'package:dart_mcp/client.dart';
-import 'package:service_mesh/service_mesh.dart';
+import 'package:plan_core/plan_core.dart';
+import 'package:service_mesh/service_mesh.dart' hide Placement;
 import 'package:service_mesh/testing.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:test/test.dart';
@@ -405,6 +406,93 @@ void main() {
       final r = await fails('notion_search', {'query': 'x'});
       expect(r['error'], contains('Notion is not connected'));
       expect((await fails('notion_workspaces'))['error'], contains('login-notion'));
+    });
+  });
+
+  group('plan', () {
+    // The app writes these; the agent reads and resolves them.
+    Future<void> put(String collection, String id, Map<String, Object?> fields) =>
+        db.set('$collection/$id', fields);
+
+    setUp(() async {
+      for (final c in [PlanCollections.nodes, PlanCollections.links, PlanCollections.canvases, PlanCollections.placements]) {
+        for (final d in await db.list(c)) {
+          await db.delete(d.path);
+        }
+      }
+      final t = DateTime.utc(2026, 11, 19, 1); // 09:00 +08:00
+      await put(PlanCollections.canvases, 'flow', const PlanCanvas(id: 'flow', name: 'Plan', kind: CanvasKind.flow).toFields());
+      for (final n in [
+        const PlanNode(id: 'g', kind: NodeKind.goal, title: 'Move to Berlin'),
+        const PlanNode(id: 'visa', kind: NodeKind.decision, title: 'Visa outcome'),
+        const PlanNode(id: 'fly', kind: NodeKind.task, title: 'Book flights', priority: 2),
+        const PlanNode(id: 'appeal', kind: NodeKind.task, title: 'File an appeal'),
+        PlanNode(id: 'pack', kind: NodeKind.task, title: 'Pack', startAt: t, endAt: t.add(const Duration(hours: 2))),
+        PlanNode(id: 'late', kind: NodeKind.task, title: 'Renew passport', dueAt: DateTime.utc(2026, 11, 1)),
+      ]) {
+        await put(PlanCollections.nodes, n.id, n.toFields());
+      }
+      for (final l in [
+        const PlanLink(id: 'k1', from: 'g', to: 'visa', kind: LinkKind.breakdown),
+        const PlanLink(id: 'b1', from: 'visa', to: 'fly', kind: LinkKind.branch, condition: 'approved'),
+        const PlanLink(id: 'b2', from: 'visa', to: 'appeal', kind: LinkKind.branch, condition: 'refused'),
+        const PlanLink(id: 'd1', from: 'fly', to: 'pack', kind: LinkKind.dependency),
+      ]) {
+        await put(PlanCollections.links, l.id, l.toFields());
+      }
+      await put(PlanCollections.placements, 'flow__g', const Placement(canvasId: 'flow', nodeId: 'g', x: 0, y: 0).toFields());
+    });
+
+    test('overview interprets the plan: contingent scenarios, an open decision, blocked and overdue', () async {
+      final o = await ok('plan_overview');
+      final nodes = {for (final n in o['nodes'] as List) n['id']: n};
+      expect(nodes['fly']['flags'], ['contingent']);
+      expect(nodes['pack']['flags'], containsAll(['contingent', 'blocked']));
+      expect(nodes['pack']['blockedBy'], ['Book flights']);
+      expect(nodes['late']['flags'], ['overdue']);
+      expect(nodes['visa']['flags'], ['openDecision']);
+      final decision = (o['openDecisions'] as List).single;
+      expect([for (final b in decision['branches'] as List) (b['condition'], b['leadsTo'])],
+          unorderedEquals([('approved', 'Book flights'), ('refused', 'File an appeal')]));
+      expect((o['nextActions'] as List).first['title'], 'Renew passport'); // overdue first
+      expect(o['counts'], containsPair('openDecisions', 1));
+      // One canvas: only what is placed there.
+      final onCanvas = await ok('plan_overview', {'canvas': 'Plan'});
+      expect([for (final n in onCanvas['nodes'] as List) n['id']], ['g']);
+      await fails('plan_overview', {'canvas': 'Nope'});
+    });
+
+    test('taking a branch rejects the alternative and puts its scenario off the plan', () async {
+      final r = await ok('plan_resolve_branch', {'linkId': 'b1', 'outcome': 'taken', 'reason': '"Visa came through!"'});
+      expect([for (final c in r['changed'] as List) (c['linkId'], c['outcome'])], unorderedEquals([('b1', 'taken'), ('b2', 'rejected')]));
+      expect(r['nowOffPlan'], ['File an appeal']);
+      expect((await db.get('${PlanCollections.links}/b2'))!.data['outcome'], 'rejected');
+      final o = await ok('plan_overview');
+      final nodes = {for (final n in o['nodes'] as List) n['id']: n};
+      expect(nodes['fly']['flags'], isEmpty); // no longer contingent
+      expect(nodes['appeal']['flags'], ['offPlan']);
+      expect(o['openDecisions'], isEmpty);
+      // Back to pending: the appeal returns to the plan.
+      final back = await ok('plan_resolve_branch', {'linkId': 'b2', 'outcome': 'pending', 'reason': 'undo'});
+      expect(back['backOnPlan'], ['File an appeal']);
+      await fails('plan_resolve_branch', {'linkId': 'd1', 'outcome': 'taken', 'reason': 'x'});
+      await fails('plan_resolve_branch', {'linkId': 'b1', 'outcome': 'maybe', 'reason': 'x'});
+    });
+
+    test('updating a node: done unblocks its dependants; times are validated', () async {
+      await ok('plan_update_node', {'id': 'fly', 'status': 'done'});
+      final next = (await ok('plan_next_actions'))['list'] as List;
+      expect(next.map((n) => n['title']), contains('Pack'));
+      final moved = await ok('plan_update_node', {'id': 'pack', 'startAt': '2026-11-20T10:00:00+08:00', 'endAt': '2026-11-20T12:30:00+08:00'});
+      expect(moved['startAt'], '2026-11-20T02:00:00.000Z');
+      final stored = (await db.get('${PlanCollections.nodes}/pack'))!.data;
+      expect(stored['title'], 'Pack'); // other fields kept
+      expect(stored['endAt'], DateTime.utc(2026, 11, 20, 4, 30));
+      await ok('plan_update_node', {'id': 'pack', 'clear': ['startAt', 'endAt']});
+      expect((await db.get('${PlanCollections.nodes}/pack'))!.data['startAt'], isNull);
+      await fails('plan_update_node', {'id': 'pack', 'endAt': '2026-11-20T12:30:00+08:00'}); // an end needs a start
+      await fails('plan_update_node', {'id': 'fly', 'status': 'finished'});
+      await fails('plan_update_node', {'id': 'nope', 'status': 'done'});
     });
   });
 }

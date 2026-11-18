@@ -1,0 +1,198 @@
+import 'package:plan_core/plan_core.dart';
+
+import 'plan_repository.dart';
+
+/// Builds [Change]s against the plan as it is now ([data]). Pure: nothing is
+/// written until the change is applied.
+class PlanEdits {
+  PlanEdits(this.data, this.newId, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+
+  final PlanData data;
+  final String Function(String collection) newId;
+  final DateTime Function() _clock;
+
+  DocWrite _node(PlanNode? before, PlanNode? after) => DocWrite(
+    PlanCollections.nodes,
+    (after ?? before)!.id,
+    before: before?.toFields(),
+    after: after?.copyWith(updatedAt: _clock()).toFields(),
+  );
+
+  DocWrite _link(PlanLink? before, PlanLink? after) => DocWrite(
+    PlanCollections.links,
+    (after ?? before)!.id,
+    before: before?.toFields(),
+    after: after?.copyWith(updatedAt: _clock()).toFields(),
+  );
+
+  DocWrite _placement(Placement? before, Placement? after) => DocWrite(
+    PlanCollections.placements,
+    (after ?? before)!.id,
+    before: before?.toFields(),
+    after: after?.toFields(),
+  );
+
+  DocWrite _canvas(PlanCanvas? before, PlanCanvas? after) => DocWrite(
+    PlanCollections.canvases,
+    (after ?? before)!.id,
+    before: before?.toFields(),
+    after: after?.copyWith(updatedAt: _clock()).toFields(),
+  );
+
+  /// A new node placed on [canvasId] at ([x], [y]); optionally linked from
+  /// [linkFrom] (its kind inferred unless [linkKind] is given). Returns the
+  /// change and the new node's id.
+  (Change, String) createNode({
+    required NodeKind kind,
+    required String title,
+    required String canvasId,
+    required double x,
+    required double y,
+    int priority = 0,
+    DateTime? startAt,
+    DateTime? endAt,
+    DateTime? dueAt,
+    String? linkFrom,
+
+    /// [linkFrom]'s kind, when it may not be in [data] yet (just created).
+    NodeKind? linkFromKind,
+    LinkKind? linkKind,
+    BranchOutcome outcome = BranchOutcome.pending,
+  }) {
+    final now = _clock();
+    final node = PlanNode(
+      id: newId(PlanCollections.nodes),
+      kind: kind,
+      title: title,
+      priority: priority,
+      startAt: startAt,
+      endAt: endAt,
+      dueAt: dueAt,
+      createdAt: now,
+    );
+    final writes = [
+      _node(null, node),
+      _placement(null, Placement(canvasId: canvasId, nodeId: node.id, x: x, y: y)),
+    ];
+    final fromKind = linkFrom == null ? null : (data.nodes[linkFrom]?.kind ?? linkFromKind);
+    if (linkFrom != null && fromKind != null) {
+      final k = linkKind ?? inferLinkKind(fromKind, kind);
+      writes.add(_link(null, PlanLink(
+        id: newId(PlanCollections.links),
+        from: linkFrom,
+        to: node.id,
+        kind: k,
+        outcome: k == LinkKind.branch ? outcome : BranchOutcome.pending,
+        createdAt: now,
+      )));
+    }
+    return (Change('Add ${kind.label.toLowerCase()}', writes), node.id);
+  }
+
+  Change updateNodes(Iterable<PlanNode> nodes, {String label = 'Edit'}) => Change(label, [
+    for (final n in nodes)
+      if (data.nodes[n.id] != null && data.nodes[n.id] != n) _node(data.nodes[n.id], n),
+  ]);
+
+  /// Moves and retimes in one step (a drag on the timescale does both).
+  Change move({Iterable<Placement> placements = const [], Iterable<PlanNode> nodes = const [], String label = 'Move'}) =>
+      Change(label, [
+        for (final p in placements)
+          if (data.placements[p.id] != p) _placement(data.placements[p.id], p),
+        ...updateNodes(nodes).writes,
+      ]);
+
+  /// Removes nodes everywhere: their links and placements go with them.
+  Change deleteNodes(Set<String> ids) => Change(ids.length == 1 ? 'Delete' : 'Delete ${ids.length}', [
+    for (final l in data.links.values)
+      if (ids.contains(l.from) || ids.contains(l.to)) _link(l, null),
+    for (final p in data.placements.values)
+      if (ids.contains(p.nodeId)) _placement(p, null),
+    for (final id in ids)
+      if (data.nodes[id] != null) _node(data.nodes[id], null),
+  ]);
+
+  /// Removes nodes from one canvas only.
+  Change unplace(String canvasId, Set<String> ids) => Change('Remove from canvas', [
+    for (final id in ids)
+      if (data.placements[placementId(canvasId, id)] case final p?) _placement(p, null),
+  ]);
+
+  /// Links [from] → [to], unless such a link already exists or it would link a node to itself.
+  (Change, String?) createLink(String from, String to, {LinkKind? kind}) {
+    final a = data.nodes[from], b = data.nodes[to];
+    if (a == null || b == null || from == to) return (const Change('Link', []), null);
+    if (data.links.values.any((l) => l.from == from && l.to == to)) return (const Change('Link', []), null);
+    final link = PlanLink(
+      id: newId(PlanCollections.links),
+      from: from,
+      to: to,
+      kind: kind ?? inferLinkKind(a.kind, b.kind),
+      createdAt: _clock(),
+    );
+    return (Change('Link', [_link(null, link)]), link.id);
+  }
+
+  Change updateLinks(Iterable<PlanLink> links, {String label = 'Edit link'}) => Change(label, [
+    for (final l in links)
+      if (data.links[l.id] != null && data.links[l.id] != l) _link(data.links[l.id], l),
+  ]);
+
+  Change resolve(String linkId, BranchOutcome outcome) =>
+      updateLinks(resolveBranch(data.links, linkId, outcome), label: outcome == BranchOutcome.taken ? 'Take branch' : 'Branch outcome');
+
+  Change deleteLinks(Set<String> ids) => Change('Delete link', [
+    for (final id in ids)
+      if (data.links[id] != null) _link(data.links[id], null),
+  ]);
+
+  /// Copies nodes (and the links among them) onto [canvasId], offset by
+  /// ([dx], [dy]) from their placements there. Returns the new ids.
+  (Change, Set<String>) duplicate(Set<String> ids, String canvasId, {double dx = 32, double dy = 32}) {
+    final now = _clock();
+    final map = <String, String>{};
+    final writes = <DocWrite>[];
+    for (final id in ids) {
+      final n = data.nodes[id];
+      if (n == null) continue;
+      final copy = n.copyWith(id: newId(PlanCollections.nodes), createdAt: now, status: NodeStatus.planned);
+      map[id] = copy.id;
+      writes.add(_node(null, copy));
+      final p = data.placements[placementId(canvasId, id)];
+      if (p != null) {
+        writes.add(_placement(null, Placement(canvasId: canvasId, nodeId: copy.id, x: p.x + dx, y: p.y + dy)));
+      }
+    }
+    for (final l in data.links.values) {
+      if (map.containsKey(l.from) && map.containsKey(l.to)) {
+        writes.add(_link(null, l.copyWith(id: newId(PlanCollections.links), from: map[l.from]!, to: map[l.to]!, createdAt: now)));
+      }
+    }
+    return (Change('Duplicate', writes), map.values.toSet());
+  }
+
+  (Change, String) createCanvas(String name, CanvasKind kind, {double viewX = 0, double viewY = 0, double pxPerHour = 60}) {
+    final order = data.canvases.values.fold<double>(0, (m, c) => c.order > m ? c.order : m) + 1;
+    final canvas = PlanCanvas(
+      id: newId(PlanCollections.canvases),
+      name: name,
+      kind: kind,
+      order: order,
+      viewX: viewX,
+      viewY: viewY,
+      pxPerHour: pxPerHour,
+      createdAt: _clock(),
+    );
+    return (Change('New canvas', [_canvas(null, canvas)]), canvas.id);
+  }
+
+  Change updateCanvas(PlanCanvas canvas, {String label = 'Edit canvas'}) =>
+      Change(label, [if (data.canvases[canvas.id] != canvas) _canvas(data.canvases[canvas.id], canvas)]);
+
+  /// A canvas and its placements; the nodes stay in the plan.
+  Change deleteCanvas(String id) => Change('Delete canvas', [
+    for (final p in data.placements.values)
+      if (p.canvasId == id) _placement(p, null),
+    if (data.canvases[id] != null) _canvas(data.canvases[id], null),
+  ]);
+}

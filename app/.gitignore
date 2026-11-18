@@ -1,0 +1,14 @@
+.dart_tool/
+build/
+.env
+*.freezed.dart
+*.g.dart
+.DS_Store
+*.iml
+.idea/
+.flutter-plugins
+.flutter-plugins-dependencies
+firebase-debug.log
+firestore-debug.log
+.firebase/
+e2e/node_modules/

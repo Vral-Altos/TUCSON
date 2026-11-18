@@ -1,8 +1,16 @@
 # TUCSON (Vral Altos)
 
-The operator's scheduling agent. The agent itself is `agents/consul/tucson/`
-(Claude Code: doctrine in `CLAUDE.md`, strategy pack in `state/profile.md`).
-This repo holds its MCP server.
+The operator's scheduling agent and planning canvas. The agent itself is
+`agents/consul/tucson/` (Claude Code: doctrine in `CLAUDE.md`, strategy pack
+in `state/profile.md`). This repo holds:
+
+- `app/` — **the TUCSON app** (https://tucson.vraltos.dev): Flow and
+  Timescale canvases for goals, projects, milestones, tasks, dependencies,
+  conditional scenarios and time blocks. See `app/README.md`.
+- `plan_core/` — the plan's models and their meaning (off plan, contingent,
+  blocked, overdue, open decisions, next actions), quick-entry parsing and
+  timescale maths; shared by the app and the server.
+- `server/` — TUCSON's MCP server (below).
 
 `server/` — `tucson_mcp`, stdio MCP server (Dart):
 
@@ -15,8 +23,12 @@ This repo holds its MCP server.
   what each workspace shares; writes only beneath that workspace's write
   root (the TUCSON root in Mission Control; others read-only by default).
 - **Learning log**: overrides and learned preferences.
+- **The plan** (the app's data): `plan_overview` (interpreted),
+  `plan_next_actions`, `plan_resolve_branch` and `plan_update_node` (both on
+  the operator's word).
 - State lives in the platform Firestore (`tucson_proposals`,
-  `tucson_versions`, `tucson_overrides`, `tucson_preferences`); credentials
+  `tucson_versions`, `tucson_overrides`, `tucson_preferences`, and the plan's
+  `tucson_plan_*`); credentials
   live in Secret Manager `tucson-credentials` (Terraform in `Vral_Altos/infra`).
 
 One-time setup (operator):
@@ -27,7 +39,8 @@ One-time setup (operator):
     server/build/tucson_mcp notion-root <workspace> [page-id]   # optional
     server/build/tucson_mcp check
 
-Build: `cd server && dart compile exe bin/tucson_mcp.dart -o build/tucson_mcp`.
+Build: `cd plan_core && dart run build_runner build -d`, then
+`cd server && dart compile exe bin/tucson_mcp.dart -o build/tucson_mcp`.
 Tests: `dart test` (Firestore emulator; local stand-ins for the Google and
 Notion APIs).
 

@@ -1,0 +1,314 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:plan_core/plan_core.dart';
+
+import '../../data/providers.dart';
+import '../app.dart';
+import '../theme.dart';
+
+/// The canvas tabs, top left: just the open canvas until hovered, then all of
+/// them, a + for a new one, double-click to rename, × to delete.
+class CanvasTabs extends ConsumerStatefulWidget {
+  const CanvasTabs({super.key, required this.onNew});
+  final void Function(CanvasKind kind) onNew;
+
+  @override
+  ConsumerState<CanvasTabs> createState() => _CanvasTabsState();
+}
+
+class _CanvasTabsState extends ConsumerState<CanvasTabs> {
+  bool open = false;
+  String? renaming;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final data = ref.watch(planProvider);
+    final active = ref.watch(activeCanvasProvider);
+    final canvases = data.orderedCanvases;
+    final current = canvases.where((c) => c.id == active).firstOrNull;
+    final shown = open || renaming != null ? canvases : [?current];
+    return MouseRegion(
+      onEnter: (_) => setState(() => open = true),
+      onExit: (_) => setState(() => open = false),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.all(4),
+          decoration: panelDecoration(p, radius: 12),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: TucsonMark(size: 18)),
+              for (final c in shown)
+                _Tab(
+                  canvas: c,
+                  active: c.id == active,
+                  renaming: renaming == c.id,
+                  showClose: open && canvases.length > 1,
+                  onTap: () => ref.read(activeCanvasProvider.notifier).open(c.id),
+                  onRename: () => setState(() => renaming = c.id),
+                  onRenamed: (name) {
+                    setState(() => renaming = null);
+                    if (name.trim().isNotEmpty && name.trim() != c.name) {
+                      ref.read(historyProvider.notifier).apply(
+                          ref.read(editsProvider).updateCanvas(c.copyWith(name: name.trim()), label: 'Rename canvas'));
+                    }
+                  },
+                  onClose: () {
+                    final rest = canvases.where((x) => x.id != c.id).toList();
+                    if (c.id == active && rest.isNotEmpty) ref.read(activeCanvasProvider.notifier).open(rest.first.id);
+                    ref.read(historyProvider.notifier).apply(ref.read(editsProvider).deleteCanvas(c.id));
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text('Deleted canvas "${c.name}". Its nodes stay in the plan.'),
+                      action: SnackBarAction(label: 'Undo', onPressed: () => ref.read(historyProvider.notifier).undo()),
+                    ));
+                  },
+                ),
+              if (open)
+                PopupMenuButton<CanvasKind>(
+                  tooltip: 'New canvas',
+                  onSelected: widget.onNew,
+                  position: PopupMenuPosition.under,
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: CanvasKind.flow, child: _KindRow(Icons.account_tree_outlined, 'Flow canvas', 'Break goals down; link and branch')),
+                    PopupMenuItem(value: CanvasKind.timescale, child: _KindRow(Icons.view_timeline_outlined, 'Timescale canvas', 'Place things in time')),
+                  ],
+                  child: Padding(padding: const EdgeInsets.all(7), child: Icon(Icons.add_rounded, size: 18, color: p.muted)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KindRow extends StatelessWidget {
+  const _KindRow(this.icon, this.title, this.sub);
+  final IconData icon;
+  final String title, sub;
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+    Icon(icon, size: 18),
+    const SizedBox(width: 10),
+    Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+      Text(sub, style: TextStyle(fontSize: 11, color: context.palette.muted)),
+    ]),
+  ]);
+}
+
+class _Tab extends StatefulWidget {
+  const _Tab({
+    required this.canvas,
+    required this.active,
+    required this.renaming,
+    required this.showClose,
+    required this.onTap,
+    required this.onRename,
+    required this.onRenamed,
+    required this.onClose,
+  });
+  final PlanCanvas canvas;
+  final bool active, renaming, showClose;
+  final VoidCallback onTap, onRename, onClose;
+  final ValueChanged<String> onRenamed;
+
+  @override
+  State<_Tab> createState() => _TabState();
+}
+
+class _TabState extends State<_Tab> {
+  bool hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final c = widget.canvas;
+    final icon = c.kind == CanvasKind.flow ? Icons.account_tree_outlined : Icons.view_timeline_outlined;
+    return MouseRegion(
+      onEnter: (_) => setState(() => hover = true),
+      onExit: (_) => setState(() => hover = false),
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: widget.onTap,
+        onDoubleTap: widget.onRename,
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+          decoration: BoxDecoration(
+            color: widget.active ? p.accent.withValues(alpha: 0.13) : (hover ? p.border.withValues(alpha: 0.5) : null),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 15, color: widget.active ? p.accent : p.muted),
+            const SizedBox(width: 7),
+            if (widget.renaming)
+              SizedBox(
+                width: 140,
+                child: TextField(
+                  autofocus: true,
+                  controller: TextEditingController(text: c.name)..selection = TextSelection(baseOffset: 0, extentOffset: c.name.length),
+                  style: TextStyle(fontSize: 13, color: p.text),
+                  decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 4)),
+                  onSubmitted: widget.onRenamed,
+                  onTapOutside: (_) => widget.onRenamed(c.name),
+                ),
+              )
+            else
+              Text(c.name, style: TextStyle(fontSize: 13, fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500, color: widget.active ? p.text : p.muted)),
+            SizedBox(
+              width: 20,
+              child: widget.showClose && hover
+                  ? InkWell(
+                      onTap: widget.onClose,
+                      borderRadius: BorderRadius.circular(5),
+                      child: Icon(Icons.close_rounded, size: 14, color: p.muted),
+                    )
+                  : null,
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Bottom left: whether edits are saved, and what needs attention.
+class StatusBar extends ConsumerWidget {
+  const StatusBar({super.key, required this.onNext, required this.onDecisions, required this.onHelp});
+  final VoidCallback onNext, onDecisions, onHelp;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final sync = ref.watch(syncStateProvider);
+    final a = ref.watch(analysisProvider);
+    final loaded = ref.watch(planStreamProvider).hasValue;
+    final (Color dot, String text) = sync.error != null
+        ? (p.danger, 'Not connected')
+        : !loaded
+            ? (p.faint, 'Loading…')
+            : sync.pendingWrites
+                ? (p.warning, 'Saving…')
+                : (p.success, 'Saved');
+    final style = TextStyle(fontSize: 11.5, color: p.muted);
+    Widget link(String label, Color color, VoidCallback onTap) => InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(5),
+      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2), child: Text(label, style: style.copyWith(color: color, fontWeight: FontWeight.w600))),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: panelDecoration(p, radius: 10),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Tooltip(
+          message: sync.error?.toString() ?? '',
+          child: Row(children: [
+            Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+            const SizedBox(width: 6),
+            Text(text, style: style),
+          ]),
+        ),
+        if (a.overdue.isNotEmpty) ...[const SizedBox(width: 8), link('${a.overdue.length} overdue', p.danger, onNext)],
+        if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', p.warning, onDecisions)],
+        const SizedBox(width: 8),
+        link('?', p.muted, onHelp),
+      ]),
+    );
+  }
+}
+
+/// Every shortcut, on ?.
+class HelpSheet extends StatelessWidget {
+  const HelpSheet({super.key, required this.onClose});
+  final VoidCallback onClose;
+
+  static const groups = <(String, List<(String, String)>)>[
+    ('Create', [
+      ('Double-click / N', 'New node here; type, then ↵'),
+      ('Tab', 'New child of the selected node'),
+      ('⌘↵', 'New sibling'),
+      ('Drag the ● handle', 'Link to a node, or drop on empty canvas for a new one'),
+      ('⌘-drag (timescale)', 'Draw a time block'),
+      ('Right-click', 'Add a node of any kind'),
+    ]),
+    ('Quick entry', [
+      ('#task #ms #p #d …', 'Kind (goal, project, milestone, feature, task, subtask, session, event, decision, note)'),
+      ('@fri @14:30 @9-11am', 'When'),
+      ('~45m ~2h', 'How long'),
+      ('^fri ^21/11', 'Due'),
+      ('! !! !!!', 'Priority'),
+    ]),
+    ('Edit', [
+      ('↵ / F2', 'Rename (tokens work here too)'),
+      ('D · A · X', 'Done · active · drop'),
+      ('0–3', 'Priority'),
+      ('L', 'Link first selected → the others'),
+      ('U', 'Unschedule'),
+      ('Y · K (link)', 'Take branch · cycle link kind'),
+      ('⌘D · ⌫', 'Duplicate · delete'),
+      ('Arrows', 'Nudge (timescale: by the snap step)'),
+      ('⌘Z · ⌘⇧Z', 'Undo · redo'),
+    ]),
+    ('Move around', [
+      ('Scroll · Space-drag', 'Pan'),
+      ('⌘-scroll · pinch', 'Zoom (timescale: stretch time)'),
+      ('F · T', 'Fit · today'),
+      ('Drag · ⌘ while dragging', 'Snap to the timescale · move freely'),
+      ('⌘K · ⌘J', 'Find · next actions'),
+      ('⌘1…9', 'Switch canvas'),
+      ('I', 'Show or hide the inspector'),
+    ]),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Material(
+      type: MaterialType.transparency,
+      child: Container(
+        width: 760,
+        constraints: const BoxConstraints(maxHeight: 600),
+        padding: const EdgeInsets.all(22),
+        decoration: panelDecoration(p, radius: 16),
+        child: SingleChildScrollView(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Text('Shortcuts', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: p.text)),
+              const Spacer(),
+              IconButton(onPressed: onClose, icon: Icon(Icons.close_rounded, color: p.muted)),
+            ]),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 28,
+              runSpacing: 18,
+              children: [
+                for (final (title, rows) in groups)
+                  SizedBox(
+                    width: 340,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(title.toUpperCase(), style: TextStyle(fontSize: 10.5, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: p.accent)),
+                      const SizedBox(height: 8),
+                      for (final (keys, what) in rows)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            SizedBox(width: 140, child: Text(keys, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.text))),
+                            Expanded(child: Text(what, style: TextStyle(fontSize: 12, color: p.muted))),
+                          ]),
+                        ),
+                    ]),
+                  ),
+              ],
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,691 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:plan_core/plan_core.dart';
+
+import '../../data/plan_repository.dart';
+import '../../data/providers.dart';
+import '../format.dart';
+import '../theme.dart';
+
+/// The details of the one selected node or link, beside the canvas. Every
+/// field saves on Enter or when it loses focus; Esc in a field restores it.
+class Inspector extends ConsumerWidget {
+  const Inspector({super.key, required this.onFocusNode, this.readOnly = false, this.width = 320});
+
+  /// Select and show another node (from a relation).
+  final void Function(String nodeId) onFocusNode;
+  final bool readOnly;
+  final double width;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sel = ref.watch(selectionProvider);
+    final data = ref.watch(planProvider);
+    final p = context.palette;
+    Widget? body;
+    if (sel.singleNode != null && data.nodes[sel.singleNode] != null) {
+      body = _NodePanel(key: ValueKey('n-${sel.singleNode}'), node: data.nodes[sel.singleNode]!, onFocusNode: onFocusNode, readOnly: readOnly);
+    } else if (sel.singleLink != null && data.links[sel.singleLink] != null) {
+      body = _LinkPanel(key: ValueKey('l-${sel.singleLink}'), link: data.links[sel.singleLink]!, onFocusNode: onFocusNode, readOnly: readOnly);
+    } else if (sel.nodes.length > 1) {
+      body = _MultiPanel(ids: sel.nodes);
+    }
+    if (body == null) return const SizedBox.shrink();
+    return Container(
+      width: width,
+      constraints: const BoxConstraints(maxHeight: 720),
+      decoration: panelDecoration(p, radius: 14),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: Material(type: MaterialType.transparency, child: SingleChildScrollView(padding: const EdgeInsets.all(14), child: body)),
+      ),
+    );
+  }
+}
+
+Widget _label(Palette p, String text) => Padding(
+  padding: const EdgeInsets.only(top: 14, bottom: 6),
+  child: Text(text.toUpperCase(), style: TextStyle(fontSize: 10, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: p.faint)),
+);
+
+/// A text field that commits on submit or blur.
+class _Field extends StatefulWidget {
+  const _Field({required this.value, required this.onCommit, this.hint, this.maxLines = 1, this.style, this.readOnly = false, this.display});
+  final String value;
+  final ValueChanged<String> onCommit;
+  final String? hint;
+  final int maxLines;
+  final TextStyle? style;
+  final bool readOnly;
+
+  /// Shown while not editing (e.g. a formatted time); editing shows [value].
+  final String? display;
+
+  @override
+  State<_Field> createState() => _FieldState();
+}
+
+class _FieldState extends State<_Field> {
+  late final controller = TextEditingController(text: widget.display ?? widget.value);
+  final focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    focus.addListener(() {
+      if (focus.hasFocus) {
+        controller.text = widget.value;
+        controller.selection = TextSelection(baseOffset: 0, extentOffset: controller.text.length);
+      } else {
+        _commit();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(_Field old) {
+    super.didUpdateWidget(old);
+    if (!focus.hasFocus) controller.text = widget.display ?? widget.value;
+  }
+
+  void _commit() {
+    if (controller.text != widget.value) widget.onCommit(controller.text);
+    if (!focus.hasFocus) controller.text = widget.display ?? widget.value;
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: controller,
+    focusNode: focus,
+    readOnly: widget.readOnly,
+    maxLines: widget.maxLines,
+    minLines: 1,
+    style: widget.style ?? TextStyle(fontSize: 13, color: context.palette.text),
+    decoration: InputDecoration(hintText: widget.hint),
+    onSubmitted: widget.maxLines == 1 ? (_) => focus.unfocus() : null,
+    onTapOutside: (_) => focus.unfocus(),
+  );
+}
+
+class _Segmented<T> extends StatelessWidget {
+  const _Segmented({required this.values, required this.selected, required this.label, required this.onSelect, this.color});
+  final List<T> values;
+  final T selected;
+  final String Function(T) label;
+  final ValueChanged<T>? onSelect;
+  final Color? Function(T)? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(color: p.canvas, borderRadius: BorderRadius.circular(9), border: Border.all(color: p.border)),
+      child: Row(
+        children: [
+          for (final v in values)
+            Expanded(
+              child: GestureDetector(
+                onTap: onSelect == null ? null : () => onSelect!(v),
+                child: MouseRegion(
+                  cursor: onSelect == null ? SystemMouseCursors.basic : SystemMouseCursors.click,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    decoration: BoxDecoration(
+                      color: v == selected ? p.surfaceRaised : null,
+                      borderRadius: BorderRadius.circular(6),
+                      border: v == selected ? Border.all(color: p.border) : null,
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(label(v),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: v == selected ? FontWeight.w700 : FontWeight.w500,
+                          color: v == selected ? (color?.call(v) ?? p.text) : p.muted,
+                        )),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NodePanel extends ConsumerWidget {
+  const _NodePanel({super.key, required this.node, required this.onFocusNode, required this.readOnly});
+  final PlanNode node;
+  final void Function(String) onFocusNode;
+  final bool readOnly;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final data = ref.watch(planProvider);
+    final a = ref.watch(analysisProvider);
+    final now = ref.watch(nowProvider);
+    final hue = p.kind(node.kind);
+    void save(PlanNode n, [String label = 'Edit']) {
+      if (readOnly) return;
+      ref.read(historyProvider.notifier).apply(ref.read(editsProvider).updateNodes([n], label: label));
+    }
+
+    String name(String id) => data.nodes[id]?.title ?? '…';
+    final links = data.liveLinks.toList();
+    final dependsOn = [for (final l in links) if (l.to == node.id && l.kind == LinkKind.dependency) l.from];
+    final unlocks = [for (final l in links) if (l.from == node.id && l.kind == LinkKind.dependency) l.to];
+    final parents = a.parents[node.id] ?? const [];
+    final children = a.children[node.id] ?? const [];
+    final branches = [for (final l in links) if (l.from == node.id && l.kind == LinkKind.branch) l];
+    final canvases = [
+      for (final c in data.orderedCanvases)
+        if (data.placements.containsKey(placementId(c.id, node.id)) || (c.kind == CanvasKind.timescale && c.showAllTimed && node.isTimed)) c.name,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(kindIcon(node.kind), size: 16, color: hue),
+            const SizedBox(width: 6),
+            PopupMenuButton<NodeKind>(
+              enabled: !readOnly,
+              tooltip: 'Kind',
+              onSelected: (k) => save(node.copyWith(kind: k, endAt: k.isPoint ? null : node.endAt), 'Kind'),
+              itemBuilder: (_) => [
+                for (final k in NodeKind.values)
+                  PopupMenuItem(value: k, height: 34, child: Row(children: [
+                    Icon(kindIcon(k), size: 15, color: p.kind(k)),
+                    const SizedBox(width: 8),
+                    Text(k.label, style: const TextStyle(fontSize: 13)),
+                  ])),
+              ],
+              child: Row(children: [
+                Text(node.kind.label.toUpperCase(), style: TextStyle(fontSize: 11, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: hue)),
+                if (!readOnly) Icon(Icons.expand_more_rounded, size: 16, color: p.muted),
+              ]),
+            ),
+            const Spacer(),
+            IconButton(
+              tooltip: 'Close (Esc)',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.close_rounded, size: 17, color: p.muted),
+              onPressed: () => ref.read(selectionProvider.notifier).clear(),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        _Field(
+          value: node.title,
+          hint: 'Title',
+          readOnly: readOnly,
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.text),
+          onCommit: (v) => v.trim().isEmpty ? null : save(node.copyWith(title: v.trim()), 'Rename'),
+        ),
+        _Insights(node: node, analysis: a, data: data, onFocusNode: onFocusNode),
+        _label(p, 'Status'),
+        _Segmented<NodeStatus>(
+          values: NodeStatus.values,
+          selected: node.status,
+          label: (s) => s.name[0].toUpperCase() + s.name.substring(1),
+          color: (s) => switch (s) { NodeStatus.done => p.success, NodeStatus.active => p.accent, NodeStatus.dropped => p.danger, _ => null },
+          onSelect: readOnly ? null : (s) => save(node.copyWith(status: s), 'Status'),
+        ),
+        _label(p, 'Priority'),
+        _Segmented<int>(
+          values: const [0, 1, 2, 3],
+          selected: node.priority,
+          label: (v) => v == 0 ? '—' : '!' * v,
+          color: (v) => v == 3 ? p.danger : (v > 0 ? p.warning : null),
+          onSelect: readOnly ? null : (v) => save(node.copyWith(priority: v), 'Priority'),
+        ),
+        _label(p, 'When'),
+        _TimeRow(
+          label: 'Start',
+          value: node.startAt,
+          readOnly: readOnly,
+          now: now,
+          onClear: () => save(node.copyWith(startAt: null, endAt: null), 'Unschedule'),
+          onCommit: (text) {
+            final w = parseWhen(text, now: now, day: node.startAt ?? now);
+            if (w == null) return;
+            final keep = node.duration ?? const Duration(hours: 1);
+            final start = w.at;
+            final end = node.kind.isPoint ? null : (w.until ?? (w.hasTime ? start.add(keep) : start.add(const Duration(days: 1))));
+            save(node.copyWith(startAt: start, endAt: end), 'Schedule');
+          },
+        ),
+        if (!node.kind.isPoint && node.startAt != null) ...[
+          const SizedBox(height: 6),
+          _TimeRow(
+            label: 'End',
+            value: node.endAt,
+            readOnly: readOnly,
+            now: now,
+            trailing: node.duration == null ? null : formatDuration(node.duration!),
+            onCommit: (text) {
+              final w = parseWhen(text, now: now, day: node.startAt);
+              if (w == null || !w.at.isAfter(node.startAt!)) return;
+              save(node.copyWith(endAt: w.at), 'Schedule');
+            },
+          ),
+        ],
+        const SizedBox(height: 6),
+        _TimeRow(
+          label: 'Due',
+          value: node.dueAt,
+          readOnly: readOnly,
+          now: now,
+          danger: a.overdue.contains(node.id),
+          onClear: () => save(node.copyWith(dueAt: null), 'Due'),
+          onCommit: (text) {
+            final w = parseWhen(text, now: now, day: now);
+            if (w == null) return;
+            final due = w.hasTime ? w.at : DateTime(w.at.year, w.at.month, w.at.day, 23, 59);
+            save(node.copyWith(dueAt: due), 'Due');
+          },
+        ),
+        if (branches.isNotEmpty) ...[
+          _label(p, 'Scenarios'),
+          for (final b in branches) _BranchRow(link: b, target: name(b.to), readOnly: readOnly, onFocusNode: onFocusNode),
+        ],
+        _label(p, 'Notes'),
+        _Field(
+          value: node.notes,
+          hint: readOnly ? '' : 'Context, links, the why…',
+          maxLines: 8,
+          readOnly: readOnly,
+          onCommit: (v) => save(node.copyWith(notes: v), 'Notes'),
+        ),
+        if (parents.isNotEmpty || children.isNotEmpty || dependsOn.isNotEmpty || unlocks.isNotEmpty) _label(p, 'Relations'),
+        if (parents.isNotEmpty) _Relation('Part of', parents, name, onFocusNode),
+        if (children.isNotEmpty) _Relation('Breaks down into', children, name, onFocusNode),
+        if (dependsOn.isNotEmpty) _Relation('After', dependsOn, name, onFocusNode),
+        if (unlocks.isNotEmpty) _Relation('Unlocks', unlocks, name, onFocusNode),
+        if (canvases.isNotEmpty) ...[
+          _label(p, 'On canvases'),
+          Text(canvases.join(' · '), style: TextStyle(fontSize: 12, color: p.muted)),
+        ],
+        if (!readOnly) ...[
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: p.danger),
+              onPressed: () {
+                ref.read(historyProvider.notifier).apply(ref.read(editsProvider).deleteNodes({node.id}));
+                ref.read(selectionProvider.notifier).clear();
+              },
+              icon: const Icon(Icons.delete_outline_rounded, size: 17),
+              label: const Text('Delete everywhere'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _TimeRow extends StatelessWidget {
+  const _TimeRow({
+    required this.label,
+    required this.value,
+    required this.onCommit,
+    required this.now,
+    this.onClear,
+    this.readOnly = false,
+    this.trailing,
+    this.danger = false,
+  });
+  final String label;
+  final DateTime? value;
+  final ValueChanged<String> onCommit;
+  final VoidCallback? onClear;
+  final DateTime now;
+  final bool readOnly, danger;
+  final String? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final shown = value == null ? '' : formatDateTime(value!);
+    return Row(
+      children: [
+        SizedBox(width: 44, child: Text(label, style: TextStyle(fontSize: 12, color: p.muted))),
+        Expanded(
+          child: _Field(
+            value: value == null ? '' : '${value!.day}/${value!.month}/${value!.year} ${formatTime(value!)}',
+            display: shown,
+            hint: readOnly ? '—' : 'fri 14:00 · tmr 9-11 · 21/11',
+            readOnly: readOnly,
+            style: TextStyle(fontSize: 13, color: danger ? p.danger : p.text, fontWeight: danger ? FontWeight.w700 : null),
+            onCommit: onCommit,
+          ),
+        ),
+        if (trailing != null) Padding(padding: const EdgeInsets.only(left: 6), child: Text(trailing!, style: TextStyle(fontSize: 11, color: p.muted))),
+        if (onClear != null && value != null && !readOnly)
+          IconButton(
+            tooltip: 'Clear',
+            visualDensity: VisualDensity.compact,
+            onPressed: onClear,
+            icon: Icon(Icons.close_rounded, size: 15, color: p.faint),
+          ),
+      ],
+    );
+  }
+}
+
+class _Relation extends StatelessWidget {
+  const _Relation(this.label, this.ids, this.name, this.onFocusNode);
+  final String label;
+  final List<String> ids;
+  final String Function(String) name;
+  final void Function(String) onFocusNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: 96, child: Text(label, style: TextStyle(fontSize: 12, color: p.muted))),
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [for (final id in ids) _Pill(name(id), onTap: () => onFocusNode(id))],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill(this.text, {this.onTap, this.color});
+  final String text;
+  final VoidCallback? onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return MouseRegion(
+      cursor: onTap == null ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: (color ?? p.muted).withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: color ?? p.text, fontWeight: FontWeight.w500)),
+        ),
+      ),
+    );
+  }
+}
+
+/// What the analysis says about this node, in words.
+class _Insights extends StatelessWidget {
+  const _Insights({required this.node, required this.analysis, required this.data, required this.onFocusNode});
+  final PlanNode node;
+  final PlanAnalysis analysis;
+  final PlanData data;
+  final void Function(String) onFocusNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final a = analysis;
+    final id = node.id;
+    final items = <Widget>[];
+    void add(IconData icon, Color color, String text, [List<String> refs = const []]) {
+      items.add(Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(padding: const EdgeInsets.only(top: 1), child: Icon(icon, size: 14, color: color)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Wrap(spacing: 4, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text(text, style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600)),
+              for (final r in refs) _Pill(data.nodes[r]?.title ?? '…', onTap: () => onFocusNode(r), color: color),
+            ]),
+          ),
+        ]),
+      ));
+    }
+
+    if (a.offPath.contains(id)) add(Icons.alt_route_rounded, p.faint, 'Off the plan: only reachable through a rejected branch');
+    if (a.contingent.contains(id)) add(Icons.help_outline_rounded, p.warning, 'Contingent on a pending scenario');
+    if (a.isBlocked(id)) add(Icons.lock_outline_rounded, p.muted, 'Waiting on', a.blockedBy[id]!);
+    if (a.overdue.contains(id)) add(Icons.flag_rounded, p.danger, 'Overdue');
+    if (a.slipped.contains(id)) add(Icons.history_rounded, p.warning, 'Slipped: its time passed and it never started');
+    if (a.openDecisions.contains(id)) add(Icons.call_split_rounded, p.warning, 'Decision open: take a scenario below');
+    final conflicts = [
+      for (final l in data.liveLinks)
+        if (a.conflicts.contains(l.id) && (l.from == id || l.to == id)) l.from == id ? l.to : l.from,
+    ];
+    if (conflicts.isNotEmpty) add(Icons.warning_amber_rounded, p.danger, 'Scheduled out of order with', conflicts);
+    final prog = a.progress[id];
+    if (prog != null && prog.total > 0) {
+      items.add(Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                value: prog.done / prog.total,
+                minHeight: 5,
+                backgroundColor: p.border,
+                color: p.kind(node.kind),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text('${prog.done}/${prog.total}', style: TextStyle(fontSize: 12, color: p.muted)),
+        ]),
+      ));
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: items);
+  }
+}
+
+class _BranchRow extends ConsumerWidget {
+  const _BranchRow({required this.link, required this.target, required this.readOnly, required this.onFocusNode});
+  final PlanLink link;
+  final String target;
+  final bool readOnly;
+  final void Function(String) onFocusNode;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final color = switch (link.outcome) {
+      BranchOutcome.taken => p.success,
+      BranchOutcome.rejected => p.faint,
+      BranchOutcome.pending => p.warning,
+    };
+    void resolve(BranchOutcome o) => ref.read(historyProvider.notifier).apply(ref.read(editsProvider).resolve(link.id, o));
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: color.withValues(alpha: 0.5))),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(link.condition.isEmpty ? 'if …' : link.condition,
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: color,
+                    decoration: link.outcome == BranchOutcome.rejected ? TextDecoration.lineThrough : null)),
+            const SizedBox(height: 2),
+            GestureDetector(
+              onTap: () => onFocusNode(link.to),
+              child: Text('→ $target', style: TextStyle(fontSize: 11.5, color: p.muted)),
+            ),
+          ]),
+        ),
+        if (!readOnly && link.outcome != BranchOutcome.taken)
+          IconButton(tooltip: 'Take this branch', visualDensity: VisualDensity.compact,
+              onPressed: () => resolve(BranchOutcome.taken), icon: Icon(Icons.check_rounded, size: 17, color: p.success)),
+        if (!readOnly && link.outcome != BranchOutcome.rejected)
+          IconButton(tooltip: 'Reject', visualDensity: VisualDensity.compact,
+              onPressed: () => resolve(BranchOutcome.rejected), icon: Icon(Icons.close_rounded, size: 17, color: p.muted)),
+        if (!readOnly && link.outcome != BranchOutcome.pending)
+          IconButton(tooltip: 'Back to pending', visualDensity: VisualDensity.compact,
+              onPressed: () => resolve(BranchOutcome.pending), icon: Icon(Icons.undo_rounded, size: 16, color: p.muted)),
+      ]),
+    );
+  }
+}
+
+class _LinkPanel extends ConsumerWidget {
+  const _LinkPanel({super.key, required this.link, required this.onFocusNode, required this.readOnly});
+  final PlanLink link;
+  final void Function(String) onFocusNode;
+  final bool readOnly;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final data = ref.watch(planProvider);
+    final edits = ref.read(editsProvider);
+    void apply(Change c) => ref.read(historyProvider.notifier).apply(c);
+    final conflict = ref.watch(analysisProvider).conflicts.contains(link.id);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(children: [
+          Icon(Icons.timeline_rounded, size: 16, color: p.muted),
+          const SizedBox(width: 6),
+          Text('LINK', style: TextStyle(fontSize: 11, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: p.muted)),
+          const Spacer(),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.close_rounded, size: 17, color: p.muted),
+            onPressed: () => ref.read(selectionProvider.notifier).clear(),
+          ),
+        ]),
+        const SizedBox(height: 6),
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 6, runSpacing: 4, children: [
+          _Pill(data.nodes[link.from]?.title ?? '…', onTap: () => onFocusNode(link.from)),
+          Icon(Icons.arrow_forward_rounded, size: 14, color: p.muted),
+          _Pill(data.nodes[link.to]?.title ?? '…', onTap: () => onFocusNode(link.to)),
+        ]),
+        if (conflict) ...[
+          const SizedBox(height: 8),
+          Text('Scheduled out of order: the second starts before the first ends.',
+              style: TextStyle(fontSize: 12, color: p.danger, fontWeight: FontWeight.w600)),
+        ],
+        _label(p, 'Kind'),
+        _Segmented<LinkKind>(
+          values: LinkKind.values,
+          selected: link.kind,
+          label: (k) => switch (k) { LinkKind.breakdown => 'Breakdown', LinkKind.dependency => 'Depends', LinkKind.branch => 'Branch' },
+          onSelect: readOnly ? null : (k) => apply(edits.updateLinks([link.copyWith(kind: k)], label: 'Link kind')),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            switch (link.kind) {
+              LinkKind.breakdown => 'The second is part of the first.',
+              LinkKind.dependency => 'The second can start only once the first is done.',
+              LinkKind.branch => 'The second happens only if the condition holds.',
+            },
+            style: TextStyle(fontSize: 11.5, color: p.muted),
+          ),
+        ),
+        if (link.kind == LinkKind.branch) ...[
+          _label(p, 'Condition'),
+          _Field(
+            value: link.condition,
+            hint: 'e.g. visa approved',
+            readOnly: readOnly,
+            onCommit: (v) => apply(edits.updateLinks([link.copyWith(condition: v.trim())], label: 'Condition')),
+          ),
+          _label(p, 'Outcome'),
+          _Segmented<BranchOutcome>(
+            values: BranchOutcome.values,
+            selected: link.outcome,
+            label: (o) => switch (o) { BranchOutcome.pending => 'Pending', BranchOutcome.taken => 'Taken', BranchOutcome.rejected => 'Rejected' },
+            color: (o) => switch (o) { BranchOutcome.taken => p.success, BranchOutcome.rejected => p.danger, _ => p.warning },
+            onSelect: readOnly ? null : (o) => apply(edits.resolve(link.id, o)),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('Taking a branch rejects the other pending branches from the same node.',
+                style: TextStyle(fontSize: 11.5, color: p.muted)),
+          ),
+        ],
+        if (!readOnly) ...[
+          const SizedBox(height: 14),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: p.danger),
+              onPressed: () {
+                apply(edits.deleteLinks({link.id}));
+                ref.read(selectionProvider.notifier).clear();
+              },
+              icon: const Icon(Icons.delete_outline_rounded, size: 17),
+              label: const Text('Delete link'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _MultiPanel extends ConsumerWidget {
+  const _MultiPanel({required this.ids});
+  final Set<String> ids;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final data = ref.watch(planProvider);
+    final nodes = [for (final id in ids) ?data.nodes[id]];
+    void save(List<PlanNode> ns, String label) =>
+        ref.read(historyProvider.notifier).apply(ref.read(editsProvider).updateNodes(ns, label: label));
+    final status = nodes.map((n) => n.status).toSet();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('${nodes.length} selected', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: p.text)),
+        _label(p, 'Status'),
+        _Segmented<NodeStatus?>(
+          values: NodeStatus.values,
+          selected: status.length == 1 ? status.first : null,
+          label: (s) => s!.name[0].toUpperCase() + s.name.substring(1),
+          onSelect: (s) => save([for (final n in nodes) n.copyWith(status: s!)], 'Status'),
+        ),
+        _label(p, 'Priority'),
+        _Segmented<int?>(
+          values: const [0, 1, 2, 3],
+          selected: nodes.map((n) => n.priority).toSet().length == 1 ? nodes.first.priority : null,
+          label: (v) => v == 0 ? '—' : '!' * v!,
+          onSelect: (v) => save([for (final n in nodes) n.copyWith(priority: v!)], 'Priority'),
+        ),
+        const SizedBox(height: 12),
+        Text('L links the first selected to the others · ⌘D duplicates · ⌫ deletes',
+            style: TextStyle(fontSize: 11.5, color: p.muted)),
+      ],
+    );
+  }
+}

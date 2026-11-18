@@ -1,34 +1,6 @@
-# Secrets — never commit
-creds/
-.env
-*.env
-!.env.example
-
-# Python
-__pycache__/
-*.pyc
-.venv/
-venv/
-*.egg-info/
-.pytest_cache/
-build/
-dist/
-
-# Flutter / Dart
-tucson_app/.dart_tool/
-tucson_app/.flutter-plugins
-tucson_app/.flutter-plugins-dependencies
-tucson_app/build/
-tucson_app/.packages
-
-# macOS
-.DS_Store
-
-# Editors
-.vscode/
-.idea/
-
-# TUCSON (Dart rewrite)
 .dart_tool/
+build/
+.DS_Store
 # OAuth client files downloaded for `tucson_mcp login-calendar`.
 *client_secret*.json
+creds/

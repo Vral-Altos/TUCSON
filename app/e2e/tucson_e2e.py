@@ -380,6 +380,45 @@ with sync_playwright() as pw:
           "reverting TUCSON's change from the palette removes what it added")
     check(docs('tucson_plan_changes')['chg1'].get('revertedAt') is not None, 'the change is marked reverted')
     page.keyboard.press('Escape')
+    settle(page, 300)
+
+    # ── Resize a card by its corner grip ────────────────────────────────
+    put('tucson_plan_nodes/resize1', {**agent_node, 'title': 'Resize me', 'notes': 'Notes show once the card is tall enough.'})
+    put(f'tucson_plan_placements/{plan_id}__resize1', {'canvasId': plan_id, 'nodeId': 'resize1', 'x': 0.0, 'y': 1200.0})
+    settle(page, 900)
+    find(page, 'Resize me')  # flown to the centre, selected
+    settle(page, 1500)  # the view is saved 0.7 s after it stops changing
+    s = next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Plan')['viewScale']
+    corner = (W / 2 + 114 * s - 1, H / 2 + 27 * s - 1)
+    page.mouse.move(*corner)
+    settle(page, 200)
+    page.mouse.down()
+    page.mouse.move(corner[0] + 100 * s, corner[1] + 66 * s, steps=10)
+    page.screenshot(path=f'{OUT}/09e_resizing.png')
+    page.mouse.up()
+    settle(page)
+    rp = docs('tucson_plan_placements').get(f'{plan_id}__resize1', {})
+    check((rp.get('w'), rp.get('h')) == (328.0, 120.0) and rp.get('x') == 0.0,
+          f'dragging a card\'s corner grip resizes it on the canvas (got {rp.get("w")}×{rp.get("h")})')
+
+    # ── Chat with TUCSON ────────────────────────────────────────────────
+    page.keyboard.press('c')
+    settle(page, 600)
+    page.keyboard.type('Break this down', delay=30)
+    page.keyboard.press('Enter')
+    settle(page, 900)
+    sent = [m for m in docs('messages').values() if m.get('role') == 'operator']
+    check(len(sent) == 1 and sent[0]['status'] == 'queued' and sent[0]['text'].startswith('Break this down')
+          and 'task "Resize me" (id resize1)' in sent[0]['text'],
+          'the chat sends TUCSON a message with the canvas and the selection')
+    if sent:
+        put('messages/reply1', {'threadId': sent[0]['threadId'], 'role': 'agent', 'agent': 'tucson',
+                                'text': 'Added **3 tasks** under *Resize me*:\n\n- Outline\n- Draft\n- Review',
+                                'createdAt': dt.datetime.now(SGT) + dt.timedelta(seconds=2)})
+        settle(page, 900)
+    page.screenshot(path=f'{OUT}/09f_chat.png')
+    page.keyboard.press('Escape')
+    settle(page, 300)
     page.close()
 
     # ── Light theme ─────────────────────────────────────────────────────

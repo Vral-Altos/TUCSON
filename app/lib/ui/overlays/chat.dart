@@ -337,7 +337,7 @@ class _MessageList extends StatelessWidget {
     final items = <Widget>[];
     for (final m in messages) {
       if (m.role == ChatRole.operator) {
-        items.add(_OperatorMessage(m));
+        items.add(OperatorMessage(m));
         if (m.pending) items.add(_Working(m, onStop: () => onStop(m)));
       } else {
         items.add(_AgentMessage(m));
@@ -352,8 +352,8 @@ class _MessageList extends StatelessWidget {
   }
 }
 
-class _OperatorMessage extends StatelessWidget {
-  const _OperatorMessage(this.m);
+class OperatorMessage extends StatelessWidget {
+  const OperatorMessage(this.m, {super.key});
   final ChatMessage m;
 
   @override
@@ -385,7 +385,7 @@ class _OperatorMessage extends StatelessWidget {
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   Icon(Icons.my_location_rounded, size: 11, color: p.faint),
                   const SizedBox(width: 3),
-                  Text(_contextSummary(m.appContext!), style: TextStyle(fontSize: 10.5, color: p.faint)),
+                  Text(contextSummary(m.appContext!), style: TextStyle(fontSize: 10.5, color: p.faint)),
                 ]),
               ),
             ),
@@ -400,9 +400,11 @@ class _OperatorMessage extends StatelessWidget {
   }
 
   /// "Plan · 2 selected" from the context line.
-  static String _contextSummary(String ctx) {
+  @visibleForTesting
+  static String contextSummary(String ctx) {
     final name = RegExp(r'canvas "([^"]*)"').firstMatch(ctx)?.group(1) ?? 'canvas';
-    final selected = RegExp(r'\(id [^)]*\)').allMatches(ctx).length - 1;
+    final i = ctx.indexOf('selected: ');
+    final selected = i < 0 ? 0 : RegExp(r'\(id [^)]*\)').allMatches(ctx.substring(i)).length;
     final more = int.tryParse(RegExp(r'and (\d+) more').firstMatch(ctx)?.group(1) ?? '') ?? 0;
     final n = selected + more;
     return n > 0 ? '$name · $n selected' : name;

@@ -8,6 +8,7 @@ import 'package:plan_core/plan_core.dart';
 import 'package:tucson_app/data/providers.dart';
 import 'package:tucson_app/ui/app.dart';
 import 'package:tucson_app/ui/canvas/node_card.dart';
+import 'package:tucson_app/ui/overlays/chat.dart';
 import 'package:tucson_app/ui/workspace.dart';
 
 Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
@@ -264,6 +265,9 @@ void main() {
     expect(find.text('Break this down'), findsWidgets);
     expect(find.textContaining('TUCSON app context'), findsNothing);
     expect(find.text('Waiting for TUCSON…'), findsOneWidget);
+    expect(find.text('Plan · 1 selected'), findsNWidgets(2)); // the composer and the sent message's chip
+    expect(OperatorMessage.contextSummary('canvas "Plan" (flow, id k); selected: task "A" (id a), task "B" (id b) and 3 more'),
+        'Plan · 5 selected');
 
     // The worker takes it and streams progress; Stop asks it to end the turn.
     await db.collection('messages').doc(sent['id'] as String)

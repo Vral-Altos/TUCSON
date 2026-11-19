@@ -18,6 +18,16 @@ Color kindColor(NodeKind k) => switch (k) {
   NodeKind.note => const Color(0xFF9DA2AB),
 };
 
+/// A node's colour on the canvas: a calendar event's colour in Google
+/// Calendar (its own, else its calendar's), otherwise its kind's.
+Color nodeHue(PlanNode n) => calendarColor(n.color) ?? kindColor(n.kind);
+
+/// `#rrggbb` → a colour, or null.
+Color? calendarColor(String? hex) {
+  if (hex == null || !RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(hex)) return null;
+  return Color(0xFF000000 | int.parse(hex.substring(1), radix: 16));
+}
+
 IconData kindIcon(NodeKind k) => switch (k) {
   NodeKind.goal => Icons.flag_outlined,
   NodeKind.project => Icons.folder_outlined,

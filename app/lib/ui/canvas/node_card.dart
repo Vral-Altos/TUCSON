@@ -60,7 +60,7 @@ class NodeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hue = kindColor(node.kind);
+    final hue = nodeHue(node);
     final opacity = opacityOf(node, flags);
     final child = switch (shape) {
       NodeShape.point => _point(hue),
@@ -225,7 +225,8 @@ class NodeCard extends StatelessWidget {
             Positioned(
               left: w < 40 ? 5 : 9,
               right: w < 40 ? 2 : 6,
-              top: 5,
+              // A short bar (the vertical timescale) centres its one line.
+              top: size.height < 30 ? math.max(0, (size.height - 15) / 2) : 5,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -239,7 +240,7 @@ class NodeCard extends StatelessWidget {
                           style: _title(12)),
                     ),
                   ]),
-                  if (w >= 72) ...[
+                  if (w >= 72 && size.height >= 36) ...[
                     const SizedBox(height: 2),
                     Text(
                       formatSpan(node.startAt!, node.endAt, withDay: false),
@@ -296,7 +297,7 @@ class NodeCard extends StatelessWidget {
                 children: [
                   Text(node.title.isEmpty ? 'Untitled' : node.title,
                       maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: _title(12)),
-                  if (w >= 80)
+                  if (w >= 80 && size.height >= 34)
                     Text(formatTime(node.startAt!),
                         maxLines: 1, softWrap: false, overflow: TextOverflow.clip,
                         style: TextStyle(fontSize: 12, color: VaColors.muted, height: 1.2)),

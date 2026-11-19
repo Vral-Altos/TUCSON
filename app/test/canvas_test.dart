@@ -12,15 +12,21 @@ import 'package:tucson_app/ui/overlays/chat.dart';
 import 'package:tucson_app/ui/workspace.dart';
 import 'package:ui_mesh/ui_mesh.dart';
 
+import 'support/fake_calendar.dart';
+
 Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
-    {Size size = const Size(1400, 900), Future<void> Function(FakeFirebaseFirestore db)? seed}) async {
+    {Size size = const Size(1400, 900), Future<void> Function(FakeFirebaseFirestore db)? seed, FakeCalendar? calendar}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final db = FakeFirebaseFirestore();
   await seed?.call(db);
   await tester.pumpWidget(ProviderScope(
-    overrides: [firestoreProvider.overrideWithValue(db), ...tucsonChatOverrides],
+    overrides: [
+      firestoreProvider.overrideWithValue(db),
+      ...tucsonChatOverrides,
+      if (calendar != null) calendarClientProvider.overrideWithValue(calendar.client()),
+    ],
     child: const TucsonApp(home: Workspace()),
   ));
   for (var i = 0; i < 6; i++) {
@@ -302,5 +308,129 @@ void main() {
     expect(find.text('Ask TUCSON'), findsNothing);
     expect(find.byType(ChatPanel), findsNothing);
     await unmount(tester);
+  });
+
+  group('calendar events on the timescale', () {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day, now.hour); // the timescale opens on now
+
+    Future<void> Function(FakeFirebaseFirestore) seed(String eventId, {bool vertical = false}) => (db) async {
+      await db.collection(PlanCollections.canvases).doc('t')
+          .set(PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale, pxPerHour: 60, vertical: vertical).toFields());
+      await db.collection(PlanCollections.nodes).doc('gcal_$eventId').set(PlanNode(
+        id: 'gcal_$eventId', kind: NodeKind.event, title: 'Standup', source: NodeSources.calendar, calendarId: 'primary',
+        eventId: eventId, color: '#16a765', startAt: start, endAt: start.add(const Duration(hours: 1)),
+      ).toFields());
+    };
+
+    Future<void> waitForWrites(WidgetTester tester) async {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    DateTime startOf(Map<String, dynamic> n) => (n['startAt'] as dynamic).toDate() as DateTime;
+
+    testWidgets('a calendar event takes its calendar\'s colour', (tester) async {
+      await pumpWorkspace(tester, seed: seed('e1'));
+      await tester.pump(const Duration(milliseconds: 500));
+      final card = tester.widget<NodeCard>(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)).first);
+      expect(card.node.color, '#16a765');
+      final stripe = tester.widgetList<ColoredBox>(find.descendant(of: find.byType(NodeCard), matching: find.byType(ColoredBox)));
+      expect(stripe.map((b) => b.color), contains(const Color(0xFF16A765)));
+      await unmount(tester);
+    });
+
+    testWidgets('dragging a calendar event moves it in Google Calendar and in the plan; undo moves it back', (tester) async {
+      final cal = FakeCalendar()..add('e1', start, start.add(const Duration(hours: 1)));
+      final db = await pumpWorkspace(tester, seed: seed('e1'), calendar: cal);
+      await tester.pump(const Duration(milliseconds: 500));
+      final r = cardRect(tester, 'Standup');
+      await mouseDrag(tester, r.center, r.center + const Offset(120, 0)); // 2 h later
+      await waitForWrites(tester);
+      final later = start.add(const Duration(hours: 2));
+      expect(cal.writes, ['PATCH e1']);
+      expect(DateTime.parse(cal.events['primary']!['e1']!['start']['dateTime'] as String), later.toUtc());
+      expect(startOf((await docs(db, PlanCollections.nodes)).single), later);
+      await tester.sendKeyEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await waitForWrites(tester);
+      expect(DateTime.parse(cal.events['primary']!['e1']!['start']['dateTime'] as String), start.toUtc());
+      expect(startOf((await docs(db, PlanCollections.nodes)).single), start);
+      await unmount(tester);
+    });
+
+    testWidgets('a refused calendar write puts the bar back and says why', (tester) async {
+      final cal = FakeCalendar()..add('e1', start.add(const Duration(minutes: 30)), start.add(const Duration(hours: 2))); // changed since
+      final db = await pumpWorkspace(tester, seed: seed('e1'), calendar: cal);
+      await tester.pump(const Duration(milliseconds: 500));
+      final r = cardRect(tester, 'Standup');
+      await mouseDrag(tester, r.center, r.center + const Offset(120, 0));
+      await waitForWrites(tester);
+      expect(cal.writes, isEmpty);
+      expect(find.textContaining('changed in Google Calendar'), findsOneWidget);
+      expect(startOf((await docs(db, PlanCollections.nodes)).single), start);
+      expect(cardRect(tester, 'Standup').left, closeTo(r.left, 1));
+      await unmount(tester);
+    });
+
+    testWidgets('a recurring event asks which events to change; holding ⌘ changes only this one', (tester) async {
+      final id = 'ser_${start.toUtc().toIso8601String().replaceAll(RegExp(r'[-:]'), '').replaceAll('.000', '')}';
+      final cal = FakeCalendar()
+        ..add('ser', start.subtract(const Duration(days: 7)), start.subtract(const Duration(days: 7)).add(const Duration(hours: 1)),
+            extra: {'recurrence': ['RRULE:FREQ=WEEKLY']})
+        ..add(id, start, start.add(const Duration(hours: 1)), extra: {'recurringEventId': 'ser', 'originalStartTime': {'dateTime': start.toUtc().toIso8601String()}});
+      await pumpWorkspace(tester, seed: seed(id), calendar: cal);
+      await tester.pump(const Duration(milliseconds: 500));
+      var r = cardRect(tester, 'Standup');
+      await mouseDrag(tester, r.center, r.center + const Offset(60, 0));
+      await settle(tester);
+      expect(find.text('RECURRING EVENT'), findsOneWidget);
+      expect(cal.writes, isEmpty);
+      await tester.tap(find.text('All events'));
+      await waitForWrites(tester);
+      expect(cal.writes, ['PATCH ser']);
+      expect(find.text('RECURRING EVENT'), findsNothing);
+      // Calendar moves the series' instances (the fake does not).
+      final moved = start.add(const Duration(hours: 1));
+      cal.events['primary']![id]!['start'] = {'dateTime': moved.toUtc().toIso8601String()};
+      cal.events['primary']![id]!['end'] = {'dateTime': moved.add(const Duration(hours: 1)).toUtc().toIso8601String()};
+
+      r = cardRect(tester, 'Standup');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await mouseDrag(tester, r.center, r.center + const Offset(60, 0));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await waitForWrites(tester);
+      expect(find.text('RECURRING EVENT'), findsNothing);
+      expect(cal.writes.last, 'PATCH $id');
+      await unmount(tester);
+    });
+
+    testWidgets('V turns the timescale vertical (saved); dragging down reschedules; the bottom grip changes the end', (tester) async {
+      final cal = FakeCalendar()..add('e1', start, start.add(const Duration(hours: 1)));
+      final db = await pumpWorkspace(tester, seed: seed('e1'), calendar: cal);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(cardRect(tester, 'Standup').width, closeTo(60, 1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await waitForWrites(tester);
+      expect((await docs(db, PlanCollections.canvases)).single['vertical'], true);
+      var r = cardRect(tester, 'Standup');
+      expect(r.height, closeTo(60, 1)); // 1 h down the screen
+      expect(r.left, closeTo(VaTimeAxis.gutterWidth + 8, 1));
+      expect(r.right, lessThan(1400 * 0.7)); // the short events' region
+      await mouseDrag(tester, r.center, r.center + const Offset(0, 60));
+      await waitForWrites(tester);
+      expect(DateTime.parse(cal.events['primary']!['e1']!['start']['dateTime'] as String), start.add(const Duration(hours: 1)).toUtc());
+      r = cardRect(tester, 'Standup');
+      await mouseDrag(tester, r.bottomCenter + const Offset(0, -2), r.bottomCenter + const Offset(0, 58));
+      await waitForWrites(tester);
+      expect(DateTime.parse(cal.events['primary']!['e1']!['end']['dateTime'] as String), start.add(const Duration(hours: 3)).toUtc());
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await waitForWrites(tester);
+      expect((await docs(db, PlanCollections.canvases)).single['vertical'], false);
+      await unmount(tester);
+    });
   });
 }

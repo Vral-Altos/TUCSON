@@ -584,6 +584,8 @@ void main() {
       allDay['start'] = {'date': day};
       allDay['end'] = {'date': now.add(const Duration(days: 4)).toIso8601String().substring(0, 10)};
       final block = apis.addEvent('Pack (TUCSON)', at(30), at(32));
+      block['colorId'] = '11';
+      apis.calendarColors['primary'] = '#A2845E';
       block['extendedProperties'] = {'private': {'tucsonNode': 'pack'}};
       apis.addEvent('Hidden thing', at(5), at(6), calendarId: 'family');
       apis.hidden.add('family');
@@ -593,6 +595,9 @@ void main() {
       final sid = calendarNodeId('primary', standup['id'] as String);
       var n = (await db.get('${PlanCollections.nodes}/$sid'))!.data;
       expect((n['kind'], n['title'], n['source'], n['link']), ('event', 'Standup', 'calendar', 'https://calendar.google.com/x'));
+      expect(n['color'], '#a2845e'); // its calendar's colour
+      expect((await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', block['id'] as String)}'))!.data['color'],
+          '#dc2127'); // its own colour (event palette)
       final offsite = (await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', allDay['id'] as String)}'))!.data;
       expect(offsite['startAt'], DateTime.parse('${day}T00:00:00+08:00').toUtc()); // local midnight
       final bid = calendarNodeId('primary', block['id'] as String);
@@ -605,12 +610,18 @@ void main() {
       n = (await db.get('${PlanCollections.nodes}/$sid'))!.data;
       expect((n['title'], n['notes'], n['status']), ('Standup (moved)', 'bring numbers', 'done'));
       expect((await ok('calendar_sync'))['updated'], 0); // nothing changed: nothing written
+      apis.calendarColors['primary'] = '#16a765'; // the operator recolours the calendar
+      expect((await ok('calendar_sync'))['updated'], 2); // both events without their own colour
 
-      // Gone from the calendar: dropped, not deleted.
+      // Gone from the calendar: dropped (kept for what the operator added to
+      // it), or deleted when there was nothing of theirs on it.
       apis.calendars['primary']![standup['id']]!['status'] = 'cancelled';
-      expect((await ok('calendar_sync'))['dropped'], 1);
+      apis.calendars['primary']![allDay['id']]!['status'] = 'cancelled';
+      final gone = await ok('calendar_sync');
+      expect((gone['dropped'], gone['deleted']), (1, 1));
       expect((await db.get('${PlanCollections.nodes}/$sid'))!.data['status'], 'dropped');
-      expect((await db.get(CalendarMirror.statusPath))!.data['events'], 2);
+      expect(await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', allDay['id'] as String)}'), isNull);
+      expect((await db.get(CalendarMirror.statusPath))!.data['events'], 1);
 
       // The agent cannot retitle, move or delete a calendar event.
       await fails('plan_update_node', {'id': bid, 'title': 'Other'});

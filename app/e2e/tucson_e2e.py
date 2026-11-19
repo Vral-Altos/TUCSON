@@ -5,24 +5,76 @@ Drives a release build in headless Chromium with the mouse and keyboard only
 Firestore: quick entry with tokens, Tab / ⌘↵ chains, branches with conditions
 and a taken scenario, status keys, undo / redo, delete and restore, moving,
 linking by the handle, the Timescale (create, move, resize, draw a range),
-the palette, the read-only phone layout, both themes, and no errors.
+calendar events (their colour; dragging writes Google Calendar, a local
+stand-in; undo puts them back), the vertical timescale, the palette, the
+read-only phone layout, both themes, and no errors.
 
     python3 e2e/tucson_e2e.py <screenshot dir>
 """
 import datetime as dt
 import json
+import os
 import sys
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from playwright.sync_api import sync_playwright
 
-URL = 'http://localhost:5056/'
+URL = os.environ.get('TUCSON_E2E_URL', 'http://localhost:5056/')
+CAL_PORT = int(os.environ.get('TUCSON_E2E_CALENDAR_PORT', '5057'))
 DB = 'http://127.0.0.1:8087/v1/projects/vral-altos/databases/platform/documents'
 OUT = sys.argv[1]
 W, H = 1440, 900
 SGT = dt.timezone(dt.timedelta(hours=8))
 failures = []
+
+# Google Calendar for the app's writes (built with CALENDAR_API_BASE pointing
+# here and CALENDAR_TEST_TOKEN=e2e, emulator builds only).
+CAL = {}
+CAL_WRITES = []
+
+
+class _Calendar(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body=None):
+        self.send_response(code)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+        self.send_header('Access-Control-Allow-Methods', 'GET, PATCH, POST, DELETE')
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        if body is not None:
+            self.wfile.write(json.dumps(body).encode())
+
+    def do_OPTIONS(self):
+        self._send(204)
+
+    def _event(self):
+        if self.headers.get('Authorization') != 'Bearer e2e':
+            self._send(401, {'error': {'message': 'bad token'}})
+            return None
+        return self.path.split('?')[0].rsplit('/', 1)[1]
+
+    def do_GET(self):
+        eid = self._event()
+        if eid is not None:
+            self._send(200, CAL[eid]) if eid in CAL else self._send(404, {})
+
+    def do_PATCH(self):
+        eid = self._event()
+        if eid is None:
+            return
+        CAL_WRITES.append(f'PATCH {eid}')
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        CAL[eid].update(body)
+        self._send(200, CAL[eid])
+
+
+threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', CAL_PORT), _Calendar).serve_forever, daemon=True).start()
 
 
 def check(cond, what):
@@ -315,31 +367,81 @@ with sync_playwright() as pw:
     check(gym and gym['kind'] == 'task' and gym['startAt'] == a and gym['endAt'] == a + dt.timedelta(minutes=90),
           '⌘-drag draws a time block')
 
-    # ── A calendar event keeps its time ─────────────────────────────────
+    # ── A calendar event: its colour; dragging it writes Google Calendar ─
     ev_start = slot + dt.timedelta(hours=6)
+    CAL['e2e1'] = {'id': 'e2e1', 'status': 'confirmed', 'summary': 'Standup (calendar)',
+                   'start': {'dateTime': ev_start.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'timeZone': 'Asia/Singapore'},
+                   'end': {'dateTime': (ev_start + dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'timeZone': 'Asia/Singapore'}}
     put('tucson_plan_nodes/gcal_e2e_1', {
         'kind': 'event', 'title': 'Standup (calendar)', 'notes': '', 'status': 'planned', 'priority': 0,
         'startAt': ev_start, 'endAt': ev_start + dt.timedelta(hours=1), 'dueAt': None,
         'source': 'calendar', 'calendarId': 'primary', 'eventId': 'e2e1', 'link': 'https://calendar.google.com/',
-        'createdAt': now, 'updatedAt': now,
+        'color': '#16a765', 'createdAt': now, 'updatedAt': now,
     })
     settle(page, 900)
     page.keyboard.press('t')
     settle(page, 600)
-    now = dt.datetime.now(SGT)
     ex = x_of(ev_start)
-    # Where the mirror's lanes put it: find its bar by scanning lanes for a hit.
     page.screenshot(path=f'{OUT}/09b_calendar_event.png')
-    for lane_y in (100, 148, 196, 244, 292):
+    # Where the lanes put it: try each lane until Calendar gets the write.
+    for lane_y in (100, 148, 196, 244, 292, 340):
         page.mouse.move(ex + 20, lane_y)
         page.mouse.down()
-        page.mouse.move(ex + 20 + 120, lane_y, steps=8)
+        page.mouse.move(ex + 20 + 60, lane_y, steps=8)
         page.mouse.up()
-        settle(page, 300)
+        settle(page, 900)
+        if CAL_WRITES:
+            break
     ev = docs('tucson_plan_nodes')['gcal_e2e_1']
-    check(ev['startAt'] == ev_start and ev['endAt'] == ev_start + dt.timedelta(hours=1),
-          'dragging a calendar event does not change its time (the calendar owns it)')
+    moved = ev_start + dt.timedelta(hours=1)
+    cal_start = CAL['e2e1']['start']['dateTime']
+    check(CAL_WRITES == ['PATCH e2e1'] and cal_start == moved.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+          and ev['startAt'] == moved and ev['endAt'] == moved + dt.timedelta(hours=1),
+          f'dragging a calendar event moves it in Google Calendar and in the plan (writes {CAL_WRITES}, {cal_start})')
+    page.keyboard.press('Meta+z')
+    settle(page, 900)
+    check(CAL_WRITES == ['PATCH e2e1', 'PATCH e2e1'] and docs('tucson_plan_nodes')['gcal_e2e_1']['startAt'] == ev_start,
+          '⌘Z puts the event back in Google Calendar too')
+
+    # ── The vertical timescale ──────────────────────────────────────────
+    page.mouse.click(W / 2, 600)  # nothing selected; canvas focused
     page.keyboard.press('Escape')
+    page.keyboard.press('v')
+    settle(page, 900)
+    page.keyboard.press('t')
+    settle(page, 900)
+    page.screenshot(path=f'{OUT}/09c_vertical.png')
+    sched = next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Schedule')
+    check(sched.get('vertical') is True, 'V turns the timescale vertical (saved with the canvas)')
+    def y_of(t):
+        return H * 0.3 + (t - dt.datetime.now(SGT)).total_seconds() / 3600 * 60
+    vy = y_of(ev_start + dt.timedelta(minutes=30))
+    page.mouse.move(300, vy)
+    page.mouse.down()
+    page.mouse.move(300, vy + 60, steps=10)
+    page.mouse.up()
+    settle(page, 1200)
+    check(docs('tucson_plan_nodes')['gcal_e2e_1']['startAt'] == ev_start + dt.timedelta(hours=1),
+          'vertical: dragging an event down moves it later')
+    page.keyboard.press('f')  # the moved event (selected) to the middle of the screen
+    settle(page, 900)
+    bottom = H / 2 + 30  # a 1 h bar at 60 px an hour, centred
+    page.mouse.move(300, bottom - 2)
+    settle(page, 150)
+    page.mouse.down()
+    page.mouse.move(300, bottom + 58, steps=10)
+    page.mouse.up()
+    settle(page, 1200)
+    ev = docs('tucson_plan_nodes')['gcal_e2e_1']
+    check(ev['startAt'] == ev_start + dt.timedelta(hours=1) and ev['endAt'] == ev_start + dt.timedelta(hours=3),
+          'vertical: the bottom grip changes only the end (in Calendar too)')
+    page.screenshot(path=f'{OUT}/09c2_vertical_after.png')
+    page.keyboard.press('v')
+    settle(page, 900)
+    page.keyboard.press('t')
+    settle(page, 600)
+    page.keyboard.press('Escape')
+    page.mouse.move(W / 2, H / 2)
     page.keyboard.down('Meta')
     for _ in range(5):
         page.mouse.wheel(0, 120)

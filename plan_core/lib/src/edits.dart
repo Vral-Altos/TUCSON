@@ -58,6 +58,10 @@ class PlanEdits {
     NodeKind? linkFromKind,
     LinkKind? linkKind,
     BranchOutcome outcome = BranchOutcome.pending,
+
+    /// False: no placement on [canvasId] (a timescale that shows every timed
+    /// node shows it anyway).
+    bool place = true,
   }) {
     final now = _clock();
     final node = PlanNode(
@@ -72,7 +76,7 @@ class PlanEdits {
     );
     final writes = [
       _node(null, node),
-      _placement(null, Placement(canvasId: canvasId, nodeId: node.id, x: x, y: y)),
+      if (place) _placement(null, Placement(canvasId: canvasId, nodeId: node.id, x: x, y: y)),
     ];
     final fromKind = linkFrom == null ? null : (data.nodes[linkFrom]?.kind ?? linkFromKind);
     if (linkFrom != null && fromKind != null) {
@@ -183,7 +187,7 @@ class PlanEdits {
       // A copy of a calendar event is the operator's own event, not the calendar's.
       final copy = n.copyWith(
         id: newId(PlanCollections.nodes), createdAt: now, status: NodeStatus.planned,
-        source: null, calendarId: null, eventId: null, link: null,
+        source: null, calendarId: null, eventId: null, link: null, color: null,
       );
       map[id] = copy.id;
       writes.add(_node(null, copy));

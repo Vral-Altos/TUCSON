@@ -62,4 +62,44 @@ void main() {
       }
     }
   });
+
+  test('vertical: short items in the left 70%, all-day, multi-day and milestones in the right 30%; alone, an item takes its region\'s width', () {
+    final d = DateTime(2026, 11, 20);
+    PlanNode n(String id, NodeKind k, DateTime s, [DateTime? e]) => PlanNode(id: id, kind: k, title: id, startAt: s, endAt: e);
+    final nodes = {
+      for (final x in [
+        n('solo', NodeKind.event, d.add(const Duration(hours: 8)), d.add(const Duration(hours: 8, minutes: 15))),
+        n('a', NodeKind.task, d.add(const Duration(hours: 10)), d.add(const Duration(hours: 12))),
+        n('b', NodeKind.task, d.add(const Duration(hours: 11)), d.add(const Duration(hours: 13))), // a branch's alternative, say
+        n('allday', NodeKind.event, d, d.add(const Duration(days: 1))),
+        n('phase', NodeKind.project, d.subtract(const Duration(days: 3)), d.add(const Duration(days: 10))),
+        n('ship', NodeKind.milestone, d.add(const Duration(hours: 17))),
+        n('untimed', NodeKind.task, d),
+      ]) x.id: x,
+    };
+    final untimed = nodes['untimed']!.copyWith(startAt: null);
+    nodes['untimed'] = untimed;
+    final l = CanvasLayout.of(
+      data: PlanData(nodes: nodes, canvases: {'t': const PlanCanvas(id: 't', name: 'S', kind: CanvasKind.timescale)}),
+      canvas: const PlanCanvas(id: 't', name: 'S', kind: CanvasKind.timescale, vertical: true),
+      pxPerHour: 60,
+      vertical: true,
+      width: 1000,
+    );
+    final r = verticalRegions(1000);
+    expect(l.boxes.containsKey('untimed'), isFalse);
+    final solo = l.boxes['solo']!.rect;
+    expect((solo.left, solo.right), (r.shortLeft, r.shortRight - 3));
+    expect(solo.height, verticalMinHeight); // 15 min is 15 px: drawn readable
+    final a = l.boxes['a']!.rect, b = l.boxes['b']!.rect;
+    expect(a.width, closeTo(b.width, 0.01));
+    expect(a.right <= b.left, isTrue); // side by side
+    expect(a.height, closeTo(120, 0.01)); // 2 h at 60 px an hour, down the screen
+    for (final id in ['allday', 'phase', 'ship']) {
+      expect(l.boxes[id]!.rect.left >= r.longLeft, isTrue, reason: id);
+      expect(l.boxes[id]!.rect.right <= r.longRight, isTrue, reason: id);
+    }
+    expect(l.boxes['ship']!.shape, NodeShape.point);
+    expect(r.shortRight < 1000 * 0.7 && r.longLeft > 1000 * 0.7, isTrue);
+  });
 }

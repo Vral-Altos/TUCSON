@@ -9,10 +9,11 @@ const operatorOffset = '+08:00';
 
 /// Mirrors Google Calendar into the plan: each event in the window becomes
 /// one `event` node (`calendarNodeId`), so the Timescale shows the calendar
-/// as TUCSON's own Events. The calendar owns title, times and link; notes,
-/// priority, status, links and placements stay the operator's. An event that
-/// disappears from the calendar is dropped (kept, struck through, so links
-/// to it survive). An event TUCSON committed for a plan node
+/// as TUCSON's own Events. The calendar owns title, times, link and colour;
+/// notes, priority, status, links and placements stay the operator's. An
+/// event that disappears from the calendar is dropped (kept, struck through,
+/// so links to it survive) when the operator added any of those, else
+/// deleted. An event TUCSON committed for a plan node
 /// (`extendedProperties.private.tucsonNode`) is linked to that node.
 class CalendarMirror {
   CalendarMirror(this.calendar, this.db, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
@@ -26,7 +27,11 @@ class CalendarMirror {
   static const ahead = Duration(days: 90);
 
   /// Fields the calendar owns.
-  static const owned = ['kind', 'title', 'startAt', 'endAt', 'source', 'calendarId', 'eventId', 'link'];
+  static const owned = ['kind', 'title', 'startAt', 'endAt', 'source', 'calendarId', 'eventId', 'link', 'color'];
+
+  /// `#rrggbb` (lower case), or null for anything else.
+  static String? _hex(Object? v) =>
+      v is String && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(v) ? v.toLowerCase() : null;
 
   static DateTime? _time(Object? t) {
     if (t is! Map) return null;
@@ -46,16 +51,23 @@ class CalendarMirror {
     final from = now.subtract(back), to = now.add(ahead);
     try {
       final calendars = await _calendars();
+      // An event's colour as Google Calendar shows it: its own (colorId in the
+      // event palette), else its calendar's (the operator's colour for it).
+      final eventPalette = ((await calendar.colors())['event'] as Map?) ?? const {};
       final existing = {
         for (final d in await db.query(PlanCollections.nodes, where: {'source': NodeSources.calendar}))
           d.id: PlanNode.fromFields(d.id, d.data),
       };
-      final linkIds = {for (final d in await db.list(PlanCollections.links, max: 10000)) d.id};
+      final links = await db.list(PlanCollections.links, max: 10000);
+      final linkIds = {for (final d in links) d.id};
+      final linked = {for (final d in links) ...[d.data['from'], d.data['to']]};
+      final placed = {for (final d in await db.list(PlanCollections.placements, max: 10000)) d.data['nodeId']};
       final seen = <String>{};
       final writes = <Map<String, Object?>>[];
-      var created = 0, updated = 0, dropped = 0, linked = 0, events = 0;
+      var created = 0, updated = 0, dropped = 0, deleted = 0, linkedCount = 0, events = 0;
       for (final c in calendars) {
         final calId = c['id'] as String;
+        final calendarColor = _hex(c['backgroundColor']);
         for (final e in await calendar.listEvents(calId, timeMin: from, timeMax: to, max: 2500)) {
           if (e['status'] == 'cancelled') continue;
           final start = _time(e['start']), end = _time(e['end']);
@@ -72,6 +84,7 @@ class CalendarMirror {
             'calendarId': calId,
             'eventId': e['id'],
             'link': e['htmlLink'],
+            'color': _hex((eventPalette[e['colorId']] as Map?)?['background']) ?? calendarColor,
           };
           final old = existing[id];
           if (old == null) {
@@ -111,7 +124,7 @@ class CalendarMirror {
                 'createdAt': now,
                 'updatedAt': now,
               }));
-              linked++;
+              linkedCount++;
             }
           }
         }
@@ -119,9 +132,19 @@ class CalendarMirror {
       for (final n in existing.values) {
         final inWindow = n.startAt != null && !n.startAt!.isBefore(from) && n.startAt!.isBefore(to);
         if (seen.contains(n.id) || !inWindow || n.status == NodeStatus.dropped) continue;
-        // Gone from its calendar, or the calendar is no longer shown.
-        writes.add(db.updateWrite('${PlanCollections.nodes}/${n.id}', {'status': NodeStatus.dropped.name, 'updatedAt': now}));
-        dropped++;
+        // Gone from its calendar, or the calendar is no longer shown. Kept
+        // (dropped) when the operator added to it; otherwise nothing would be
+        // lost, so it goes (a recurring series moved from the canvas comes
+        // back as new instances).
+        final untouched = !linked.contains(n.id) && !placed.contains(n.id) && n.notes.trim().isEmpty &&
+            n.priority == 0 && n.status == NodeStatus.planned;
+        if (untouched) {
+          writes.add(db.deleteWrite('${PlanCollections.nodes}/${n.id}'));
+          deleted++;
+        } else {
+          writes.add(db.updateWrite('${PlanCollections.nodes}/${n.id}', {'status': NodeStatus.dropped.name, 'updatedAt': now}));
+          dropped++;
+        }
       }
       for (var i = 0; i < writes.length; i += 400) {
         await db.commit(writes.sublist(i, i + 400 > writes.length ? writes.length : i + 400));
@@ -133,7 +156,8 @@ class CalendarMirror {
         'created': created,
         'updated': updated,
         'dropped': dropped,
-        'linked': linked,
+        'deleted': deleted,
+        'linked': linkedCount,
         'error': null,
       };
       await db.set(statusPath, result);

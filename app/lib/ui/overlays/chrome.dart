@@ -318,6 +318,10 @@ class HelpSheet extends StatelessWidget {
       ('C', 'Chat with TUCSON (it sees the canvas and your selection)'),
       ('⌘K → TUCSON', 'Its edits; ↵ reverts one'),
     ]),
+    ('Google Calendar', [
+      ('Drag · drag an end', 'Move or resize the event in Google Calendar (⌘Z undoes it there too)'),
+      ('Recurring event', 'Asks: this event, this and following, or all; hold ⌘ for this one only'),
+    ]),
     ('Quick entry', [
       ('#task #ms #p #d …', 'Kind (goal, project, milestone, feature, task, subtask, session, event, decision, note)'),
       ('@fri @14:30 @9-11am', 'When'),
@@ -342,6 +346,7 @@ class HelpSheet extends StatelessWidget {
       ('Scroll · Space-drag', 'Pan'),
       ('⌘-scroll · pinch', 'Zoom (timescale: stretch time)'),
       ('F · T', 'Fit · today'),
+      ('V (timescale)', 'Vertical: time runs down; all-day and longer on the right'),
       ('Drag · ⌘ while dragging', 'Snap to the timescale · move freely'),
       ('⌘K · ⌘J', 'Find · next actions'),
       ('⌘1…9', 'Switch canvas'),

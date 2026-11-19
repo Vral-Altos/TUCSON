@@ -68,6 +68,24 @@ class TimeGridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final scale = view.time;
+    if (view.vertical) {
+      VaTimeAxis.paintGridVertical(
+        canvas,
+        size,
+        scale: scale,
+        y: view.screenPosOf,
+        from: view.timeAtScreen(Offset.zero),
+        to: view.timeAtScreen(Offset(0, size.height)),
+        now: now,
+        left: VaTimeAxis.gutterWidth,
+      );
+      // The all-day and long region, right of the split.
+      final r = verticalRegions(size.width);
+      final split = (r.shortRight + r.longLeft) / 2;
+      canvas.drawRect(Rect.fromLTRB(split, 0, size.width, size.height), Paint()..color = VaScheduleColors.weekend);
+      canvas.drawRect(Rect.fromLTWH(split - 0.5, 0, 1, size.height), Paint()..color = VaScheduleColors.gridStrong);
+      return;
+    }
     VaTimeAxis.paintGrid(
       canvas,
       size,
@@ -100,6 +118,19 @@ class RulerPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final scale = view.time;
+    if (view.vertical) {
+      VaTimeAxis.paintGutter(
+        canvas,
+        size,
+        scale: scale,
+        y: view.screenPosOf,
+        from: view.timeAtScreen(Offset.zero),
+        to: view.timeAtScreen(Offset(0, size.height)),
+        now: now,
+        highlight: highlight.value,
+      );
+      return;
+    }
     VaTimeAxis.paintRuler(
       canvas,
       size,
@@ -304,6 +335,16 @@ class InteractionPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.4;
     final fill = Paint()..color = VaColors.panel;
+    if (b.shape == NodeShape.bar && view.vertical) {
+      if (r.height < 18) return;
+      final w = math.min(18.0, r.width * 0.5);
+      for (final y in [r.top + 4.5, r.bottom - 4.5]) {
+        final tab = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(r.center.dx, y), width: w, height: 5), const Radius.circular(2.5));
+        canvas.drawRRect(tab, fill);
+        canvas.drawRRect(tab, stroke);
+      }
+      return;
+    }
     if (b.shape == NodeShape.bar) {
       if (r.width < 18) return;
       final h = math.min(18.0, r.height * 0.5);
@@ -420,6 +461,10 @@ class StickyLabelsPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.clipRect(Offset.zero & size);
+    if (view.vertical) {
+      _paintVertical(canvas, size);
+      return;
+    }
     for (final b in layout.value.boxes.values) {
       if (b.shape != NodeShape.bar) continue;
       final r = view.rectToScreen(b.rect);
@@ -427,7 +472,7 @@ class StickyLabelsPainter extends CustomPainter {
       final n = nodes[b.id];
       if (n == null) continue;
       final o = NodeCard.opacityOf(n, NodeFlags.of(n.id, analysis));
-      final hue = kindColor(n.kind);
+      final hue = nodeHue(n);
       final fill = Color.lerp(VaColors.canvas, NodeCard.barFill(hue), o)!;
       final ink = Color.lerp(VaColors.canvas, VaColors.text, o)!;
       final muted = Color.lerp(VaColors.canvas, VaColors.muted, o)!;
@@ -444,6 +489,35 @@ class StickyLabelsPainter extends CustomPainter {
       canvas.drawRect(Rect.fromLTRB(0, r.top + 1, cover, r.bottom - 1), Paint()..color = fill);
       title.paint(canvas, Offset(_inset, r.top + 5));
       time?.paint(canvas, Offset(_inset, r.top + 5 + 14.4 + 2));
+    }
+  }
+
+  /// Vertical: a bar that starts above the top edge keeps its title (and
+  /// time) at the top, inside it, until its end scrolls up to it.
+  void _paintVertical(Canvas canvas, Size size) {
+    for (final b in layout.value.boxes.values) {
+      if (b.shape != NodeShape.bar) continue;
+      final r = view.rectToScreen(b.rect);
+      if (r.top >= 0 || r.bottom < 24 || r.right < 0 || r.left > size.width) continue;
+      final n = nodes[b.id];
+      if (n == null) continue;
+      final o = NodeCard.opacityOf(n, NodeFlags.of(n.id, analysis));
+      final hue = nodeHue(n);
+      final fill = Color.lerp(VaColors.canvas, NodeCard.barFill(hue), o)!;
+      final ink = Color.lerp(VaColors.canvas, VaColors.text, o)!;
+      final muted = Color.lerp(VaColors.canvas, VaColors.muted, o)!;
+      final room = ((r.width - _inset - 6) / 8).floorToDouble() * 8;
+      if (room < 16) continue;
+      final title = _text.get(n.title.isEmpty ? 'Untitled' : n.title, 12, ink, weight: FontWeight.w600, maxWidth: room, spacing: 0);
+      // (The painter's font has no arrow.)
+      final span = formatSpan(n.startAt!, n.endAt).replaceAll('→', '–');
+      final time = _text.get(span, 10, muted, weight: FontWeight.w400, maxWidth: room, spacing: 0);
+      final h = 5 + title.height + 2 + time.height + 5;
+      // Pushed up by the bar's end, so the label never leaves it.
+      final top = math.min(0.0, r.bottom - h);
+      canvas.drawRect(Rect.fromLTRB(r.left + 3, top + 1, r.right - 1, top + h), Paint()..color = fill);
+      title.paint(canvas, Offset(r.left + _inset, top + 5));
+      time.paint(canvas, Offset(r.left + _inset, top + 5 + title.height + 2));
     }
   }
 

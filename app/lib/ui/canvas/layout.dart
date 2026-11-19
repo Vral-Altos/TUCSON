@@ -1,7 +1,7 @@
 import 'dart:ui';
 
 import 'package:plan_core/plan_core.dart';
-import 'package:ui_mesh/ui_mesh.dart' show TimeScale, Box, packLanes;
+import 'package:ui_mesh/ui_mesh.dart' show TimeScale, Box, VaTimeAxis, packLanes, packColumns;
 
 /// A card's default size on the Flow canvas (and for untimed nodes on the
 /// timescale): plan_core's, shared with the agent's auto-placement.
@@ -28,6 +28,28 @@ const double pointMinWidth = 28;
 
 /// Pill edge to diamond: the diamond's centre sits on the moment.
 const double pointInset = 6;
+
+/// The vertical timescale: time runs down; short items take the left
+/// [verticalSplit] of the width (after the time gutter), all-day, multi-day
+/// and milestone items the rest.
+const double verticalSplit = 0.7;
+
+/// The shortest a vertical bar is drawn (a title fits).
+const double verticalMinHeight = 20;
+
+/// A milestone's height on the vertical timescale.
+const double verticalPointHeight = 26;
+
+/// The two regions of a vertical timescale [width] wide (world = screen x).
+({double shortLeft, double shortRight, double longLeft, double longRight}) verticalRegions(double width) {
+  final split = (width * verticalSplit).roundToDouble();
+  return (shortLeft: VaTimeAxis.gutterWidth + 8, shortRight: split - 6, longLeft: split + 6, longRight: width - 8);
+}
+
+/// Goes in the vertical timescale's right-hand region: all day or longer,
+/// or a milestone.
+bool isLongItem(PlanNode n) =>
+    n.kind == NodeKind.milestone || (n.endAt != null && n.startAt != null && n.endAt!.difference(n.startAt!) >= const Duration(hours: 24));
 
 enum NodeShape { card, bar, point }
 
@@ -77,6 +99,10 @@ class CanvasLayout {
     required double pxPerHour,
     Map<String, Placement> placementOverrides = const {},
     Map<String, PlanNode> nodeOverrides = const {},
+
+    /// A vertical timescale [width] wide (screen pixels).
+    bool vertical = false,
+    double width = 1200,
   }) {
     final placements = <String, Placement>{
       for (final p in data.placementsOn(canvas.id)) p.nodeId: p,
@@ -85,7 +111,9 @@ class CanvasLayout {
     PlanNode? node(String id) => nodeOverrides[id] ?? data.nodes[id];
     final boxes = <String, NodeBox>{};
 
-    if (canvas.kind == CanvasKind.flow) {
+    if (canvas.kind == CanvasKind.timescale && vertical) {
+      _vertical(boxes, data, placements, node, canvas.showAllTimed, TimeScale(pxPerHour), width);
+    } else if (canvas.kind == CanvasKind.flow) {
       for (final p in placements.values) {
         final n = node(p.nodeId);
         if (n == null) continue;
@@ -151,6 +179,41 @@ class CanvasLayout {
         return c != 0 ? c : a.compareTo(b);
       });
     return CanvasLayout(boxes, order);
+  }
+
+  /// Time runs down; x is the screen's. Only timed nodes show. Each region
+  /// packs its items like a calendar: alone, an item takes the region's
+  /// width; overlapping ones share it.
+  static void _vertical(Map<String, NodeBox> boxes, PlanData data, Map<String, Placement> placements, PlanNode? Function(String) node,
+      bool showAll, TimeScale scale, double width) {
+    final r = verticalRegions(width);
+    final items = <PlanNode>[
+      for (final n in data.nodes.values)
+        if (node(n.id) case final m? when m.isTimed && (showAll || placements.containsKey(n.id))) m,
+    ];
+    final short = [for (final n in items) if (!isLongItem(n)) n];
+    final long = [for (final n in items) if (isLongItem(n)) n];
+    double ms(DateTime t) => t.millisecondsSinceEpoch.toDouble();
+    final pxToMs = 3600000 / scale.pxPerHour;
+    void pack(List<PlanNode> list, double left, double right, double minPx) {
+      final cols = packColumns({
+        for (final n in list) n.id: (start: ms(n.startAt!), end: ms(n.effectiveEnd!)),
+      }, minSpan: minPx * pxToMs);
+      for (final n in list) {
+        final c = cols[n.id]!;
+        final w = (right - left) / c.columns;
+        final x = left + c.column * w;
+        final top = scale.xOf(n.startAt!);
+        final point = n.kind.isPoint || n.endAt == null;
+        final rect = point
+            ? Rect.fromLTWH(x, top - verticalPointHeight / 2, w - 3, verticalPointHeight)
+            : Rect.fromLTWH(x, top, w - 3, (scale.xOf(n.endAt!) - top).clamp(verticalMinHeight, double.infinity));
+        boxes[n.id] = NodeBox(n.id, rect, point ? NodeShape.point : NodeShape.bar);
+      }
+    }
+
+    pack(short, r.shortLeft, r.shortRight, verticalMinHeight + 2);
+    pack(long, r.longLeft, r.longRight, verticalPointHeight + 2);
   }
 
   /// A milestone pill shrinks (down to its diamond) rather than run into the

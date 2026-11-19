@@ -7,6 +7,7 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:plan_core/plan_core.dart';
 
 import 'package:chat_mesh/chat_mesh.dart';
+import 'google_calendar.dart';
 import 'plan_repository.dart';
 import 'prefs.dart';
 
@@ -111,6 +112,17 @@ final editsProvider = Provider<PlanEdits>((ref) {
   return PlanEdits(ref.watch(planProvider), (c) => repo?.newId(c) ?? 'local-${fallback++}');
 });
 
+/// Google Calendar, written from the canvas with the operator's own token.
+final calendarAccessProvider = Provider<CalendarAccess?>((ref) {
+  final auth = ref.watch(firebaseAuthProvider);
+  return auth == null ? null : CalendarAccess(auth);
+});
+
+final calendarClientProvider = Provider<GoogleCalendarClient?>((ref) {
+  final access = ref.watch(calendarAccessProvider);
+  return access == null ? null : GoogleCalendarClient(access);
+});
+
 /// Undo and redo over [Change]s; every edit goes through [apply].
 final historyProvider = NotifierProvider<HistoryNotifier, HistoryState>(HistoryNotifier.new);
 
@@ -129,25 +141,36 @@ class HistoryNotifier extends Notifier<HistoryState> {
   @override
   HistoryState build() => const HistoryState();
 
-  Future<void> apply(Change change) async {
-    if (change.isEmpty) return;
+  /// Applies [change]; returns the error when it could not be written (a
+  /// change that writes Google Calendar then leaves no history behind).
+  Future<Object?> apply(Change change) async {
+    if (change.isEmpty) return null;
+    final before = state;
     final undo = [...state.undo, change];
     state = HistoryState(undo: undo.length > _limit ? undo.sublist(undo.length - _limit) : undo);
-    await _write(change);
+    final e = await _write(change);
+    if (e != null && change is CalendarChange) state = HistoryState(undo: before.undo, redo: before.redo, error: e);
+    return e;
   }
 
-  Future<void> undo() async {
-    if (state.undo.isEmpty) return;
+  Future<Object?> undo() async {
+    if (state.undo.isEmpty) return null;
+    final before = state;
     final c = state.undo.last;
     state = HistoryState(undo: state.undo.sublist(0, state.undo.length - 1), redo: [...state.redo, c]);
-    await _write(c.inverse);
+    final e = await _write(c.inverse);
+    if (e != null && c is CalendarChange) state = HistoryState(undo: before.undo, redo: before.redo, error: e);
+    return e;
   }
 
-  Future<void> redo() async {
-    if (state.redo.isEmpty) return;
+  Future<Object?> redo() async {
+    if (state.redo.isEmpty) return null;
+    final before = state;
     final c = state.redo.last;
     state = HistoryState(undo: [...state.undo, c], redo: state.redo.sublist(0, state.redo.length - 1));
-    await _write(c);
+    final e = await _write(c);
+    if (e != null && c is CalendarChange) state = HistoryState(undo: before.undo, redo: before.redo, error: e);
+    return e;
   }
 
   void clearError() => state = HistoryState(undo: state.undo, redo: state.redo);
@@ -177,13 +200,36 @@ class HistoryNotifier extends Notifier<HistoryState> {
     return null;
   }
 
-  Future<void> _write(Change c) async {
+  /// Calendar first (a refused Calendar write leaves the plan as it was),
+  /// then the plan.
+  Future<Object?> _write(Change c) async {
     final repo = ref.read(repositoryProvider);
-    if (repo == null) return;
+    if (repo == null) return null;
     try {
+      if (c is CalendarChange && c.steps.isNotEmpty) {
+        final client = ref.read(calendarClientProvider);
+        if (client == null) throw CalendarWriteError('Google Calendar is not available in this build.');
+        final done = <CalendarStep>[];
+        try {
+          for (final s in c.steps) {
+            await s.run(client);
+            done.add(s);
+          }
+        } catch (_) {
+          // All or nothing: put back what was already written.
+          for (final s in done.reversed) {
+            try {
+              await s.inverse.run(client);
+            } catch (_) {}
+          }
+          rethrow;
+        }
+      }
       await repo.apply(c);
+      return null;
     } catch (e) {
       state = HistoryState(undo: state.undo, redo: state.redo, error: e);
+      return e;
     }
   }
 }

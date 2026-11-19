@@ -339,7 +339,7 @@ class _Row extends StatelessWidget {
         ]);
         trailing = Text('${_ago(change.at)}${reverted ? ' · reverted' : '   ↵ revert'}', style: TextStyle(fontSize: 12, color: VaColors.faint));
       case _NodeItem(:final node, :final note):
-        leading = Icon(kindIcon(node.kind), size: 16, color: kindColor(node.kind));
+        leading = Icon(kindIcon(node.kind), size: 16, color: nodeHue(node));
         title = Text(node.title.isEmpty ? 'Untitled' : node.title, maxLines: 1, overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 13.5, color: node.status.isClosed ? VaColors.muted : VaColors.text,
                 decoration: node.status == NodeStatus.dropped ? TextDecoration.lineThrough : null));

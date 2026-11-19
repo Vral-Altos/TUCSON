@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
+import '../../data/google_calendar.dart';
 import '../../data/plan_repository.dart';
 import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
@@ -49,6 +50,9 @@ class _MoveDrag extends _Drag {
   /// Each node's box when the drag began.
   final Map<String, NodeBox> boxes;
   bool moved = false;
+
+  /// ⇧/⌘ pressed on a selected node: a click (no move) deselects it.
+  String? toggleOnClick;
 }
 
 class _ResizeDrag extends _Drag {
@@ -127,6 +131,23 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   /// Bumped for every new edit; the one node editor resets on it and keeps focus.
   int _editSession = 0;
   ({Offset at, List<MenuItem> items, String? title})? _menu;
+
+  /// Told when the open menu goes away without a choice (the recurring
+  /// event question).
+  VoidCallback? _onMenuGone;
+
+  void _dropMenu() {
+    _menu = null;
+    final gone = _onMenuGone;
+    _onMenuGone = null;
+    gone?.call();
+  }
+
+  /// A calendar write is on its way: the moved bars stay where they were put.
+  bool _calendarBusy = false;
+
+  /// The vertical layout's width when last laid out.
+  double _laidOutWidth = 0;
   Map<String, Placement> _placementOverrides = const {};
   Map<String, PlanNode> _nodeOverrides = const {};
   bool _clearOverridesOnData = false;
@@ -152,10 +173,26 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   void initState() {
     super.initState();
     final c = widget.canvas;
-    view = CanvasView(timescale: isTimescale, pan: Offset(c.viewX, c.viewY), scale: c.viewScale, pxPerHour: c.pxPerHour);
+    view = CanvasView(timescale: isTimescale, vertical: c.vertical, pan: Offset(c.viewX, c.viewY), scale: c.viewScale, pxPerHour: c.pxPerHour);
     // A saved view belongs to the desktop; a phone frames the content itself.
     _framed = !widget.readOnly && (c.viewX != 0 || c.viewY != 0 || c.viewScale != 1);
     view.addListener(_onView);
+  }
+
+  @override
+  void didUpdateWidget(PlanCanvasView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.canvas.vertical != view.vertical) view.setVertical(widget.canvas.vertical);
+  }
+
+  bool get isVertical => isTimescale && view.vertical;
+
+  /// Turns this timescale's time axis (saved with the canvas).
+  void toggleVertical() {
+    if (!isTimescale || widget.readOnly) return;
+    _apply(ref.read(editsProvider).updateCanvas(widget.canvas.copyWith(vertical: !widget.canvas.vertical),
+        label: widget.canvas.vertical ? 'Horizontal timescale' : 'Vertical timescale'));
+    view.setVertical(!widget.canvas.vertical); // at once; the saved canvas follows
   }
 
   @override
@@ -220,6 +257,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     pxPerHour: view.pxPerHour,
     placementOverrides: _placementOverrides,
     nodeOverrides: _nodeOverrides,
+    vertical: isVertical,
+    width: view.size.width > 0 ? view.size.width : 1200,
   );
 
   void _relayout({bool rebuild = false}) {
@@ -271,7 +310,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       return;
     }
     final f = view.framing(r.inflate(isTimescale ? 40 : 0));
-    _animateTo(f.pan + (isTimescale ? Offset(0, RulerPainter.height / 2) : Offset.zero), f.scale);
+    _animateTo(f.pan + (isTimescale && !isVertical ? Offset(0, RulerPainter.height / 2) : Offset.zero), f.scale);
   }
 
   void flyTo(String nodeId) {
@@ -284,6 +323,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   void goToday() {
     if (!isTimescale) return;
+    if (isVertical) {
+      _animateTo(Offset(0, view.size.height * 0.3 - view.timePos(DateTime.now())), 1);
+      return;
+    }
     final x = view.time.xOf(DateTime.now());
     _animateTo(Offset(view.size.width * 0.3 - x, view.pan.dy), 1);
   }
@@ -294,8 +337,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final node = _data.nodes[nodeId];
     if (node == null) return;
     final size = cardSize(node.kind);
-    final x = isTimescale ? view.time.timeAt(world.dx).millisecondsSinceEpoch.toDouble() : world.dx - size.width / 2;
-    final y = isTimescale ? _laneY(world.dy) : world.dy - size.height / 2;
+    final x = isTimescale ? view.timeAtWorld(world).millisecondsSinceEpoch.toDouble() : world.dx - size.width / 2;
+    final y = isTimescale ? (isVertical ? 0.0 : _laneY(world.dy)) : world.dy - size.height / 2;
     final edits = ref.read(editsProvider);
     _apply(edits.move(placements: [Placement(canvasId: widget.canvas.id, nodeId: nodeId, x: x, y: y)], label: 'Place'));
     ref.read(selectionProvider.notifier).nodes({nodeId});
@@ -329,12 +372,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       {NodeKind? kindHint, String? linkFrom, NodeKind? linkFromKind, (DateTime, DateTime?)? time, double? laneY}) {
     if (widget.readOnly) return;
     if (isTimescale && time == null) {
-      final t = TimeScale.snap(view.time.timeAt(world.dx), view.time.snapStep);
+      final t = TimeScale.snap(view.timeAtWorld(world), view.time.snapStep);
       time = (t, t.add(const Duration(hours: 1)));
     }
-    final anchorWorld = isTimescale ? Offset(world.dx, laneY ?? _laneY(world.dy)) : world;
+    final anchorWorld = isTimescale && !isVertical ? Offset(world.dx, laneY ?? _laneY(world.dy)) : world;
     setState(() {
-      _menu = null;
+      _dropMenu();
       _editSession++;
       _edit = _CreateEdit(() => view.toScreen(anchorWorld),
           world: anchorWorld, kindHint: kindHint, linkFrom: linkFrom, linkFromKind: linkFromKind ?? _data.nodes[linkFrom]?.kind, time: time);
@@ -353,8 +396,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final size = cardSize(kind);
     final double x, y;
     if (isTimescale) {
-      x = (start ?? view.time.timeAt(e.world.dx)).millisecondsSinceEpoch.toDouble();
-      y = e.world.dy;
+      x = (start ?? view.timeAtWorld(e.world)).millisecondsSinceEpoch.toDouble();
+      y = isVertical ? 0 : e.world.dy;
     } else {
       x = e.world.dx;
       y = e.world.dy - size.height / 2;
@@ -371,6 +414,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       dueAt: q.dueAt,
       linkFrom: e.linkFrom,
       linkFromKind: e.linkFromKind,
+      // Vertical: every timed node shows by its time; a placement would only
+      // pin it to a lane of the horizontal layout.
+      place: !(isVertical && widget.canvas.showAllTimed && start != null),
     );
     _apply(change);
     ref.read(selectionProvider.notifier).nodes({id});
@@ -380,7 +426,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     } else {
       // Continue from the node just made; the plan may not show it yet.
       final made = PlanNode(id: id, kind: kind, title: q.title, startAt: start, endAt: end);
-      final world = isTimescale && start != null
+      final world = isVertical && start != null
+          ? Rect.fromLTWH(e.world.dx, view.timePos(start), 200, end == null ? verticalPointHeight : view.time.widthOf(end.difference(start)))
+          : isTimescale && start != null
           ? Rect.fromLTWH(view.time.xOf(start), e.world.dy, end == null ? pointWidthFor(q.title) : view.time.widthOf(end.difference(start)), barHeight)
           : Rect.fromLTWH(e.world.dx, y, size.width, size.height);
       // At once, so the editor never loses focus between nodes.
@@ -399,6 +447,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     if (box == null || parent == null) return;
     final kids = _data.liveLinks.where((l) => l.from == parentId).map((l) => layout.value.boxes[l.to]?.rect).whereType<Rect>();
     final childKind = _childKind(parent.kind);
+    if (isVertical) {
+      final start = parent.effectiveEnd ?? view.timeAtWorld(box.bottomLeft);
+      _startCreate(Offset(box.left, view.timePos(start)), kindHint: childKind, linkFrom: parentId, linkFromKind: parent.kind,
+          time: (start, start.add(const Duration(hours: 1))));
+      return;
+    }
     if (isTimescale) {
       final start = parent.effectiveEnd ?? view.time.timeAt(box.right + 40);
       final lane = kids.isEmpty ? box.top : kids.map((r) => r.bottom).reduce(math.max) + (laneHeight - barHeight);
@@ -419,6 +473,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     if (box == null || node == null) return;
     parent ??= _data.liveLinks.where((l) => l.to == id).map((l) => l.from).firstOrNull;
     parentKind ??= _data.nodes[parent]?.kind;
+    if (isVertical) {
+      final start = node.effectiveEnd ?? view.timeAtWorld(box.bottomLeft);
+      _startCreate(Offset(box.left, view.timePos(start)), kindHint: node.kind, linkFrom: parent, linkFromKind: parentKind,
+          time: (start, start.add(node.duration ?? const Duration(hours: 1))));
+      return;
+    }
     if (isTimescale) {
       final start = node.effectiveEnd ?? view.time.timeAt(box.right);
       _startCreate(Offset(view.time.xOf(start), box.top), kindHint: node.kind, linkFrom: parent, linkFromKind: parentKind,
@@ -466,7 +526,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       return;
     }
     setState(() {
-      _menu = null;
+      _dropMenu();
       _editSession++;
       _edit = _RenameEdit(() {
         final b = layout.value.boxes[nodeId];
@@ -502,7 +562,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   void _startCondition(String linkId) {
     if (widget.readOnly) return;
     setState(() {
-      _menu = null;
+      _dropMenu();
       _editSession++;
       _edit = _ConditionEdit(() {
         final r = LinksPainter.labelRects[linkId];
@@ -611,10 +671,13 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final b = l.boxes[id];
       final n = _data.nodes[id];
       if (b == null || n == null) continue;
-      if (isTimescale && n.isTimed && d.dx != 0 && n.isFromCalendar) {
-        continue; // the calendar owns its time
-      } else if (isTimescale && n.isTimed && d.dx != 0) {
-        final step = view.time.snapStep * (d.dx.sign.toInt());
+      final along = isVertical ? d.dy : d.dx;
+      if (isTimescale && n.isTimed && (along != 0 || isVertical) && n.isFromCalendar) {
+        continue; // calendar events move by dragging (Google Calendar is written then)
+      } else if (isVertical && n.isTimed && along == 0) {
+        continue; // no lanes to move between
+      } else if (isTimescale && n.isTimed && along != 0) {
+        final step = view.time.snapStep * (along.sign.toInt());
         nodes.add(n.copyWith(startAt: n.startAt!.add(step), endAt: n.endAt?.add(step)));
       } else if (isTimescale) {
         final p = _data.placements[placementId(widget.canvas.id, id)];
@@ -640,8 +703,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   }
 
   /// The resize grip under the pointer: which edges of which node it moves.
-  /// A bar's ends change its times (not a calendar event's: the calendar
-  /// owns them); a card's edges and corners change its size on this canvas.
+  /// A bar's ends change its times (a calendar event's in Google Calendar
+  /// too); a card's edges and corners change its size on this canvas.
   /// Milestones have no size.
   (NodeBox, Edges)? _gripAt(Offset screen) {
     if (widget.readOnly) return null;
@@ -663,8 +726,15 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   Edges? _edgesAt(NodeBox b, Offset screen) {
     final r = view.rectToScreen(b.rect);
     if (b.shape == NodeShape.point) return null;
+    if (b.shape == NodeShape.bar && isVertical) {
+      if (r.height < 18) return null;
+      if (screen.dx < r.left || screen.dx > r.right) return null;
+      if (screen.dy >= r.top - 3 && screen.dy <= r.top + 6) return const Edges(top: true);
+      if (screen.dy >= r.bottom - 6 && screen.dy <= r.bottom + 3) return const Edges(bottom: true);
+      return null;
+    }
     if (b.shape == NodeShape.bar) {
-      if (_fromCalendar(b.id) || r.width < 18) return null;
+      if (r.width < 18) return null;
       if (screen.dy < r.top || screen.dy > r.bottom) return null;
       if (screen.dx >= r.left - 3 && screen.dx <= r.left + 7) return Edges.start;
       if (screen.dx >= r.right - 7 && screen.dx <= r.right + 3) return Edges.end;
@@ -707,9 +777,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _pointer = e.localPosition;
     if (_edit != null) return; // the editor commits as it loses focus
     if (_menu != null) {
-      setState(() => _menu = null);
+      setState(() => _dropMenu());
       return;
     }
+    if (_calendarBusy) return; // a calendar write is on its way
     final world = view.toWorld(e.localPosition);
     if (e.buttons & kSecondaryMouseButton != 0) {
       _openMenu(e.localPosition, world);
@@ -749,14 +820,18 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         return;
       }
       final sel = ref.read(selectionProvider);
-      if (_shift || _cmd) {
+      final wasSelected = sel.nodes.contains(hit.id);
+      if ((_shift || _cmd) && !wasSelected) {
         selection.toggleNode(hit.id);
-      } else if (!sel.nodes.contains(hit.id)) {
+      } else if (!wasSelected) {
         selection.nodes({hit.id});
       }
       final ids = ref.read(selectionProvider).nodes.where(layout.value.boxes.containsKey).toSet();
       if (ids.contains(hit.id)) {
-        _drag = _MoveDrag(world, ids, {for (final id in ids) id: layout.value.boxes[id]!});
+        // ⌘ may be held through a drag (free move; a recurring event's own
+        // instance only), so a selected node is toggled off only by a click.
+        _drag = _MoveDrag(world, ids, {for (final id in ids) id: layout.value.boxes[id]!})
+          ..toggleOnClick = (_shift || _cmd) && wasSelected ? hit.id : null;
       }
       return;
     }
@@ -806,15 +881,21 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         interaction.value = InteractionState(marquee: drag.rect);
       case _RangeDrag():
         final step = view.time.snapStep;
-        var a = TimeScale.snap(view.time.timeAt(math.min(drag.startWorld.dx, world.dx)), step);
-        var b = TimeScale.snap(view.time.timeAt(math.max(drag.startWorld.dx, world.dx)), step);
+        final t0 = view.timeAtWorld(drag.startWorld), t1 = view.timeAtWorld(world);
+        var a = TimeScale.snap(t0.isBefore(t1) ? t0 : t1, step);
+        var b = TimeScale.snap(t0.isBefore(t1) ? t1 : t0, step);
         if (!b.isAfter(a)) b = a.add(step);
         drag.range = (a, b);
-        drag.laneY = _laneY(drag.startWorld.dy);
         rulerHighlight.value = (a, b);
-        interaction.value = InteractionState(
-          rangeDraft: Rect.fromLTRB(view.time.xOf(a), drag.laneY, view.time.xOf(b), drag.laneY + barHeight),
-        );
+        if (isVertical) {
+          final r = verticalRegions(view.size.width);
+          interaction.value = InteractionState(rangeDraft: Rect.fromLTRB(r.shortLeft, view.timePos(a), r.shortRight, view.timePos(b)));
+        } else {
+          drag.laneY = _laneY(drag.startWorld.dy);
+          interaction.value = InteractionState(
+            rangeDraft: Rect.fromLTRB(view.time.xOf(a), drag.laneY, view.time.xOf(b), drag.laneY + barHeight),
+          );
+        }
     }
   }
 
@@ -838,17 +919,19 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         continue;
       }
       final y = snapOff ? box.rect.top + delta.dy : _laneY(box.rect.top + delta.dy + laneHeight / 2);
-      if (n.isTimed && n.isFromCalendar) {
-        // Up and down only: the calendar owns its time.
-        placements[id] = Placement(canvasId: cid, nodeId: id, x: n.startAt!.millisecondsSinceEpoch.toDouble(), y: y);
-      } else if (n.isTimed) {
-        final shift = Duration(milliseconds: (delta.dx / view.pxPerHour * 3600000).round());
+      if (n.isTimed) {
+        // Along the time axis (a calendar event's too: Google Calendar is
+        // written on the drop). Horizontal: up and down change its lane.
+        final along = isVertical ? delta.dy : delta.dx;
+        final shift = Duration(milliseconds: (along / view.pxPerHour * 3600000).round());
         var start = n.startAt!.add(shift);
         if (!snapOff) start = TimeScale.snap(start, view.time.snapStep);
         final moved = n.copyWith(startAt: start, endAt: n.endAt?.add(start.difference(n.startAt!)));
-        nodes[id] = moved;
-        placements[id] = Placement(canvasId: cid, nodeId: id, x: start.millisecondsSinceEpoch.toDouble(), y: y);
+        if (start != n.startAt) nodes[id] = moved;
+        if (!isVertical) placements[id] = Placement(canvasId: cid, nodeId: id, x: start.millisecondsSinceEpoch.toDouble(), y: y);
         highlight ??= (moved.startAt!, moved.endAt);
+      } else if (isVertical) {
+        continue; // untimed nodes are not on the vertical timescale
       } else if (snapOff) {
         // ⌘ while dragging an untimed card: drop it onto the timescale.
         final start = TimeScale.snap(view.time.timeAt(box.rect.left + delta.dx), view.time.snapStep);
@@ -870,7 +953,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     var pan = Offset.zero;
     if (screen.dx < margin) pan += const Offset(8, 0);
     if (screen.dx > view.size.width - margin) pan += const Offset(-8, 0);
-    if (screen.dy < margin + (isTimescale ? RulerPainter.height : 0)) pan += const Offset(0, 8);
+    if (screen.dy < margin + (isTimescale && !isVertical ? RulerPainter.height : 0)) pan += const Offset(0, 8);
     if (screen.dy > view.size.height - margin) pan += const Offset(0, -8);
     if (pan != Offset.zero) view.panBy(pan);
   }
@@ -880,11 +963,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     if (n.isTimed && isTimescale) {
       // A bar: its ends are its start and end times.
       final step = view.time.snapStep;
-      var t = view.time.timeAt(world.dx);
+      var t = view.timeAtWorld(world);
       if (!_cmd) t = TimeScale.snap(t, step);
       PlanNode next;
       final minLen = _cmd ? const Duration(minutes: 5) : step;
-      if (drag.edges.left) {
+      if (drag.edges.left || drag.edges.top) {
         final latest = n.endAt!.subtract(minLen);
         next = n.copyWith(startAt: t.isAfter(latest) ? latest : t);
       } else {
@@ -919,12 +1002,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         break;
       case _MoveDrag():
         if (drag.moved) {
-          _apply(ref.read(editsProvider).move(
-            placements: _placementOverrides.values,
-            nodes: _nodeOverrides.values,
-            label: _nodeOverrides.isEmpty ? 'Move' : 'Reschedule',
-          ));
-          _releaseOverridesAfterWrite();
+          _commitTimes(_nodeOverrides.isEmpty ? 'Move' : 'Reschedule', e.localPosition);
+        } else if (drag.toggleOnClick != null) {
+          ref.read(selectionProvider.notifier).toggleNode(drag.toggleOnClick!);
         } else if (!_shift && !_cmd) {
           final hit = layout.value.hit(world);
           if (hit != null) {
@@ -933,10 +1013,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           }
         }
       case _ResizeDrag():
-        _apply(_nodeOverrides.isNotEmpty
-            ? ref.read(editsProvider).updateNodes(_nodeOverrides.values, label: 'Resize')
-            : ref.read(editsProvider).move(placements: _placementOverrides.values, label: 'Resize'));
-        _releaseOverridesAfterWrite();
+        _commitTimes('Resize', e.localPosition);
       case _LinkDrag():
         final target = interaction.value.linkTarget;
         interaction.value = const InteractionState();
@@ -958,13 +1035,87 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       case _RangeDrag():
         interaction.value = const InteractionState();
         if (drag.range != null) {
-          _startCreate(Offset(view.time.xOf(drag.range!.$1), drag.laneY), time: drag.range, laneY: drag.laneY);
+          if (isVertical) {
+            _startCreate(Offset(verticalRegions(view.size.width).shortLeft, view.timePos(drag.range!.$1)), time: drag.range);
+          } else {
+            _startCreate(Offset(view.time.xOf(drag.range!.$1), drag.laneY), time: drag.range, laneY: drag.laneY);
+          }
         }
     }
     _updateHover(e.localPosition);
   }
 
+  /// Writes a drag's result: plan nodes and placements at once; when it
+  /// moved calendar events in time, Google Calendar first (asking which
+  /// events of a recurring one, unless ⌘ is held: this one only).
+  void _commitTimes(String label, Offset at) {
+    final edits = ref.read(editsProvider);
+    final plain = edits.move(placements: _placementOverrides.values, nodes: _nodeOverrides.values, label: label);
+    final calendar = {
+      for (final n in _nodeOverrides.values)
+        if (_data.nodes[n.id] case final old? when old.isFromCalendar && (old.startAt != n.startAt || old.endAt != n.endAt)) old: (n.startAt!, n.endAt),
+    };
+    if (calendar.isEmpty) {
+      _apply(plain);
+      _releaseOverridesAfterWrite();
+      return;
+    }
+    final recurring = calendar.keys.any((n) => isRecurringInstance(n.eventId));
+    if (!recurring || _cmd) {
+      _writeCalendar(calendar, RecurrenceScope.thisEvent, plain, label);
+      return;
+    }
+    _calendarBusy = true;
+    setState(() {
+      _onMenuGone = _calendarCancelled;
+      _menu = (
+        at: Offset(math.min(at.dx, view.size.width - 240), math.min(at.dy, math.max(8, view.size.height - 160))),
+        title: 'Recurring event',
+        items: [
+          for (final s in RecurrenceScope.values)
+            MenuItem(s.label, () {
+              _onMenuGone = null;
+              _writeCalendar(calendar, s, plain, label);
+            }, icon: s == RecurrenceScope.thisEvent ? Icons.event_outlined : Icons.event_repeat_outlined),
+        ],
+      );
+    });
+  }
+
+  void _calendarCancelled() {
+    _calendarBusy = false;
+    _setOverrides(const {}, const {}, sizes: true);
+  }
+
+  Future<void> _writeCalendar(Map<PlanNode, (DateTime, DateTime?)> moves, RecurrenceScope scope, Change plain, String label) async {
+    _calendarBusy = true;
+    final client = ref.read(calendarClientProvider);
+    Object? error;
+    try {
+      if (client == null) throw CalendarWriteError('Google Calendar is not available in this build.');
+      final cal = await CalendarRescheduler(client).reschedule(moves, data: _data, scope: scope, label: label);
+      // One undo step: the calendar, the events' nodes, and the rest of the drag.
+      final calIds = {for (final w in cal.writes) w.id};
+      error = await _history.apply(CalendarChange(label, [
+        ...cal.writes,
+        for (final w in plain.writes)
+          if (!(w.collection == PlanCollections.nodes && calIds.contains(w.id))) w,
+      ], cal.steps));
+    } catch (e) {
+      error = e;
+    }
+    if (!mounted) return;
+    _calendarBusy = false;
+    if (error != null) {
+      _setOverrides(const {}, const {}, sizes: true);
+      _tell(error is CalendarWriteError ? error.message : 'Google Calendar: $error');
+    } else {
+      _releaseOverridesAfterWrite();
+    }
+  }
+
   void _onCancel(PointerCancelEvent e) {
+    if (_calendarBusy) return;
     _drag = null;
     rulerHighlight.value = null;
     interaction.value = const InteractionState();
@@ -1025,7 +1176,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           if (_shift && d.dx == 0) d = Offset(d.dy, 0);
           view.panBy(-d);
         }
-        if (_menu != null) setState(() => _menu = null);
+        if (_menu != null) setState(() => _dropMenu());
       });
     } else if (e is PointerScaleEvent) {
       view.zoomAt(e.localPosition, e.scale);
@@ -1059,7 +1210,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
     if (key == LogicalKeyboardKey.escape) {
       if (_menu != null) {
-        setState(() => _menu = null);
+        setState(() => _dropMenu());
       } else if (_drag != null) {
         _onCancel(const PointerCancelEvent());
       } else {
@@ -1147,6 +1298,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         fit(sel.nodes.isEmpty ? null : sel.nodes);
       case 't':
         goToday();
+      case 'v' when isTimescale:
+        toggleVertical();
       case 'u' when sel.nodes.isNotEmpty:
         _unschedule(sel.nodes);
       case '0' || '1' || '2' || '3' when sel.nodes.isNotEmpty:
@@ -1226,6 +1379,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         const MenuItem.divider(),
         MenuItem('Zoom to fit', fit, icon: Icons.fit_screen_outlined, shortcut: 'F'),
         if (isTimescale) MenuItem('Today', goToday, icon: Icons.today_outlined, shortcut: 'T'),
+        if (isTimescale)
+          MenuItem(isVertical ? 'Horizontal timescale' : 'Vertical timescale', toggleVertical,
+              icon: isVertical ? Icons.view_timeline_outlined : Icons.view_agenda_outlined, shortcut: 'V'),
       ];
     }
     final size = view.size;
@@ -1289,11 +1445,20 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
     return LayoutBuilder(builder: (context, constraints) {
       view.size = constraints.biggest;
+      if (isVertical && view.size.width != _laidOutWidth) {
+        // The regions follow the width: lay out again for this one.
+        _laidOutWidth = view.size.width;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() {});
+        });
+      }
       if (!_framed && view.size.width > 0) {
         _framed = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
-          if (isTimescale) {
+          if (isVertical) {
+            view.set(pan: Offset(0, view.size.height * 0.3 - view.timePos(DateTime.now())));
+          } else if (isTimescale) {
             final x = view.time.xOf(DateTime.now());
             view.set(pan: Offset(view.size.width * 0.3 - x, RulerPainter.height + 20));
           } else if (layout.value.boxes.isNotEmpty) {
@@ -1345,11 +1510,19 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
                 state: interaction,
                 selected: selectedNodes,
                 readOnly: widget.readOnly,
-                resizable: (id) => !(isTimescale && _fromCalendar(id) && _data.nodes[id]?.isTimed == true),
+                resizable: (_) => true,
               ),
             ),
           ),
-          if (isTimescale)
+          if (isVertical)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: VaTimeAxis.gutterWidth,
+              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerHighlight))),
+            )
+          else if (isTimescale)
             Positioned(
               left: 0,
               right: 0,
@@ -1398,7 +1571,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               Positioned(
                 left: _menu!.at.dx,
                 top: _menu!.at.dy,
-                child: ContextMenu(items: _menu!.items, title: _menu!.title, onClose: () => setState(() => _menu = null)),
+                child: ContextMenu(items: _menu!.items, title: _menu!.title, onClose: () => setState(() => _dropMenu())),
               ),
           ],
         ),
@@ -1460,7 +1633,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       builder: (context, child) {
         final a = edit.screenAnchor();
         final left = a.dx.clamp(8.0, math.max(8.0, view.size.width - 320)).toDouble();
-        final top = a.dy.clamp(8.0 + (isTimescale ? RulerPainter.height : 0), math.max(8.0, view.size.height - 140)).toDouble();
+        final top = a.dy.clamp(8.0 + (isTimescale && !isVertical ? RulerPainter.height : 0), math.max(8.0, view.size.height - 140)).toDouble();
         return Stack(children: [Positioned(left: left, top: top - (edit is _CreateEdit ? 18 : 6), child: child!)]);
       },
       child: editor,
@@ -1481,7 +1654,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       view.panBy(d.localFocalPoint - _gestureFocal);
       _gestureFocal = d.localFocalPoint;
       if (d.pointerCount > 1) {
-        final s = isTimescale ? d.horizontalScale : d.scale;
+        final s = isVertical ? d.verticalScale : (isTimescale ? d.horizontalScale : d.scale);
         view.zoomAt(d.localFocalPoint, s / _gestureScale);
         _gestureScale = s;
       }

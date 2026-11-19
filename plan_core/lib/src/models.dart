@@ -168,6 +168,10 @@ abstract class PlanNode with _$PlanNode {
 
     /// The event in Google Calendar.
     String? link,
+
+    /// A mirrored event's colour in Google Calendar (`#rrggbb`): its own
+    /// colour, else its calendar's.
+    String? color,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanNode;
@@ -197,6 +201,7 @@ abstract class PlanNode with _$PlanNode {
     'calendarId': ?calendarId,
     'eventId': ?eventId,
     'link': ?link,
+    'color': ?color,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -215,6 +220,7 @@ abstract class PlanNode with _$PlanNode {
     calendarId: f['calendarId'] as String?,
     eventId: f['eventId'] as String?,
     link: f['link'] as String?,
+    color: f['color'] as String?,
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );
@@ -280,6 +286,10 @@ abstract class PlanCanvas with _$PlanCanvas {
     /// (not only those placed on this canvas).
     @Default(60) double pxPerHour,
     @Default(true) bool showAllTimed,
+
+    /// Timescale only: time runs down the screen (short items on the left,
+    /// all-day and longer ones on the right) instead of across it.
+    @Default(false) bool vertical,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanCanvas;
@@ -293,6 +303,7 @@ abstract class PlanCanvas with _$PlanCanvas {
     'viewScale': viewScale,
     'pxPerHour': pxPerHour,
     'showAllTimed': showAllTimed,
+    'vertical': vertical,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -307,6 +318,7 @@ abstract class PlanCanvas with _$PlanCanvas {
     viewScale: _num(f['viewScale'], 1),
     pxPerHour: _num(f['pxPerHour'], 60),
     showAllTimed: f['showAllTimed'] is bool ? f['showAllTimed'] as bool : true,
+    vertical: f['vertical'] == true,
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );

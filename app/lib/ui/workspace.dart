@@ -162,6 +162,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand('New Timescale canvas', Icons.view_timeline_outlined, () => _newCanvas(CanvasKind.timescale)),
       PaletteCommand('Zoom to fit', Icons.fit_screen_outlined, () => _canvas?.fit(), shortcut: 'F'),
       PaletteCommand('Go to today', Icons.today_outlined, () => _canvas?.goToday(), shortcut: 'T'),
+      PaletteCommand('Vertical / horizontal timescale', Icons.view_agenda_outlined, () => _canvas?.toggleVertical(), shortcut: 'V'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
       if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
@@ -327,7 +328,7 @@ class PhoneWorkspace extends ConsumerWidget {
           for (final n in next)
             ListTile(
               dense: true,
-              leading: Icon(kindIcon(n.kind), color: kindColor(n.kind), size: 18),
+              leading: Icon(kindIcon(n.kind), color: nodeHue(n), size: 18),
               title: Text(n.title, style: TextStyle(color: VaColors.text)),
               subtitle: Text(
                 [

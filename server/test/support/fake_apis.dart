@@ -158,12 +158,22 @@ class FakeApis {
     await req.response.close();
   }
 
+  /// Calendar id → its colour in the calendar list (default `#9fe1e7`).
+  final calendarColors = <String, String>{};
+
   (int, Object?) _calendar(String method, String path, Map<String, String> q, Map<String, dynamic>? body) {
     if (path == '/users/me/calendarList') {
       return (200, {
         'items': [
-          for (final id in calendars.keys) {'id': id, 'summary': id, 'timeZone': 'Asia/Singapore', 'accessRole': 'owner', 'primary': id == 'primary', 'selected': !hidden.contains(id)},
+          for (final id in calendars.keys) {'id': id, 'summary': id, 'timeZone': 'Asia/Singapore', 'accessRole': 'owner', 'primary': id == 'primary', 'selected': !hidden.contains(id), 'backgroundColor': calendarColors[id] ?? '#9fe1e7'},
         ],
+      });
+    }
+    if (path == '/colors') {
+      // Calendar's event palette (two of its eleven entries).
+      return (200, {
+        'calendar': {'14': {'background': '#9fe1e7', 'foreground': '#000000'}},
+        'event': {'4': {'background': '#ff887c', 'foreground': '#1d1d1d'}, '11': {'background': '#dc2127', 'foreground': '#1d1d1d'}},
       });
     }
     final m = RegExp(r'^/calendars/([^/]+)/events(?:/([^/]+))?$').firstMatch(path);

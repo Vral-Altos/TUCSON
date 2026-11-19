@@ -145,10 +145,15 @@ off) and checks Firestore after each step:
 java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-*.jar --port 8087 --rules ../../../apps/console/firestore.rules &
 (cd ../../../apps/console && JAVA_HOME=/opt/homebrew/opt/openjdk@21 npx firebase-tools emulators:start --only auth --project vral-altos) &
 flutter build web --release --dart-define-from-file=.env --dart-define=USE_EMULATORS=true \
-  --dart-define=FIRESTORE_EMULATOR_PORT=8087 -o build/e2e
+  --dart-define=FIRESTORE_EMULATOR_PORT=8087 --dart-define=CALENDAR_TEST_TOKEN=e2e \
+  --dart-define=CALENDAR_API_BASE=http://127.0.0.1:5057/calendar/v3 -o build/e2e
 (cd build/e2e && python3 -m http.server 5056 --bind 127.0.0.1) &
 ../../Autobench/server/.venv/bin/python e2e/tucson_e2e.py /tmp/tucson-e2e
 ```
+
+The script serves a stand-in for Google Calendar on :5057 (the build's
+`CALENDAR_API_BASE`; `TUCSON_E2E_URL` and `TUCSON_E2E_CALENDAR_PORT` move
+the ports). `CALENDAR_TEST_TOKEN` is honoured only with `USE_EMULATORS`.
 
 Known: with Flutter's *semantics* on (a screen reader), a semantics-tree
 change next to the focused editor can blur it; normal use is unaffected.

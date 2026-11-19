@@ -172,7 +172,7 @@ class _NodePanel extends ConsumerWidget {
     final data = ref.watch(planProvider);
     final a = ref.watch(analysisProvider);
     final now = ref.watch(nowProvider);
-    final hue = kindColor(node.kind);
+    final hue = nodeHue(node);
     final fromCalendar = node.isFromCalendar;
     void save(PlanNode n, [String label = 'Edit']) {
       if (readOnly) return;
@@ -495,7 +495,7 @@ class _Insights extends StatelessWidget {
                 value: prog.done / prog.total,
                 minHeight: 5,
                 backgroundColor: VaColors.border,
-                color: kindColor(node.kind),
+                color: nodeHue(node),
               ),
             ),
           ),
@@ -701,7 +701,7 @@ class _CalendarBadge extends StatelessWidget {
         Icon(Icons.calendar_month_rounded, size: 14, color: VaColors.muted),
         const SizedBox(width: 6),
         Expanded(
-          child: Text('From Google Calendar · title and time change there',
+          child: Text('From Google Calendar · rename there; drag on the timescale to move it',
               style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ),
         if (node.link != null)

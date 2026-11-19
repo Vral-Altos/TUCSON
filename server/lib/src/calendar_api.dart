@@ -45,6 +45,10 @@ class CalendarApi {
     return [for (final c in (r['items'] as List? ?? const [])) (c as Map).cast<String, dynamic>()];
   }
 
+  /// The colour palettes (`/colors`): `calendar` and `event`, each colorId →
+  /// {background, foreground}.
+  Future<Map<String, dynamic>> colors() async => _ok(await _call('GET', '/colors'), 'colours');
+
   /// Events of [calendarId], recurring ones expanded into instances, in
   /// start order (every page, at most [max]).
   Future<List<Map<String, dynamic>>> listEvents(

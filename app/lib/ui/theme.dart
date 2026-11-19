@@ -3,20 +3,8 @@ import 'package:plan_core/plan_core.dart';
 
 export 'package:ui_mesh/ui_mesh.dart';
 
-/// TUCSON's own colours, on top of the VA system (`ui_mesh`): the canvas grid
-/// and a hue per node kind. Everything else is `VaColors`.
-abstract final class TucsonCanvas {
-  /// Minor grid lines and lanes, a shade above the canvas.
-  static const grid = Color(0xFF101A28);
-
-  /// Major grid lines (weeks, months), ruler ticks.
-  static const gridStrong = Color(0xFF1C2B3F);
-
-  /// Weekend columns on the Timescale.
-  static const weekend = Color(0x08F1FAEE);
-}
-
-/// A hue per node kind, tuned to read on the navy canvas.
+/// TUCSON's own colour on top of the VA system (`ui_mesh`): a hue per node
+/// kind. The canvas grid is the shared schedule views' (`VaScheduleColors`).
 Color kindColor(NodeKind k) => switch (k) {
   NodeKind.goal => const Color(0xFFF5B342),
   NodeKind.project => const Color(0xFF9D8CFF),

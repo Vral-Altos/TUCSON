@@ -43,7 +43,7 @@ class FlowGridPainter extends CustomPainter {
       step *= 4;
     }
     final paint = Paint()
-      ..color = TucsonCanvas.gridStrong
+      ..color = VaScheduleColors.gridStrong
       ..strokeWidth = step > 40 ? 2 : 1.5
       ..strokeCap = StrokeCap.round;
     final ox = view.pan.dx % step, oy = view.pan.dy % step;
@@ -58,8 +58,8 @@ class FlowGridPainter extends CustomPainter {
   bool shouldRepaint(FlowGridPainter old) => old.view != view;
 }
 
-/// The timescale's background: a line per tick, stronger at day starts,
-/// shaded weekends, faint lanes and the now line.
+/// The timescale's background (the shared [VaTimeAxis] grid): a line per
+/// tick, stronger at day starts, shaded weekends, faint lanes and the now line.
 class TimeGridPainter extends CustomPainter {
   TimeGridPainter(this.view, this.now) : super(repaint: view);
   final CanvasView view;
@@ -68,54 +68,25 @@ class TimeGridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final scale = view.time;
-    final from = scale.timeAt(view.toWorld(Offset.zero).dx);
-    final to = scale.timeAt(view.toWorld(Offset(size.width, 0)).dx);
-    final ticks = scale.ticks(from, to);
-    double sx(DateTime t) => view.toScreen(Offset(scale.xOf(t), 0)).dx;
-
-    // Weekends.
-    final weekend = Paint()..color = TucsonCanvas.weekend;
-    if (scale.widthOf(const Duration(days: 1)) > 6) {
-      var day = DateTime(from.year, from.month, from.day);
-      while (day.isBefore(to)) {
-        final next = DateTime(day.year, day.month, day.day + 1);
-        if (day.weekday >= DateTime.saturday) {
-          canvas.drawRect(Rect.fromLTRB(sx(day), 0, sx(next), size.height), weekend);
-        }
-        day = next;
-      }
-    }
-
-    // Lanes.
-    final lane = Paint()..color = TucsonCanvas.grid.withValues(alpha: 0.5);
-    for (var y = view.pan.dy % laneHeight; y < size.height; y += laneHeight) {
-      canvas.drawRect(Rect.fromLTWH(0, y - 0.5, size.width, 1), lane);
-    }
-
-    final minor = Paint()..color = TucsonCanvas.grid;
-    final major = Paint()..color = TucsonCanvas.gridStrong;
-    for (final t in ticks.minor) {
-      canvas.drawRect(Rect.fromLTWH(sx(t.time) - 0.5, 0, 1, size.height), t.major ? major : minor);
-    }
-    if (ticks.showsHours) {
-      for (final t in ticks.major) {
-        canvas.drawRect(Rect.fromLTWH(sx(t.time) - 0.75, 0, 1.5, size.height), major);
-      }
-    }
-
-    // Now.
-    final x = sx(now);
-    if (x >= -2 && x <= size.width + 2) {
-      canvas.drawRect(Rect.fromLTWH(x - 0.75, 0, 1.5, size.height), Paint()..color = VaColors.danger.withValues(alpha: 0.85));
-    }
+    VaTimeAxis.paintGrid(
+      canvas,
+      size,
+      scale: scale,
+      x: (t) => view.toScreen(Offset(scale.xOf(t), 0)).dx,
+      from: scale.timeAt(view.toWorld(Offset.zero).dx),
+      to: scale.timeAt(view.toWorld(Offset(size.width, 0)).dx),
+      now: now,
+      laneHeight: laneHeight,
+      laneOffset: view.pan.dy,
+    );
   }
 
   @override
   bool shouldRepaint(TimeGridPainter old) => old.now != now || old.view != view;
 }
 
-/// The sticky time header: day (or month) labels above, ticks below, the
-/// current day's label pinned at the left edge.
+/// The sticky time header (the shared [VaTimeAxis] ruler): day (or month)
+/// labels above, ticks below, the current day's label pinned at the left.
 class RulerPainter extends CustomPainter {
   RulerPainter(this.view, this.now, this.highlight) : super(repaint: Listenable.merge([view, highlight]));
   final CanvasView view;
@@ -124,58 +95,22 @@ class RulerPainter extends CustomPainter {
   /// A time range to mark (what a drag will schedule).
   final ValueNotifier<(DateTime, DateTime?)?> highlight;
 
-  static const height = 52.0;
+  static const height = VaTimeAxis.rulerHeight;
 
   @override
   void paint(Canvas canvas, Size size) {
     final scale = view.time;
-    final from = scale.timeAt(view.toWorld(Offset.zero).dx);
-    final to = scale.timeAt(view.toWorld(Offset(size.width, 0)).dx);
-    final ticks = scale.ticks(from, to);
-    double sx(DateTime t) => view.toScreen(Offset(scale.xOf(t), 0)).dx;
-
-    canvas.drawRect(Offset.zero & size, Paint()..color = VaColors.canvas.withValues(alpha: 0.92));
-    canvas.drawRect(Rect.fromLTWH(0, size.height - 1, size.width, 1), Paint()..color = VaColors.border);
-
-    if (highlight.value case (final a, final b)) {
-      final l = sx(a), r = b == null ? l + 2 : sx(b);
-      canvas.drawRect(Rect.fromLTRB(l, 0, math.max(r, l + 2), size.height),
-          Paint()..color = VaColors.accentText.withValues(alpha: 0.16));
-      final label = _text.get(_hm(a) + (b == null ? '' : ' – ${_hm(b)}'), 12, VaColors.accentText, weight: FontWeight.w600);
-      label.paint(canvas, Offset(l + 4, size.height - 18));
-    }
-
-    // Major row: labels start at their tick; the current one sticks to the left.
-    final majors = ticks.major;
-    for (var i = 0; i < majors.length; i++) {
-      final x = sx(majors[i].time);
-      final nextX = i + 1 < majors.length ? sx(majors[i + 1].time) : size.width + 400;
-      final isToday = ticks.showsHours && _sameDay(majors[i].time, now);
-      final tp = _text.get(majors[i].label, 12, isToday ? VaColors.accentText : VaColors.text, weight: FontWeight.w700);
-      final left = math.min(math.max(x, 0.0) + 10, nextX - tp.width - 10);
-      if (left + tp.width > 0 && left < size.width) tp.paint(canvas, Offset(left, 8));
-    }
-
-    // Minor row.
-    for (final t in ticks.minor) {
-      final x = sx(t.time);
-      if (x < -60 || x > size.width + 10) continue;
-      final isToday = !ticks.showsHours && _sameDay(t.time, now);
-      final tp = _text.get(t.label, 12, isToday ? VaColors.accentText : (t.major ? VaColors.text : VaColors.muted),
-          weight: t.major || isToday ? FontWeight.w600 : FontWeight.w500);
-      tp.paint(canvas, Offset(x + 4, 30));
-      canvas.drawRect(Rect.fromLTWH(x - 0.5, size.height - 6, 1, 6), Paint()..color = TucsonCanvas.gridStrong);
-    }
-
-    final x = sx(now);
-    if (x >= 0 && x <= size.width) {
-      final p = Paint()..color = VaColors.danger;
-      canvas.drawCircle(Offset(x, size.height - 1), 3.5, p);
-    }
+    VaTimeAxis.paintRuler(
+      canvas,
+      size,
+      scale: scale,
+      x: (t) => view.toScreen(Offset(scale.xOf(t), 0)).dx,
+      from: scale.timeAt(view.toWorld(Offset.zero).dx),
+      to: scale.timeAt(view.toWorld(Offset(size.width, 0)).dx),
+      now: now,
+      highlight: highlight.value,
+    );
   }
-
-  static bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
-  static String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   @override
   bool shouldRepaint(RulerPainter old) => old.now != now || old.highlight != highlight || old.view != view;

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plan_core/plan_core.dart';
+import 'package:ui_mesh/ui_mesh.dart' show minPxPerHour, maxPxPerHour;
 import 'package:tucson_app/ui/canvas/layout.dart';
 
 void main() {

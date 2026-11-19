@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:plan_core/plan_core.dart';
+import 'package:ui_mesh/ui_mesh.dart' show TimeScale, minPxPerHour, maxPxPerHour;
 
 const double minScale = 0.12;
 const double maxScale = 3;

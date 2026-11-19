@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:plan_core/plan_core.dart';
+import 'package:ui_mesh/ui_mesh.dart' show TimeScale, Box, packLanes;
 
 /// A card's default size on the Flow canvas (and for untimed nodes on the
 /// timescale): plan_core's, shared with the agent's auto-placement.

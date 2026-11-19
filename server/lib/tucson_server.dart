@@ -7,6 +7,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dart_mcp/server.dart';
 import 'package:plan_core/plan_core.dart' hide Change, DocWrite;
@@ -33,7 +34,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     required this.db,
     this.telemetry,
     DateTime Function()? clock,
+    Map<String, String>? environment,
   }) : _clock = clock ?? DateTime.now,
+       environment = environment ?? Platform.environment,
        schedule = Schedule(calendar, db, clock: clock),
        plan = PlanStore(db, clock: clock),
        mirror = CalendarMirror(calendar, db, clock: clock),
@@ -98,11 +101,12 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           }, required: ['summary', 'reason', 'changes']): _propose,
       _tool('calendar_commit',
           'Applies an approved proposal, all or nothing, and records it as a version. Only call it after the operator '
-          'explicitly approved this proposal. Refuses if any event changed since the proposal.',
+          'explicitly approved this proposal — or, in a conversation with Full Permissions Granted, right away (the '
+          'server checks the switch). Refuses if any event changed since the proposal.',
           {
             'proposalId': Schema.string(),
-            'approval': Schema.string(description: "The operator's approving words, quoted."),
-          }, required: ['proposalId', 'approval']): _commit,
+            'approval': Schema.string(description: "The operator's approving words, quoted; omit under Full Permissions."),
+          }, required: ['proposalId']): _commit,
       _tool('calendar_versions', 'Committed schedule versions, newest first: what each changed and why.', {
         'limit': Schema.int(description: 'Default 20.'),
       }, readOnly: true): _versions,
@@ -491,8 +495,28 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     );
   }
 
-  Future<Object?> _commit(Map<String, Object?> a) =>
-      _thenMirror(schedule.commit(_str(a, 'proposalId'), approval: _str(a, 'approval')));
+  Future<Object?> _commit(Map<String, Object?> a) async =>
+      _thenMirror(schedule.commit(_str(a, 'proposalId'), approval: await _approval(a)));
+
+  /// This process's environment (`VA_MESSAGE_ID`: the turn that started it).
+  final Map<String, String> environment;
+
+  /// The approval to record: the operator's quoted words, or — in a turn with
+  /// Full Permissions Granted, which this server checks itself — the grant.
+  Future<String> _approval(Map<String, Object?> a) async {
+    final said = (a['approval'] is String ? a['approval'] as String : '').trim();
+    final granted = await FullPermissions.grantedThread(db, environment: environment);
+    if (granted != null) {
+      final grant = FullPermissions.approval(granted);
+      return said.isEmpty || said.toLowerCase().startsWith('full permissions') ? grant : '$said ($grant)';
+    }
+    if (said.isEmpty || said.toLowerCase().startsWith('full permissions')) {
+      throw const FormatException('approval: quote the operator approving this (this conversation does not have '
+          'Full Permissions Granted).');
+    }
+    return said;
+  }
+
 
   Future<Object?> _versions(Map<String, Object?> a) => schedule.versions(limit: _int(a, 'limit', 20, 200));
 

@@ -15,6 +15,9 @@ import 'support/fake_apis.dart';
 
 const root = '3c680c8d-827a-8069-915e-f72b3990b121';
 
+/// The server's environment; a test sets VA_MESSAGE_ID in it.
+final env = <String, String>{};
+
 void main() {
   late FirestoreEmulator emulator;
   late FakeApis apis;
@@ -34,6 +37,7 @@ void main() {
       calendar: CalendarApi(credentials, apiBase: apis.calendarBase, tokenEndpoint: apis.tokenEndpoint),
       notion: NotionApi(credentials, apiBase: apis.notionBase),
       db: db,
+      environment: env,
     );
     server = MCPClient(Implementation(name: 'test', version: '0')).connectServer(pipe.local);
     await server.initialize(InitializeRequest(
@@ -45,6 +49,7 @@ void main() {
   }
 
   setUp(() async {
+    env.clear();
     apis = await FakeApis.start();
     db = Firestore(emulator.client());
     await connect({
@@ -137,6 +142,21 @@ void main() {
       final v = (versions['list'] as List).single as Map;
       expect(v['versionId'], c['versionId']);
       expect(v['trigger'], 'gym moved to 8pm tonight');
+    });
+
+    test('Full Permissions Granted: committed without an approval, recorded as the grant', () async {
+      final gym = apis.addEvent('Gym', '2026-11-06T18:00:00+08:00', '2026-11-06T19:30:00+08:00');
+      final p = await ok('calendar_propose', {
+        'summary': 's', 'reason': 'r',
+        'changes': [{'action': 'delete', 'eventId': gym['id']}],
+      });
+      expect((await fails('calendar_commit', {'proposalId': p['proposalId']}))['error'], contains('does not have Full Permissions'));
+      final turn = await db.add('messages', {'threadId': 'fp', 'status': 'running', 'grant': 'full'});
+      env[FullPermissions.variable] = turn.id;
+      final c = await ok('calendar_commit', {'proposalId': p['proposalId']});
+      expect(c['applied'], hasLength(1));
+      final version = await db.get('${TucsonCollections.versions}/${c['versionId']}');
+      expect(version!.data['approval'], 'Full Permissions Granted (conversation fp)');
     });
 
     test('rejects invalid changes before anything is stored', () async {

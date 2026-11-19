@@ -25,6 +25,14 @@ One fullscreen canvas, a few overlays, nothing else. Desktop edits; below
   title at its edge, a bar starting off screen keeps its title pinned to the
   left edge, and a milestone is a pill (diamond on its moment, title inside)
   that shrinks to its diamond rather than run into its neighbour.
+- **Vertical timescale** (**V**, right-click, or ⌘K; saved per canvas) — time
+  runs down the screen, so short events keep their titles readable even
+  zoomed out over days. Short items (and branch scenarios) are packed in the
+  left 70% like a calendar: alone, an item takes the full width; overlapping
+  ones share it. All-day, multi-day items and milestones sit in the right 30%,
+  their labels pinned at the top while their span is on screen. The time
+  gutter on the left keeps the day of the top edge in view. Untimed nodes
+  show only on the horizontal layout.
 
 A node exists once; canvases show it through placements. Tabs (bottom left)
 hold any number of canvases; each remembers its view.
@@ -42,11 +50,20 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
 - **Calendar events are Event nodes.** TUCSON's server mirrors the calendars
   shown in your Google Calendar (14 days back, 90 ahead) into the plan every
   10 minutes (cloud runner sweep), after each calendar commit, and on
-  `calendar_sync`. The calendar owns an event's title and times (locked
-  here: no time drag, resize, rename or delete; *Open in Google Calendar*);
-  its notes, status, links and placement are yours. An event removed from
-  the calendar is dropped, not deleted. The status bar shows how fresh the
-  mirror is.
+  `calendar_sync`. Each event keeps **its colour in Google Calendar** (its
+  own, else its calendar's). The calendar owns its title (no rename or
+  delete here; *Open in Google Calendar*); its notes, status, links and
+  placement are yours. An event removed from the calendar is dropped (kept,
+  struck through) when you added anything to it, else deleted. The status bar
+  shows how fresh the mirror is.
+- **Drag or resize an event to change it in Google Calendar.** The app
+  writes Calendar API v3 itself with your Google token (the first time, and
+  then about hourly, Google's window opens and closes by itself). The
+  calendar is written first, then the plan, as one edit: ⌘Z undoes it in the
+  calendar too. If the event changed in Google Calendar since the last
+  mirror, the move is refused and the bar goes back. A recurring event asks
+  *This event / This and following events / All events*; hold ⌘ at the drop
+  for this one only.
 - **Propose to Calendar / Schedule with TUCSON** (inspector) sends TUCSON a
   Console conversation; it proposes a block and commits only after you
   approve it there. The event comes back linked to its node.

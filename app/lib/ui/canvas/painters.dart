@@ -482,7 +482,7 @@ class StickyLabelsPainter extends CustomPainter {
       final title = _text.get(n.title.isEmpty ? 'Untitled' : n.title, 12, ink,
           weight: FontWeight.w600, maxWidth: room, spacing: 0);
       final time = r.right >= 72
-          ? _text.get(formatSpan(n.startAt!, n.endAt, withDay: false), 10, muted, weight: FontWeight.w400, maxWidth: room, spacing: 0)
+          ? _text.get(formatSpan(n.startAt!, n.endAt, withDay: false).replaceAll('→', '–'), 10, muted, weight: FontWeight.w400, maxWidth: room, spacing: 0)
           : null;
       // Cover whatever of the bar's own label is still on screen.
       final cover = math.min(r.right - 1, _inset + math.max(title.width, time?.width ?? 0) + 8);

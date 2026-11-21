@@ -21,6 +21,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from playwright.sync_api import sync_playwright
+# The shared VA browser (meshes/agent_mesh/python/va_browser.py): watchable live in Genie.
+from pathlib import Path as _Path
+sys.path.insert(0, next(str(p / 'meshes/agent_mesh/python') for p in _Path(__file__).resolve().parents
+                        if (p / 'meshes/agent_mesh/python').is_dir()))
+from va_browser import launch as va_launch  # noqa: E402
 
 URL = os.environ.get('TUCSON_E2E_URL', 'http://localhost:5056/')
 CAL_PORT = int(os.environ.get('TUCSON_E2E_CALENDAR_PORT', '5057'))
@@ -172,7 +177,7 @@ def find(page, query):
 
 clear()
 with sync_playwright() as pw:
-    browser = pw.chromium.launch()
+    browser = va_launch(pw, title='TUCSON E2E')
     page = browser.new_page(viewport={'width': W, 'height': H}, color_scheme='dark')
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))

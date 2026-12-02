@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plan_core/plan_core.dart';
@@ -101,5 +102,83 @@ void main() {
     }
     expect(l.boxes['ship']!.shape, NodeShape.point);
     expect(r.shortRight < 1000 * 0.7 && r.longLeft > 1000 * 0.7, isTrue);
+  });
+
+  group('level of detail', () {
+    final d = DateTime(2026, 12, 2, 9);
+    const canvas = PlanCanvas(id: 't', name: 'S', kind: CanvasKind.timescale);
+    PlanData plan(List<PlanNode> nodes, [List<PlanLink> links = const []]) =>
+        PlanData(nodes: {for (final n in nodes) n.id: n}, links: {for (final l in links) l.id: l}, canvases: {'t': canvas});
+    final short = PlanNode(id: 'short', kind: NodeKind.event, title: 'Standup', startAt: d, endAt: d.add(const Duration(minutes: 30)));
+    final year = PlanNode(id: 'year', kind: NodeKind.project, title: 'Year', startAt: d, endAt: d.add(const Duration(days: 365)));
+
+    test('a 30-min event hides at year scale and returns zooming in; a 1-year item stays at the 3-year zoom', () {
+      final data = plan([short, year]);
+      final lod = Lod(now: d);
+      for (final vertical in [false, true]) {
+        var l = CanvasLayout.of(data: data, canvas: canvas, pxPerHour: minPxPerHour, lod: lod, vertical: vertical);
+        expect(l.boxes.containsKey('short'), isFalse);
+        expect(l.boxes.containsKey('year'), isTrue);
+        l = CanvasLayout.of(data: data, canvas: canvas, pxPerHour: 60, lod: lod, vertical: vertical);
+        expect(l.boxes.containsKey('short'), isTrue);
+      }
+    });
+
+    test('a selected (or hovered, dragged) short event stays', () {
+      final l = CanvasLayout.of(data: plan([short]), canvas: canvas, pxPerHour: minPxPerHour, lod: Lod(exempt: {'short'}, now: d));
+      expect(l.boxes.containsKey('short'), isTrue);
+    });
+
+    test('no flicker at the threshold: between 3 and 4 px a bar keeps its last state', () {
+      final data = plan([short]); // 0.5 h
+      final lod = Lod(now: d);
+      bool shown(double extentPx) =>
+          CanvasLayout.of(data: data, canvas: canvas, pxPerHour: extentPx / 0.5, lod: lod).boxes.containsKey('short');
+      expect(shown(10), isTrue);
+      expect(shown(3.5), isTrue); // was shown: stays
+      expect(shown(3.2), isTrue);
+      expect(shown(2.9), isFalse); // under 3: hides
+      expect(shown(3.5), isFalse); // was hidden: stays hidden
+      expect(shown(3.9), isFalse);
+      expect(shown(4.1), isTrue); // over 4: back
+    });
+
+    test('culled items leave their rows before packing: rows compact', () {
+      final nodes = [
+        for (var i = 0; i < 6; i++)
+          PlanNode(id: 's$i', kind: NodeKind.event, title: 's$i', startAt: d, endAt: d.add(const Duration(minutes: 20))),
+        year,
+      ];
+      final l = CanvasLayout.of(data: plan(nodes), canvas: canvas, pxPerHour: minPxPerHour, lod: Lod(now: d));
+      expect(l.boxes.keys, ['year']);
+      expect(l.boxes['year']!.rect.top, 0); // the first row, not the seventh
+    });
+
+    test('milestones: pips at an extreme zoom, only priority 2+ or each project\'s next one', () {
+      final p = PlanNode(id: 'p', kind: NodeKind.project, title: 'P');
+      PlanNode m(String id, int days, {int priority = 0}) =>
+          PlanNode(id: id, kind: NodeKind.milestone, title: id, priority: priority, startAt: d.add(Duration(days: days)));
+      final nodes = [p, m('next', 10), m('later', 40), m('big', 60, priority: 2), m('past', -5)];
+      final links = [
+        for (final id in ['next', 'later', 'big', 'past']) PlanLink(id: 'l$id', from: 'p', to: id, kind: LinkKind.breakdown),
+      ];
+      var l = CanvasLayout.of(data: plan(nodes, links), canvas: canvas, pxPerHour: minPxPerHour, lod: Lod(now: d));
+      expect(l.boxes.keys.toSet(), {'next', 'big'});
+      expect(l.boxes['next']!.rect.width, pointMinWidth);
+      l = CanvasLayout.of(data: plan(nodes, links), canvas: canvas, pxPerHour: 2, lod: Lod(now: d));
+      expect(l.boxes.keys.toSet(), {'next', 'later', 'big', 'past'});
+    });
+
+    test('the window query matches a scan of every box', () {
+      final data = week();
+      for (final vertical in [false, true]) {
+        final l = CanvasLayout.of(data: data, canvas: data.canvases['t']!, pxPerHour: 60, vertical: vertical, width: 1400);
+        for (final w in [const Rect.fromLTWH(0, 0, 1400, 900), const Rect.fromLTWH(-5000, -200, 30000, 3000), const Rect.fromLTWH(1e6, 0, 10, 10)]) {
+          final origin = l.boxes.values.first.rect.topLeft;
+          final win = w.shift(origin);
+          expect(l.overlapping(win), {for (final b in l.boxes.values) if (win.overlaps(b.rect)) b.id}, reason: '$w vertical $vertical');
+        }
+      }
+    });
   });
 }

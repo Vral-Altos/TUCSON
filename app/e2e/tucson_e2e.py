@@ -372,6 +372,16 @@ with sync_playwright() as pw:
     check(gym and gym['kind'] == 'task' and gym['startAt'] == a and gym['endAt'] == a + dt.timedelta(minutes=90),
           '⌘-drag draws a time block')
 
+    # ── Zoomed out to three years: short items are culled, long ones stay ─
+    for _ in range(40):
+        page.keyboard.press('Meta+-')
+    settle(page, 1200)
+    page.screenshot(path=f'{OUT}/08b_three_years.png')
+    sched = next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Schedule')
+    check(abs(sched['pxPerHour'] - 0.05) < 1e-6, f"⌘− zooms out to the 3-year limit (0.05 px/h; saved {sched['pxPerHour']})")
+    page.keyboard.press('Meta+0')
+    settle(page, 900)
+
     # ── A calendar event: its colour; dragging it writes Google Calendar ─
     ev_start = slot + dt.timedelta(hours=6)
     CAL['e2e1'] = {'id': 'e2e1', 'status': 'confirmed', 'summary': 'Standup (calendar)',

@@ -251,6 +251,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   // ───────────────────────────── layout ─────────────────────────────
 
+  /// Each node's last level-of-detail state on this canvas (hysteresis).
+  final _lodVisible = <String, bool>{};
+
   CanvasLayout _computeLayout(PlanData data) => CanvasLayout.of(
     data: data,
     canvas: widget.canvas,
@@ -259,6 +262,18 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     nodeOverrides: _nodeOverrides,
     vertical: isVertical,
     width: view.size.width > 0 ? view.size.width : 1200,
+    lod: Lod(
+      // Never culled: what the operator is working with.
+      exempt: {
+        ...ref.read(selectionProvider).nodes,
+        ?interaction.value.hovered,
+        if (_drag case _MoveDrag(:final ids)) ...ids,
+        if (_drag case _ResizeDrag(:final id)) id,
+        if (_editValue case _RenameEdit(:final nodeId)) nodeId,
+      },
+      visible: _lodVisible,
+      now: ref.read(nowProvider),
+    ),
   );
 
   void _relayout({bool rebuild = false}) {
@@ -1431,11 +1446,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     // Widgets only near the view (a calendar can bring hundreds of events).
     final vis = view.size.isEmpty ? null : view.visibleWorld;
     _window = vis?.inflate(math.max(vis.width, vis.height));
-    bool near(String id) {
-      if (_window == null || dragging.contains(id)) return true;
-      final r = l.boxes[id]!.rect;
-      return _window!.overlaps(r);
-    }
+    final inWindow = _window == null ? null : l.overlapping(_window!);
+    bool near(String id) => inWindow == null || dragging.contains(id) || inWindow.contains(id);
     final shown = nodesOnCanvas.where(near);
     final paintOrder = [...shown.where((id) => !dragging.contains(id)), ...shown.where(dragging.contains)];
     final children = [

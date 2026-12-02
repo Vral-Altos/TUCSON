@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:plan_core/plan_core.dart';
@@ -53,6 +54,69 @@ bool isLongItem(PlanNode n) =>
 
 enum NodeShape { card, bar, point }
 
+/// Level of detail on the timescale: a bar shorter than [lodHidePx] along the
+/// time axis is not drawn (nor packed), and comes back once longer than
+/// [lodShowPx]; between the two it keeps its last state, so nothing flickers
+/// at the threshold.
+const double lodHidePx = 3, lodShowPx = 4;
+
+/// Zoomed out further than this (a day under 6 px), milestones are fixed-size
+/// diamond pips and only the important ones show: priority 2 and up, and the
+/// next one of each project.
+const double lodExtremePxPerHour = 0.25;
+
+/// What the level of detail needs from the canvas: what must stay drawn
+/// ([exempt]: selected, hovered, dragged, being edited), and each node's last
+/// visibility ([visible], kept by the canvas and updated by every layout).
+class Lod {
+  Lod({this.exempt = const {}, Map<String, bool>? visible, DateTime? now})
+    : visible = visible ?? {},
+      now = now ?? DateTime.now();
+
+  final Set<String> exempt;
+  final Map<String, bool> visible;
+  final DateTime now;
+
+  /// Whether a bar [extentPx] long along the time axis is drawn.
+  bool showBar(String id, double extentPx) {
+    if (exempt.contains(id)) return visible[id] = true;
+    final was = visible[id] ?? true;
+    return visible[id] = was ? extentPx >= lodHidePx : extentPx > lodShowPx;
+  }
+
+  /// Milestones (and other moments) at an extreme zoom: priority 2 and up,
+  /// and each project's next open one ([nextOfProject]).
+  bool showPoint(PlanNode n, Set<String> nextOfProject) =>
+      exempt.contains(n.id) || n.priority >= 2 || nextOfProject.contains(n.id);
+
+  /// Each project's next open moment from [now] (moments under no project
+  /// count as one group).
+  static Set<String> nextPerProject(PlanData data, Iterable<PlanNode> points, DateTime now) {
+    final parent = <String, String>{
+      for (final l in data.links.values)
+        if (l.kind == LinkKind.breakdown) l.to: l.from,
+    };
+    String projectOf(String id) {
+      var cur = id;
+      for (var i = 0; i < 12; i++) {
+        final up = parent[cur];
+        if (up == null) break;
+        if (data.nodes[up]?.kind == NodeKind.project) return up;
+        cur = up;
+      }
+      return '';
+    }
+
+    final next = <String, PlanNode>{};
+    for (final n in points) {
+      if (n.status.isClosed || n.startAt!.isBefore(now)) continue;
+      final p = projectOf(n.id);
+      if (next[p] == null || n.startAt!.isBefore(next[p]!.startAt!)) next[p] = n;
+    }
+    return {for (final n in next.values) n.id};
+  }
+}
+
 class NodeBox {
   const NodeBox(this.id, this.rect, this.shape);
   final String id;
@@ -67,12 +131,49 @@ class NodeBox {
 
 /// Every visible node's box on one canvas, in paint order.
 class CanvasLayout {
-  CanvasLayout(this.boxes, this.order);
+  CanvasLayout(this.boxes, this.order, {this.vertical = false}) {
+    _byStart = boxes.keys.toList()..sort((a, b) => _start(boxes[a]!).compareTo(_start(boxes[b]!)));
+    for (final b in boxes.values) {
+      final e = vertical ? b.rect.height : b.rect.width;
+      if (e > _maxExtent) _maxExtent = e;
+    }
+  }
 
   static final empty = CanvasLayout(const {}, const []);
 
   final Map<String, NodeBox> boxes;
   final List<String> order;
+
+  /// Time runs down (the boxes' axis is y).
+  final bool vertical;
+
+  late final List<String> _byStart;
+  double _maxExtent = 0;
+
+  double _start(NodeBox b) => vertical ? b.rect.top : b.rect.left;
+
+  /// The ids whose boxes overlap [window]: a binary search over the boxes in
+  /// start order (along the axis [vertical] names), then a check of each.
+  Set<String> overlapping(Rect window) {
+    final lo = (vertical ? window.top : window.left) - _maxExtent;
+    final hi = vertical ? window.bottom : window.right;
+    var a = 0, b = _byStart.length;
+    while (a < b) {
+      final mid = (a + b) >> 1;
+      if (_start(boxes[_byStart[mid]]!) < lo) {
+        a = mid + 1;
+      } else {
+        b = mid;
+      }
+    }
+    final out = <String>{};
+    for (var i = a; i < _byStart.length; i++) {
+      final box = boxes[_byStart[i]]!;
+      if (_start(box) > hi) break;
+      if (window.overlaps(box.rect)) out.add(box.id);
+    }
+    return out;
+  }
 
   /// The topmost node at a world point.
   NodeBox? hit(Offset world, {double slop = 0}) {
@@ -103,6 +204,9 @@ class CanvasLayout {
     /// A vertical timescale [width] wide (screen pixels).
     bool vertical = false,
     double width = 1200,
+
+    /// Level of detail on the timescale (null: everything is drawn).
+    Lod? lod,
   }) {
     final placements = <String, Placement>{
       for (final p in data.placementsOn(canvas.id)) p.nodeId: p,
@@ -111,8 +215,24 @@ class CanvasLayout {
     PlanNode? node(String id) => nodeOverrides[id] ?? data.nodes[id];
     final boxes = <String, NodeBox>{};
 
+    // Level of detail: which timed nodes the timescale draws at this zoom.
+    // Culled ones are left out before packing, so rows compact.
+    final extreme = pxPerHour < lodExtremePxPerHour;
+    Set<String>? nextOfProject;
+    bool drawn(PlanNode n) {
+      if (lod == null || canvas.kind != CanvasKind.timescale || !n.isTimed) return true;
+      if (n.kind.isPoint || n.endAt == null) {
+        if (!extreme) return true;
+        nextOfProject ??= Lod.nextPerProject(
+            data, [for (final m in data.nodes.values) if (node(m.id) case final x? when x.isTimed && (x.kind.isPoint || x.endAt == null)) x], lod.now);
+        return lod.showPoint(n, nextOfProject!);
+      }
+      return lod.showBar(n.id, n.endAt!.difference(n.startAt!).inMilliseconds / 3600000 * pxPerHour);
+    }
+
     if (canvas.kind == CanvasKind.timescale && vertical) {
-      _vertical(boxes, data, placements, node, canvas.showAllTimed, TimeScale(pxPerHour), width);
+      _vertical(boxes, data, placements, (id) => switch (node(id)) { final n? when drawn(n) => n, _ => null }, canvas.showAllTimed,
+          TimeScale(pxPerHour), width, pips: lod != null && extreme);
     } else if (canvas.kind == CanvasKind.flow) {
       for (final p in placements.values) {
         final n = node(p.nodeId);
@@ -122,9 +242,10 @@ class CanvasLayout {
     } else {
       final scale = TimeScale(pxPerHour);
       NodeShape shapeOf(PlanNode n) => n.kind.isPoint || n.endAt == null ? NodeShape.point : NodeShape.bar;
+      final pips = lod != null && extreme;
       Rect bar(PlanNode n, double y) {
         if (shapeOf(n) == NodeShape.point) {
-          return Rect.fromLTWH(scale.xOf(n.startAt!) - pointInset - 8, y, pointWidthFor(n.title), barHeight);
+          return Rect.fromLTWH(scale.xOf(n.startAt!) - pointInset - 8, y, pips ? pointMinWidth : pointWidthFor(n.title), barHeight);
         }
         final w = scale.widthOf(n.endAt!.difference(n.startAt!));
         return Rect.fromLTWH(scale.xOf(n.startAt!), y, w < 4 ? 4 : w, barHeight);
@@ -141,7 +262,7 @@ class CanvasLayout {
       final fixed = <Box>[];
       for (final p in placements.values) {
         final n = node(p.nodeId);
-        if (n == null) continue;
+        if (n == null || !drawn(n)) continue;
         if (n.isTimed) {
           boxes[n.id] = NodeBox(n.id, bar(n, p.y), shapeOf(n));
           final s = span(n);
@@ -156,7 +277,7 @@ class CanvasLayout {
       if (canvas.showAllTimed) {
         final loose = [
           for (final n in data.nodes.values)
-            if (!placements.containsKey(n.id) && node(n.id)!.isTimed) node(n.id)!,
+            if (!placements.containsKey(n.id) && node(n.id)!.isTimed && drawn(node(n.id)!)) node(n.id)!,
         ];
         final lanes = packLanes(
           fixed: fixed,
@@ -178,14 +299,14 @@ class CanvasLayout {
         final c = (na.createdAt ?? DateTime(0)).compareTo(nb.createdAt ?? DateTime(0));
         return c != 0 ? c : a.compareTo(b);
       });
-    return CanvasLayout(boxes, order);
+    return CanvasLayout(boxes, order, vertical: canvas.kind == CanvasKind.timescale && vertical);
   }
 
   /// Time runs down; x is the screen's. Only timed nodes show. Each region
   /// packs its items like a calendar: alone, an item takes the region's
   /// width; overlapping ones share it.
   static void _vertical(Map<String, NodeBox> boxes, PlanData data, Map<String, Placement> placements, PlanNode? Function(String) node,
-      bool showAll, TimeScale scale, double width) {
+      bool showAll, TimeScale scale, double width, {bool pips = false}) {
     final r = verticalRegions(width);
     final items = <PlanNode>[
       for (final n in data.nodes.values)
@@ -206,7 +327,7 @@ class CanvasLayout {
         final top = scale.xOf(n.startAt!);
         final point = n.kind.isPoint || n.endAt == null;
         final rect = point
-            ? Rect.fromLTWH(x, top - verticalPointHeight / 2, w - 3, verticalPointHeight)
+            ? Rect.fromLTWH(x, top - verticalPointHeight / 2, pips ? math.min(w - 3, pointMinWidth) : w - 3, verticalPointHeight)
             : Rect.fromLTWH(x, top, w - 3, (scale.xOf(n.endAt!) - top).clamp(verticalMinHeight, double.infinity));
         boxes[n.id] = NodeBox(n.id, rect, point ? NodeShape.point : NodeShape.bar);
       }

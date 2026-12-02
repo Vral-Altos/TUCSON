@@ -25,6 +25,13 @@ One fullscreen canvas, a few overlays, nothing else. Desktop edits; below
   title at its edge, a bar starting off screen keeps its title pinned to the
   left edge, and a milestone is a pill (diamond on its moment, title inside)
   that shrinks to its diamond rather than run into its neighbour.
+  Zoomed fully out, about **three years** fit the screen (0.05 px/h; the
+  ruler goes months → quarters → years). **Level of detail**: a bar under
+  3 px along the time axis is not drawn (back over 4 px, so nothing flickers
+  at the threshold) and leaves its row, so rows compact; what is selected,
+  hovered, dragged or being renamed always shows. Past ~6 px a day,
+  milestones become fixed-size diamond pips and only priority 2+ and each
+  project's next one show (`lib/ui/canvas/layout.dart`, `Lod`).
 - **Vertical timescale** (**V**, right-click, or ⌘K; saved per canvas) — time
   runs down the screen, so short events keep their titles readable even
   zoomed out over days. Short items (and branch scenarios) are packed in the

@@ -257,6 +257,102 @@ void main() {
     await unmount(tester);
   });
 
+  group('⇧-drag on the timescale creates an Event', () {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day, now.hour); // the timescale opens on now
+
+    Future<void> Function(FakeFirebaseFirestore) seed({bool vertical = false}) => (db) async {
+      await db.collection(PlanCollections.canvases).doc('t')
+          .set(PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale, pxPerHour: 60, vertical: vertical).toFields());
+      await db.collection(PlanCollections.nodes).doc('ref').set(PlanNode(
+        id: 'ref', kind: NodeKind.task, title: 'Ref', startAt: start, endAt: start.add(const Duration(hours: 1)),
+      ).toFields());
+    };
+
+    Future<void> shiftDrag(WidgetTester tester, Offset from, Offset to) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await mouseDrag(tester, from, to);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await settle(tester);
+    }
+
+    DateTime t(Map<String, dynamic> n, String f) => (n[f] as dynamic).toDate() as DateTime;
+
+    testWidgets('sweeps a snapped range; the editor opens as an Event with it; ↵ saves', (tester) async {
+      final db = await pumpWorkspace(tester, seed: seed());
+      await tester.pump(const Duration(milliseconds: 500));
+      final ref = cardRect(tester, 'Ref'); // left = start, 60 px an hour
+      await shiftDrag(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('New event…'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Lunch with A');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settle(tester);
+      final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Lunch with A');
+      expect(n['kind'], 'event');
+      expect((t(n, 'startAt'), t(n, 'endAt')), (start.add(const Duration(hours: 2)), start.add(const Duration(hours: 4))));
+      await unmount(tester);
+    });
+
+    testWidgets('Esc (or an empty title) discards it', (tester) async {
+      final db = await pumpWorkspace(tester, seed: seed());
+      await tester.pump(const Duration(milliseconds: 500));
+      final ref = cardRect(tester, 'Ref');
+      await shiftDrag(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byType(TextField), findsNothing);
+      expect((await docs(db, PlanCollections.nodes)).length, 1);
+      await unmount(tester);
+    });
+
+    testWidgets('vertical: the range runs down the time axis', (tester) async {
+      final db = await pumpWorkspace(tester, seed: seed(vertical: true));
+      await tester.pump(const Duration(milliseconds: 500));
+      final ref = cardRect(tester, 'Ref'); // top = start
+      await shiftDrag(tester, Offset(300, ref.top + 121), Offset(300, ref.top + 149));
+      await tester.enterText(find.byType(TextField), 'Call');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settle(tester);
+      final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Call');
+      expect(n['kind'], 'event');
+      expect((t(n, 'startAt'), t(n, 'endAt')),
+          (start.add(const Duration(hours: 2)), start.add(const Duration(hours: 2, minutes: 30))));
+      await unmount(tester);
+    });
+
+    testWidgets('touch: a long press, then a drag, sweeps an Event; a quick drag does not', (tester) async {
+      final db = await pumpWorkspace(tester, seed: seed());
+      await tester.pump(const Duration(milliseconds: 500));
+      final ref = cardRect(tester, 'Ref');
+      final from = Offset(ref.left + 121, 600);
+      var g = await tester.startGesture(from, kind: PointerDeviceKind.touch);
+      await tester.pump(const Duration(milliseconds: 600));
+      for (var i = 1; i <= 6; i++) {
+        await g.moveTo(from + Offset(117.0 * i / 6, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await settle(tester);
+      expect(find.text('New event…'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Swim');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settle(tester);
+      final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Swim');
+      expect((n['kind'], t(n, 'startAt')), ('event', start.add(const Duration(hours: 2))));
+      // A drag straight away selects (no editor).
+      g = await tester.startGesture(from + const Offset(0, 100), kind: PointerDeviceKind.touch);
+      for (var i = 1; i <= 6; i++) {
+        await g.moveTo(from + Offset(20.0 * i, 100));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await g.up();
+      await settle(tester);
+      expect(find.byType(TextField), findsNothing);
+      await unmount(tester);
+    });
+  });
+
   testWidgets('chat: C opens it; a message goes to TUCSON with the canvas and selection; replies and work in progress show', (tester) async {
     final db = await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 'n1', kind: NodeKind.task, title: 'Write spec')));
     await selectCentre(tester);

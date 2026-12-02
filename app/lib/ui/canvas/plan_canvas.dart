@@ -79,8 +79,12 @@ class _MarqueeDrag extends _Drag {
 }
 
 class _RangeDrag extends _Drag {
-  _RangeDrag(this.startWorld);
+  _RangeDrag(this.startWorld, {this.event = false});
   final Offset startWorld;
+
+  /// ⇧-drag (touch: long-press, then drag): the range becomes an Event;
+  /// ⌘-drag: a time block (a task).
+  final bool event;
   (DateTime, DateTime)? range;
   double laneY = 0;
 }
@@ -169,6 +173,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   bool get _shift => HardwareKeyboard.instance.isShiftPressed;
 
+  /// Touch on empty timescale: held still this long, the drag sweeps an Event.
+  static const longPressDelay = Duration(milliseconds: 450);
+  Timer? _longPress;
+  Offset _touchDownAt = Offset.zero;
+
   @override
   void initState() {
     super.initState();
@@ -201,6 +210,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     if (_editValue != null) WidgetsBinding.instance.addPostFrameCallback((_) => _editingFlag?.set(false));
     _flushViewSave();
     _overrideTimeout?.cancel();
+    _longPress?.cancel();
     _anim?.cancel();
     focus.dispose();
     super.dispose();
@@ -863,15 +873,33 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       _startCreate(world);
       return;
     }
-    if (isTimescale && _cmd) {
-      _drag = _RangeDrag(world);
+    if (isTimescale && (_cmd || _shift)) {
+      // ⌘-drag: a time block; ⇧-drag: an Event (a plain drag still selects).
+      _drag = _RangeDrag(world, event: !_cmd);
       return;
     }
     _drag = _MarqueeDrag(world, _shift ? ref.read(selectionProvider).nodes : const {});
+    if (isTimescale && e.kind == PointerDeviceKind.touch) {
+      // Touch: a long press on empty timescale, then a drag, sweeps an Event.
+      _touchDownAt = e.localPosition;
+      _longPress?.cancel();
+      _longPress = Timer(longPressDelay, () {
+        if (!mounted || _drag is! _MarqueeDrag) return;
+        HapticFeedback.selectionClick();
+        final d = _RangeDrag(world, event: true);
+        _drag = d;
+        interaction.value = const InteractionState();
+        _sweepRange(d, world);
+      });
+    }
   }
 
   void _onMove(PointerMoveEvent e) {
     _pointer = e.localPosition;
+    if (_longPress != null && (e.localPosition - _touchDownAt).distance > 8) {
+      _longPress!.cancel(); // moved first: a marquee, as before
+      _longPress = null;
+    }
     final drag = _drag;
     final world = view.toWorld(e.localPosition);
     switch (drag) {
@@ -895,22 +923,28 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         selectedNodes.value = {...drag.base, ...layout.value.within(drag.rect!)};
         interaction.value = InteractionState(marquee: drag.rect);
       case _RangeDrag():
-        final step = view.time.snapStep;
-        final t0 = view.timeAtWorld(drag.startWorld), t1 = view.timeAtWorld(world);
-        var a = TimeScale.snap(t0.isBefore(t1) ? t0 : t1, step);
-        var b = TimeScale.snap(t0.isBefore(t1) ? t1 : t0, step);
-        if (!b.isAfter(a)) b = a.add(step);
-        drag.range = (a, b);
-        rulerHighlight.value = (a, b);
-        if (isVertical) {
-          final r = verticalRegions(view.size.width);
-          interaction.value = InteractionState(rangeDraft: Rect.fromLTRB(r.shortLeft, view.timePos(a), r.shortRight, view.timePos(b)));
-        } else {
-          drag.laneY = _laneY(drag.startWorld.dy);
-          interaction.value = InteractionState(
-            rangeDraft: Rect.fromLTRB(view.time.xOf(a), drag.laneY, view.time.xOf(b), drag.laneY + barHeight),
-          );
-        }
+        _sweepRange(drag, world);
+    }
+  }
+
+  /// A range drag reached [world]: its range, snapped to the zoom's step
+  /// (along the vertical axis when time runs down), drawn as a draft.
+  void _sweepRange(_RangeDrag drag, Offset world) {
+    final step = view.time.snapStep;
+    final t0 = view.timeAtWorld(drag.startWorld), t1 = view.timeAtWorld(world);
+    var a = TimeScale.snap(t0.isBefore(t1) ? t0 : t1, step);
+    var b = TimeScale.snap(t0.isBefore(t1) ? t1 : t0, step);
+    if (!b.isAfter(a)) b = a.add(step);
+    drag.range = (a, b);
+    rulerHighlight.value = (a, b);
+    if (isVertical) {
+      final r = verticalRegions(view.size.width);
+      interaction.value = InteractionState(rangeDraft: Rect.fromLTRB(r.shortLeft, view.timePos(a), r.shortRight, view.timePos(b)));
+    } else {
+      drag.laneY = _laneY(drag.startWorld.dy);
+      interaction.value = InteractionState(
+        rangeDraft: Rect.fromLTRB(view.time.xOf(a), drag.laneY, view.time.xOf(b), drag.laneY + barHeight),
+      );
     }
   }
 
@@ -1008,6 +1042,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   }
 
   void _onUp(PointerUpEvent e) {
+    _longPress?.cancel();
+    _longPress = null;
     final drag = _drag;
     _drag = null;
     rulerHighlight.value = null;
@@ -1050,10 +1086,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       case _RangeDrag():
         interaction.value = const InteractionState();
         if (drag.range != null) {
+          final kind = drag.event ? NodeKind.event : null;
           if (isVertical) {
-            _startCreate(Offset(verticalRegions(view.size.width).shortLeft, view.timePos(drag.range!.$1)), time: drag.range);
+            _startCreate(Offset(verticalRegions(view.size.width).shortLeft, view.timePos(drag.range!.$1)), time: drag.range, kindHint: kind);
           } else {
-            _startCreate(Offset(view.time.xOf(drag.range!.$1), drag.laneY), time: drag.range, laneY: drag.laneY);
+            _startCreate(Offset(view.time.xOf(drag.range!.$1), drag.laneY), time: drag.range, laneY: drag.laneY, kindHint: kind);
           }
         }
     }
@@ -1130,6 +1167,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   }
 
   void _onCancel(PointerCancelEvent e) {
+    _longPress?.cancel();
+    _longPress = null;
     if (_calendarBusy) return;
     _drag = null;
     rulerHighlight.value = null;

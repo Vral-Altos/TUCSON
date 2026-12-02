@@ -97,7 +97,11 @@ same tokens.
 Drag the ● handle of a hovered card onto another to link (kind inferred:
 broader → narrower is a breakdown, out of a decision a branch, otherwise a
 dependency); drop it on empty canvas to create the next node there.
-⌘-drag on the timescale draws a time block. Dragging a bar moves it in time
+⌘-drag on the timescale draws a time block; **⇧-drag** on empty timescale
+sweeps a new **Event** over that time (snapped to the zoom's step; down
+the screen when vertical; touch: long-press, then drag) and opens the editor
+with the time set: type its title, ↵ saves, Esc or an empty title discards.
+(A plain drag still selects; ⇧-click still adds to the selection.) Dragging a bar moves it in time
 (snapped to a step that follows the zoom; ⌘ for free); its edges resize it;
 ⌘ while dragging an untimed card drops it onto the timescale.
 

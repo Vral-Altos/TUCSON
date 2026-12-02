@@ -371,6 +371,32 @@ with sync_playwright() as pw:
     _, gym = by_title('Gym')
     check(gym and gym['kind'] == 'task' and gym['startAt'] == a and gym['endAt'] == a + dt.timedelta(minutes=90),
           '⌘-drag draws a time block')
+    b = slot + dt.timedelta(hours=6)
+    page.keyboard.down('Shift')
+    page.mouse.move(x_of(b) + 1, 320)
+    page.mouse.down()
+    page.mouse.move(x_of(b + dt.timedelta(minutes=45)) + 1, 322, steps=10)
+    page.screenshot(path=f'{OUT}/08a_event_range.png')
+    page.mouse.up()
+    page.keyboard.up('Shift')
+    settle(page, 300)
+    entry(page, 'Dentist')
+    page.keyboard.press('Escape')
+    settle(page)
+    _, dentist = by_title('Dentist')
+    check(dentist and dentist['kind'] == 'event' and dentist['startAt'] == b and dentist['endAt'] == b + dt.timedelta(minutes=45),
+          '⇧-drag sweeps a new Event over that time')
+    n_before = len(docs('tucson_plan_nodes'))
+    page.keyboard.down('Shift')
+    page.mouse.move(x_of(b) + 1, 400)
+    page.mouse.down()
+    page.mouse.move(x_of(b + dt.timedelta(minutes=30)) + 1, 400, steps=6)
+    page.mouse.up()
+    page.keyboard.up('Shift')
+    settle(page, 300)
+    page.keyboard.press('Escape')
+    settle(page)
+    check(len(docs('tucson_plan_nodes')) == n_before, '⇧-drag then Esc creates nothing')
 
     # ── Zoomed out to three years: short items are culled, long ones stay ─
     for _ in range(40):

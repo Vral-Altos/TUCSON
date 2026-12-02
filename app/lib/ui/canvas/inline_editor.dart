@@ -202,7 +202,7 @@ class _Preview extends StatelessWidget {
     decoration: BoxDecoration(color: VaColors.canvas, borderRadius: BorderRadius.circular(5), border: Border.all(color: VaColors.border)),
     child: Row(mainAxisSize: MainAxisSize.min, children: [
       if (icon != null) ...[icon, const SizedBox(width: 4)],
-      Text(label, style: TextStyle(fontSize: 12, color: color ?? VaColors.text, fontWeight: FontWeight.w600)),
+      Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: color ?? VaColors.text, fontWeight: FontWeight.w600))),
     ]),
   );
 }

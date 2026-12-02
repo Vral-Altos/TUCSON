@@ -29,7 +29,10 @@ in `state/profile.md`). This repo holds:
   `tucson_plan_changes` (`plan_changes`, `plan_revert`).
 - **Calendar mirror**: Google Calendar → Event nodes (`CalendarMirror`;
   `tucson_mcp sync-calendar`, run by the cloud runner's sweep through
-  `VA_SWEEP_COMMANDS`; `calendar_sync`; after each commit/rollback).
+  `VA_SWEEP_COMMANDS`; `calendar_sync`; after each commit/rollback). Nodes
+  are matched by calendar and event id (so events made or moved in the app
+  stay the same node); the status document lists the calendars for the
+  app's pickers (`calendarList`).
 - State lives in the platform Firestore (`tucson_proposals`,
   `tucson_versions`, `tucson_overrides`, `tucson_preferences`, and the plan's
   `tucson_plan_*`); credentials

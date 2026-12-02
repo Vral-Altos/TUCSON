@@ -301,5 +301,26 @@ void main() {
       expect(p('x @5/3/27').startAt, DateTime(2027, 3, 5));
       expect(p('x @25:00').title, 'x @25:00');
     });
+
+    test('+calendar picks a calendar by name; +none means plan only; C++ and +1 stay in the title', () {
+      expect((p('Dentist +personal').title, p('Dentist +personal').calendar), ('Dentist', 'personal'));
+      expect(p('Lunch +None').calendar, 'none');
+      expect((p('Learn C++ +1').title, p('Learn C++ +1').calendar), ('Learn C++ +1', null));
+    });
+
+    test('a node made with a calendar event is the calendar\'s; deleteNodesAndEvents removes events too', () {
+      final now = DateTime(2026, 12, 3);
+      var i = 0;
+      final edits = PlanEdits(PlanData(), (_) => 'n${i++}', clock: () => now);
+      final (c, id) = edits.createNode(kind: NodeKind.event, title: 'Dentist', canvasId: 't', x: 0, y: 0,
+          startAt: now, endAt: now.add(const Duration(hours: 1)), calendarId: 'primary', eventId: 'abc12345', color: '#16a765');
+      final n = PlanNode.fromFields(id, c.writes.first.after!);
+      expect((n.isFromCalendar, n.calendarId, n.eventId, n.color), (true, 'primary', 'abc12345', '#16a765'));
+      final plain = edits.createNode(kind: NodeKind.event, title: 'X', canvasId: 't', x: 0, y: 0, calendarId: 'primary').$1;
+      expect(PlanNode.fromFields('x', plain.writes.first.after!).isFromCalendar, false);
+      final data = PlanData(nodes: {id: n});
+      expect(PlanEdits(data, (_) => 'z').deleteNodes({id}).writes, isEmpty);
+      expect(PlanEdits(data, (_) => 'z').deleteNodesAndEvents({id}).writes.single.after, isNull);
+    });
   });
 }

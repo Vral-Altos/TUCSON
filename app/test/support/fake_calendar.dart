@@ -5,8 +5,10 @@ import 'package:http/testing.dart';
 import 'package:tucson_app/data/google_calendar.dart';
 
 /// Calendar API v3 in memory, enough for the canvas's writes: events by
-/// calendar and id, get / patch / insert / delete / instances. Every write is
-/// logged in [writes]; [failNext] makes the next write fail.
+/// calendar and id, get / patch / insert (with the client's id, once per id) /
+/// delete (the event stays, cancelled, as Google keeps it) / move /
+/// instances. Every write is logged in [writes]; [failOnWrite] makes the n-th
+/// write fail.
 class FakeCalendar implements CalendarTokens {
   final events = <String, Map<String, Map<String, dynamic>>>{'primary': {}};
   final writes = <String>[];
@@ -34,12 +36,12 @@ class FakeCalendar implements CalendarTokens {
 
   Future<http.Response> _handle(http.Request req) async {
     if (req.headers['Authorization'] != 'Bearer test-token') return http.Response('{}', 401);
-    final m = RegExp(r'^/v3/calendars/([^/]+)/events(?:/([^/]+))?(/instances)?$').firstMatch(req.url.path);
+    final m = RegExp(r'^/v3/calendars/([^/]+)/events(?:/([^/]+))?(/instances|/move)?$').firstMatch(req.url.path);
     if (m == null) return http.Response('{}', 404);
     final cal = events[Uri.decodeComponent(m[1]!)] ??= {};
     final id = m[2] == null ? null : Uri.decodeComponent(m[2]!);
     if (req.method != 'GET') {
-      writes.add('${req.method} ${id ?? ''}');
+      writes.add('${req.method} ${id ?? (jsonDecode(req.body.isEmpty ? '{}' : req.body) as Map)['id'] ?? ''}${m[3] == '/move' ? ' → ${req.url.queryParameters['destination']}' : ''}');
       if (failOnWrite != null && ++_writeCount == failOnWrite) {
         return http.Response(jsonEncode({'error': {'message': 'backend error'}}), 500);
       }
@@ -57,12 +59,23 @@ class FakeCalendar implements CalendarTokens {
         if (e == null) return http.Response('{}', 404);
         e.addAll((jsonDecode(req.body) as Map).cast<String, dynamic>());
         return http.Response(jsonEncode(e), 200);
+      case 'POST' when m[3] == '/move':
+        final e = cal.remove(id);
+        if (e == null) return http.Response('{}', 404);
+        (events[req.url.queryParameters['destination']!] ??= {})[id!] = e;
+        return http.Response(jsonEncode(e), 200);
       case 'POST':
-        final e = {...(jsonDecode(req.body) as Map).cast<String, dynamic>(), 'id': 'new${++_seq}', 'status': 'confirmed'};
-        cal[e['id'] as String] = e;
+        final body = (jsonDecode(req.body) as Map).cast<String, dynamic>();
+        final newId = body['id'] as String? ?? 'new${++_seq}';
+        if (cal.containsKey(newId)) return http.Response(jsonEncode({'error': {'message': 'The requested identifier already exists.'}}), 409);
+        final e = {...body, 'id': newId, 'status': 'confirmed'};
+        cal[newId] = e;
         return http.Response(jsonEncode(e), 200);
       case 'DELETE':
-        cal.remove(id);
+        final e = cal[id];
+        if (e == null) return http.Response('{}', 404);
+        if (e['status'] == 'cancelled') return http.Response('{}', 410);
+        e['status'] = 'cancelled';
         return http.Response('', 204);
     }
     return http.Response('{}', 405);

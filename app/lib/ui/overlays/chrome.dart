@@ -321,6 +321,8 @@ class HelpSheet extends StatelessWidget {
     ]),
     ('Google Calendar', [
       ('Drag · drag an end', 'Move or resize the event in Google Calendar (⌘Z undoes it there too)'),
+      ('Inspector → Calendar', 'Put an Event in a calendar, move it to another, or None (plan only)'),
+      ('Rename · ⌫', 'Retitle or delete it in Google Calendar too (⌘Z restores it)'),
       ('Recurring event', 'Asks: this event, this and following, or all; hold ⌘ for this one only'),
     ]),
     ('Quick entry', [
@@ -329,6 +331,7 @@ class HelpSheet extends StatelessWidget {
       ('~45m ~2h', 'How long'),
       ('^fri ^21/11', 'Due'),
       ('! !! !!!', 'Priority'),
+      ('+work · +none', 'Calendar of an Event (by name; none: plan only)'),
     ]),
     ('Edit', [
       ('↵ / F2', 'Rename (tokens work here too)'),

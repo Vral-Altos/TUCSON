@@ -9,6 +9,7 @@ import 'models.dart';
 ///     @14 @14:30 @2pm @9-11 @9am-12:30pm @14:00-15:30   time or time range
 ///     ~45m ~1h30m ~2h ~1d  duration
 ///     ^fri ^21/11 ^tmr     due (end of that day)
+///     +work +none          calendar (a prefix of its name; `none`: plan only)
 class QuickEntry {
   const QuickEntry({
     required this.title,
@@ -18,6 +19,7 @@ class QuickEntry {
     this.endAt,
     this.dueAt,
     this.duration,
+    this.calendar,
   });
 
   final String title;
@@ -29,6 +31,10 @@ class QuickEntry {
 
   /// The `~…` duration typed, if any (also applied to [endAt]).
   final Duration? duration;
+
+  /// The `+…` calendar typed (lower case, without the `+`), if any; the app
+  /// matches it to a calendar's name. `none`: no calendar.
+  final String? calendar;
 
   bool get hasTime => startAt != null;
 
@@ -51,6 +57,7 @@ class QuickEntry {
     ({int start, int? end})? minutes; // minutes after midnight
     Duration? duration;
     DateTime? due;
+    String? calendar;
     final today = DateTime(now.year, now.month, now.day);
 
     for (final token in input.trim().split(RegExp(r'\s+'))) {
@@ -97,6 +104,10 @@ class QuickEntry {
           continue;
         }
       }
+      if (RegExp(r'^\+[A-Za-z][\w.-]*$').hasMatch(token)) {
+        calendar = token.substring(1).toLowerCase();
+        continue;
+      }
       words.add(token);
     }
 
@@ -127,6 +138,7 @@ class QuickEntry {
       endAt: end,
       dueAt: due,
       duration: duration,
+      calendar: calendar,
     );
   }
 

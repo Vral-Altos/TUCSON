@@ -94,7 +94,7 @@ void main() {
     for (final s in change.inverse.steps) {
       await s.run(cal.client());
     }
-    expect(cal.events['primary']!.containsKey('new1'), isFalse);
+    expect(cal.events['primary']!['new1']!['status'], 'cancelled'); // deleted (Google keeps it, cancelled)
     expect(cal.events['primary']!['s']!['recurrence'], ['RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=10']);
   });
 
@@ -153,5 +153,158 @@ void main() {
     expect(isRecurringInstance('abc_20261120'), isTrue);
     expect(isRecurringInstance('abc123'), isFalse);
     expect(seriesIdOf('abc_def_20261120T010000Z'), 'abc_def');
+  });
+
+  group('events kept in step with Google Calendar (EventEdits)', () {
+    late FakeFirebaseFirestore db;
+    late FakeCalendar cal;
+    late ProviderContainer c;
+    const work = CalendarInfo(id: 'work', name: 'Work', color: '#4986e7');
+    const primary = CalendarInfo(id: 'primary', name: 'me@x', color: '#16a765', primary: true);
+
+    setUp(() async {
+      db = FakeFirebaseFirestore();
+      cal = FakeCalendar()..events['work'] = {};
+      c = ProviderContainer(overrides: [
+        firestoreProvider.overrideWithValue(db),
+        calendarClientProvider.overrideWithValue(cal.client()),
+      ]);
+      addTearDown(c.dispose);
+      c.listen(planProvider, (_, _) {});
+    });
+
+    Future<void> idle() async {
+      for (var i = 0; i < 5; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    Future<PlanNode?> stored(String id) async {
+      final d = await db.collection(PlanCollections.nodes).doc(id).get();
+      return d.exists ? PlanNode.fromFields(id, d.data()!) : null;
+    }
+
+    EventEdits edits() => c.read(eventEditsProvider);
+    HistoryNotifier hist() => c.read(historyProvider.notifier);
+
+    test('create: the event is made with the id the node stores; undo deletes it, redo restores it', () async {
+      final (change, id) = edits().create(title: 'Dentist', canvasId: 't', x: 0, y: 0, startAt: t9, endAt: t9.add(const Duration(hours: 1)), calendar: work);
+      expect(await hist().apply(change), isNull);
+      final n = (await stored(id))!;
+      expect((n.isFromCalendar, n.calendarId, n.color), (true, 'work', '#4986e7'));
+      final e = cal.events['work']![n.eventId]!;
+      expect((e['summary'], e['status'], DateTime.parse(e['start']['dateTime'] as String)), ('Dentist', 'confirmed', t9));
+      expect(RegExp(r'^[0-9a-v]{5,1024}$').hasMatch(n.eventId!), isTrue); // base32hex, as Google requires
+      await hist().undo();
+      expect(await stored(id), isNull);
+      expect(e['status'], 'cancelled');
+      await hist().redo();
+      expect(e['status'], 'confirmed');
+      expect((await stored(id))!.eventId, n.eventId);
+      expect(cal.writes, ['POST ${n.eventId}', 'DELETE ${n.eventId}', 'PATCH ${n.eventId}']);
+    });
+
+    test('whole local days become an all-day event; no calendar or no time: plan only', () {
+      final day = DateTime(2026, 12, 4);
+      expect(EventEdits.times(day, day.add(const Duration(days: 1))), {'start': {'date': '2026-12-04'}, 'end': {'date': '2026-12-05'}});
+      final (plain, _) = edits().create(title: 'x', canvasId: 't', x: 0, y: 0, startAt: t9, endAt: null);
+      expect(plain, isNot(isA<CalendarChange>()));
+      final (untimed, _) = edits().create(title: 'x', canvasId: 't', x: 0, y: 0, startAt: null, endAt: null, calendar: work);
+      expect(untimed, isNot(isA<CalendarChange>()));
+    });
+
+    Future<PlanNode> seeded() async {
+      cal.add('e1', t9, t9.add(const Duration(minutes: 30)), extra: {'summary': 'Standup'});
+      final n = node('e1', t9, t9.add(const Duration(minutes: 30))).copyWith(title: 'Standup', color: '#16a765');
+      await db.collection(PlanCollections.nodes).doc(n.id).set(n.toFields());
+      await idle();
+      return n;
+    }
+
+    test('a new title and times go to Google Calendar in one patch; ⌘Z puts both back', () async {
+      final n = await seeded();
+      final later = t9.add(const Duration(hours: 2));
+      expect(await hist().applyFrom(() => edits().update(n, n.copyWith(title: 'Daily sync', startAt: later, endAt: later.add(const Duration(hours: 1))))), isNull);
+      final e = cal.events['primary']!['e1']!;
+      expect((e['summary'], DateTime.parse(e['start']['dateTime'] as String)), ('Daily sync', later));
+      expect((await stored(n.id))!.title, 'Daily sync');
+      await hist().undo();
+      expect((e['summary'], DateTime.parse(e['start']['dateTime'] as String)), ('Standup', t9));
+      // Plan-only fields need no Calendar write.
+      await idle();
+      final plain = await edits().update(n, n.copyWith(notes: 'agenda'));
+      expect(plain, isNot(isA<CalendarChange>()));
+    });
+
+    test('refused when the event changed in Google Calendar since the mirror saw it, or was deleted there', () async {
+      final n = await seeded();
+      cal.events['primary']!['e1']!['summary'] = 'Standup (moved by someone)';
+      expect(await hist().applyFrom(() => edits().update(n, n.copyWith(title: 'Mine'))), isA<CalendarWriteError>());
+      expect((await stored(n.id))!.title, 'Standup');
+      cal.events['primary']!['e1']!['status'] = 'cancelled';
+      final e = await hist().applyFrom(() => edits().delete({n.id}));
+      expect('$e', contains('deleted in Google Calendar'));
+      expect(await stored(n.id), isNotNull);
+      expect(cal.writes, isEmpty);
+    });
+
+    test('calendar: moved to another (Events: move); None deletes it there and keeps a plan-only event; undo restores', () async {
+      final n = await seeded();
+      expect(await hist().applyFrom(() => edits().setCalendar(n, work)), isNull);
+      expect(cal.events['work']!.containsKey('e1'), isTrue);
+      var s = (await stored(n.id))!;
+      expect((s.calendarId, s.color), ('work', '#4986e7'));
+      await idle();
+      expect(await hist().applyFrom(() => edits().setCalendar(s, null)), isNull);
+      s = (await stored(n.id))!;
+      expect((s.isFromCalendar, s.calendarId, s.eventId, s.title), (false, null, null, 'Standup'));
+      expect(cal.events['work']!['e1']!['status'], 'cancelled');
+      await hist().undo();
+      expect(cal.events['work']!['e1']!['status'], 'confirmed');
+      await hist().undo();
+      expect(cal.events['primary']!.containsKey('e1'), isTrue);
+      expect(cal.writes, ['POST e1 → work', 'DELETE e1', 'PATCH e1', 'POST e1 → primary']);
+      // A plan-only event put in a calendar is made there.
+      await idle();
+      final plain = PlanNode(id: 'p1', kind: NodeKind.event, title: 'Gym', startAt: t9, endAt: t9.add(const Duration(hours: 1)));
+      await db.collection(PlanCollections.nodes).doc('p1').set(plain.toFields());
+      await idle();
+      expect(await hist().applyFrom(() => edits().setCalendar(plain, primary)), isNull);
+      final made = (await stored('p1'))!;
+      expect((made.isFromCalendar, made.calendarId), (true, 'primary'));
+      expect(cal.events['primary']![made.eventId]!['summary'], 'Gym');
+    });
+
+    test('a repeating instance keeps its calendar (Google moves whole series only)', () async {
+      cal.add('s_20261120T010000Z', t9, t9.add(const Duration(minutes: 30)), extra: {'summary': 'Standup'});
+      final n = node('s_20261120T010000Z', t9, t9.add(const Duration(minutes: 30))).copyWith(title: 'Standup');
+      expect(() => edits().setCalendar(n, work), throwsA(isA<CalendarWriteError>()));
+    });
+
+    test('delete: the node and its links go, the event is deleted in Google Calendar; undo brings both back', () async {
+      final n = await seeded();
+      expect(await hist().applyFrom(() => edits().delete({n.id})), isNull);
+      expect(await stored(n.id), isNull);
+      expect(cal.events['primary']!['e1']!['status'], 'cancelled');
+      await hist().undo();
+      expect(await stored(n.id), isNotNull);
+      expect(cal.events['primary']!['e1']!['status'], 'confirmed');
+    });
+
+    test('the calendars: the mirror\'s list, else the ones the plan\'s events come from; +token matches a name or a word of it', () {
+      final listed = CalendarInfo.fromMirror({
+        'calendarList': [
+          {'id': 'work', 'name': 'Work', 'color': '#4986e7', 'primary': false, 'writable': true},
+          {'id': 'hol', 'name': 'Holidays in Singapore', 'color': '#000000', 'primary': false, 'writable': false},
+          {'id': 'me@x', 'name': 'me@x', 'color': '#16a765', 'primary': true, 'writable': true},
+        ],
+      }, PlanData());
+      expect(listed.map((c) => c.id), ['me@x', 'hol', 'work']);
+      expect(CalendarInfo.match('wo', listed), (true, listed[2]));
+      expect(CalendarInfo.match('hol', listed), (false, null)); // read-only
+      expect(CalendarInfo.match('none', listed), (true, null));
+      final fallback = CalendarInfo.fromMirror(null, PlanData(nodes: {'a': node('e1', t9, t9).copyWith(calendarId: 'fam', color: '#a2845e')}));
+      expect(fallback.map((c) => (c.id, c.color)), [('primary', null), ('fam', '#a2845e')]);
+    });
   });
 }

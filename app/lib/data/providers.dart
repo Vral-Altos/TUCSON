@@ -7,9 +7,12 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:plan_core/plan_core.dart';
 
 import 'package:chat_mesh/chat_mesh.dart';
+import 'calendar_events.dart';
 import 'google_calendar.dart';
 import 'plan_repository.dart';
 import 'prefs.dart';
+
+export 'calendar_events.dart' show CalendarInfo, EventEdits, LastCalendar;
 
 part 'providers.freezed.dart';
 
@@ -123,6 +126,16 @@ final calendarClientProvider = Provider<GoogleCalendarClient?>((ref) {
   return access == null ? null : GoogleCalendarClient(access);
 });
 
+/// The calendars Events can go in (the mirror's list; see [CalendarInfo.fromMirror]).
+final calendarsProvider = Provider<List<CalendarInfo>>(
+  (ref) => CalendarInfo.fromMirror(ref.watch(calendarSyncProvider).value, ref.watch(planProvider)),
+);
+
+/// Edits of Events that keep Google Calendar in step (`ref.read`).
+final eventEditsProvider = Provider<EventEdits>(
+  (ref) => EventEdits(ref.watch(calendarClientProvider), ref.watch(planProvider), ref.watch(editsProvider)),
+);
+
 /// Undo and redo over [Change]s; every edit goes through [apply].
 final historyProvider = NotifierProvider<HistoryNotifier, HistoryState>(HistoryNotifier.new);
 
@@ -174,6 +187,20 @@ class HistoryNotifier extends Notifier<HistoryState> {
   }
 
   void clearError() => state = HistoryState(undo: state.undo, redo: state.redo);
+
+  /// Builds a change that reads Google Calendar first (refused when an event
+  /// changed there), then applies it. A refusal is reported like a failed
+  /// write.
+  Future<Object?> applyFrom(Future<Change> Function() build) async {
+    final Change change;
+    try {
+      change = await build();
+    } catch (e) {
+      state = HistoryState(undo: state.undo, redo: state.redo, error: e);
+      return e;
+    }
+    return apply(change);
+  }
 
   /// Reverts one of TUCSON's edits, as an edit of the operator's own (so ⌘Z
   /// brings it back). Refused — returns why — when those documents changed

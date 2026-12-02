@@ -54,23 +54,31 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
 
 ## Google Calendar and TUCSON
 
-- **Calendar events are Event nodes.** TUCSON's server mirrors the calendars
-  shown in your Google Calendar (14 days back, 90 ahead) into the plan every
-  10 minutes (cloud runner sweep), after each calendar commit, and on
-  `calendar_sync`. Each event keeps **its colour in Google Calendar** (its
-  own, else its calendar's). The calendar owns its title (no rename or
-  delete here; *Open in Google Calendar*); its notes, status, links and
-  placement are yours. An event removed from the calendar is dropped (kept,
-  struck through) when you added anything to it, else deleted. The status bar
-  shows how fresh the mirror is.
-- **Drag or resize an event to change it in Google Calendar.** The app
-  writes Calendar API v3 itself with your Google token (the first time, and
-  then about hourly, Google's window opens and closes by itself). The
-  calendar is written first, then the plan, as one edit: ⌘Z undoes it in the
-  calendar too. If the event changed in Google Calendar since the last
-  mirror, the move is refused and the bar goes back. A recurring event asks
-  *This event / This and following events / All events*; hold ⌘ at the drop
-  for this one only.
+- **Calendar events are Event nodes, and Events live in a calendar.**
+  TUCSON's server mirrors the calendars shown in your Google Calendar (14
+  days back, 90 ahead) into the plan every 10 minutes (cloud runner sweep),
+  after each calendar commit, and on `calendar_sync`. Each event keeps **its
+  colour in Google Calendar** (its own, else its calendar's). Every Event has
+  a **Calendar** (inspector picker; quick entry `+name`, e.g. `Dentist @fri
+  @10-11 +work`; `+none` = plan only). New Events (⇧-drag, `#event`) go to
+  the calendar used last, at first the primary one. An event removed from the
+  calendar is dropped (kept, struck through) when you added anything to it,
+  else deleted. The status bar shows how fresh the mirror is.
+- **Editing an Event edits Google Calendar.** Creating it, its title, its
+  times (drag, resize, inspector), its calendar (Events: move; None deletes
+  it there and keeps a plan-only event) and deleting it write Calendar API v3
+  from the app with your Google token (`calendar.events` scope; the first
+  time, and then about hourly, Google's window opens and closes by itself).
+  The calendar is written first, then the plan, as one edit: ⌘Z undoes both
+  (a deleted event is restored). If the event changed in Google Calendar
+  since the last mirror, the edit is refused. A recurring event asks *This
+  event / This and following events / All events* when dragged (⌘ at the drop:
+  this one only); its title and deletion apply to this event; its calendar
+  is changed in Google Calendar (the whole series moves). The calendar list
+  comes from the mirror (`calendarList` on `tucson_plan_sync/calendar`; the
+  server's own token reads it), so the app needs no extra Google scope. An
+  app-made event stores its id, so the mirror brings it back as the same node.
+  Notion Calendar shows the same Google calendars.
 - **Propose to Calendar / Schedule with TUCSON** (inspector) sends TUCSON a
   Console conversation; it proposes a block and commits only after you
   approve it there. The event comes back linked to its node.

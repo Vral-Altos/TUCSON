@@ -62,6 +62,11 @@ class PlanEdits {
     /// False: no placement on [canvasId] (a timescale that shows every timed
     /// node shows it anyway).
     bool place = true,
+
+    /// A Google Calendar event made with it ([NodeSources.calendar]).
+    String? calendarId,
+    String? eventId,
+    String? color,
   }) {
     final now = _clock();
     final node = PlanNode(
@@ -73,6 +78,10 @@ class PlanEdits {
       endAt: endAt,
       dueAt: dueAt,
       createdAt: now,
+      source: eventId == null ? null : NodeSources.calendar,
+      calendarId: eventId == null ? null : calendarId,
+      eventId: eventId,
+      color: eventId == null ? null : color,
     );
     final writes = [
       _node(null, node),
@@ -128,6 +137,10 @@ class PlanEdits {
     ids = deletable(ids);
     return _delete(ids);
   }
+
+  /// Removes nodes everywhere, calendar events included: for a caller that
+  /// deletes those events in Google Calendar in the same change.
+  Change deleteNodesAndEvents(Set<String> ids) => _delete({for (final id in ids) if (data.nodes[id] != null) id});
 
   /// [ids] without the calendar's events.
   Set<String> deletable(Set<String> ids) => {for (final id in ids) if (data.nodes[id]?.isFromCalendar != true) id};

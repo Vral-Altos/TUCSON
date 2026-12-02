@@ -1,0 +1,246 @@
+import 'dart:math';
+
+import 'package:plan_core/plan_core.dart';
+
+import 'google_calendar.dart';
+import 'prefs.dart';
+
+/// Event nodes and their Google Calendar events, kept as one (TUCSON vNext
+/// part 3). Creating, retitling, retiming, changing the calendar of, or
+/// deleting an Event that has a calendar writes Google Calendar first, then
+/// the plan, as one [CalendarChange] (⌘Z undoes both). An Event without a
+/// calendar is plan only.
+
+/// A calendar the operator can put events in.
+class CalendarInfo {
+  const CalendarInfo({required this.id, required this.name, this.color, this.primary = false, this.writable = true});
+  final String id;
+  final String name;
+
+  /// `#rrggbb`, the operator's colour for it in Google Calendar.
+  final String? color;
+  final bool primary;
+  final bool writable;
+
+  @override
+  bool operator ==(Object other) => other is CalendarInfo && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
+
+  /// The calendars the mirror listed (`calendarList` on
+  /// `tucson_plan_sync/calendar`; the server reads it, so the app's token
+  /// needs no extra scope); before it has, the calendars the plan's events
+  /// come from (named by id, with their events' colour).
+  static List<CalendarInfo> fromMirror(Map<String, Object?>? status, PlanData data) {
+    final listed = status?['calendarList'];
+    if (listed is List && listed.isNotEmpty) {
+      return [
+        for (final c in listed.whereType<Map>())
+          if (c['id'] is String)
+            CalendarInfo(
+              id: c['id'] as String,
+              name: (c['name'] as String?) ?? c['id'] as String,
+              color: c['color'] as String?,
+              primary: c['primary'] == true,
+              writable: c['writable'] != false,
+            ),
+      ]..sort((a, b) => a.primary != b.primary ? (a.primary ? -1 : 1) : a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    }
+    final seen = <String, String?>{};
+    for (final n in data.nodes.values) {
+      if (n.isFromCalendar && n.calendarId != null) seen.putIfAbsent(n.calendarId!, () => n.color);
+    }
+    seen.putIfAbsent('primary', () => null);
+    return [
+      for (final MapEntry(:key, :value) in seen.entries)
+        CalendarInfo(id: key, name: key == 'primary' ? 'Primary' : key, color: value, primary: key == 'primary'),
+    ]..sort((a, b) => a.primary != b.primary ? (a.primary ? -1 : 1) : a.name.compareTo(b.name));
+  }
+
+  /// The calendar `+name` picks: `none` → none (plan only); else the first
+  /// writable calendar whose name (or a word of it) starts with [token].
+  static (bool matched, CalendarInfo? calendar) match(String token, List<CalendarInfo> calendars) {
+    if (token == 'none') return (true, null);
+    for (final c in calendars.where((c) => c.writable)) {
+      final name = c.name.toLowerCase();
+      if (name.startsWith(token) || name.split(RegExp(r'[\s@._-]+')).any((w) => w.startsWith(token))) return (true, c);
+    }
+    return (false, null);
+  }
+}
+
+/// The calendar new Events go to: the one used last (kept in this browser),
+/// else the primary one. `none` when the operator last chose no calendar.
+abstract final class LastCalendar {
+  static const _key = 'calendar.last';
+
+  static CalendarInfo? of(List<CalendarInfo> calendars) {
+    final last = Prefs.get(_key);
+    if (last == 'none') return null;
+    return calendars.where((c) => c.id == last && c.writable).firstOrNull ??
+        calendars.where((c) => c.primary).firstOrNull ??
+        calendars.where((c) => c.writable).firstOrNull;
+  }
+
+  static void set(CalendarInfo? c) => Prefs.set(_key, c?.id ?? 'none');
+}
+
+/// Builds the [CalendarChange]s.
+class EventEdits {
+  EventEdits(this.client, this.data, this.edits, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+
+  final GoogleCalendarClient? client;
+  final PlanData data;
+  final PlanEdits edits;
+  final DateTime Function() _clock;
+
+  static final _rand = Random.secure();
+
+  /// A new event id: base32hex (0-9, a-v), as Calendar requires of ids a
+  /// client chooses.
+  static String newEventId() {
+    const chars = '0123456789abcdefghijklmnopqrstuv';
+    return 'tucson${List.generate(20, (_) => chars[_rand.nextInt(32)]).join()}';
+  }
+
+  GoogleCalendarClient get _client => client ?? (throw CalendarWriteError('Google Calendar is not available in this build.'));
+
+  static String _date(DateTime t) =>
+      '${t.year.toString().padLeft(4, '0')}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+
+  static bool _midnight(DateTime t) => t.hour == 0 && t.minute == 0 && t.second == 0 && t.millisecond == 0;
+
+  /// Start and end as Calendar writes them: whole local days → all-day dates.
+  static Map<String, dynamic> times(DateTime start, DateTime? end) {
+    final s = start.toLocal(), e = (end ?? start.add(const Duration(hours: 1))).toLocal();
+    if (_midnight(s) && _midnight(e) && e.isAfter(s)) return {'start': {'date': _date(s)}, 'end': {'date': _date(e)}};
+    return {'start': {'dateTime': s.toUtc().toIso8601String()}, 'end': {'dateTime': e.toUtc().toIso8601String()}};
+  }
+
+  /// A new Event, made in [calendar] too when one is given (and it has a
+  /// time). Returns the change and the node's id at once (the event id is
+  /// chosen here), so the editor can go on from it.
+  (Change, String) create({
+    required String title,
+    required String canvasId,
+    required double x,
+    required double y,
+    required DateTime? startAt,
+    required DateTime? endAt,
+    CalendarInfo? calendar,
+    int priority = 0,
+    DateTime? dueAt,
+    String? linkFrom,
+    NodeKind? linkFromKind,
+    bool place = true,
+  }) {
+    final synced = calendar != null && startAt != null;
+    final eventId = synced ? newEventId() : null;
+    final (change, id) = edits.createNode(
+      kind: NodeKind.event,
+      title: title,
+      canvasId: canvasId,
+      x: x,
+      y: y,
+      priority: priority,
+      startAt: startAt,
+      endAt: endAt,
+      dueAt: dueAt,
+      linkFrom: linkFrom,
+      linkFromKind: linkFromKind,
+      place: place,
+      calendarId: calendar?.id,
+      eventId: eventId,
+      color: calendar?.color,
+    );
+    if (!synced) return (change, id);
+    return (
+      CalendarChange('Add event', change.writes, [
+        InsertStep(calendar.id, eventId!, {'summary': title, ...times(startAt, endAt), 'extendedProperties': {'private': {'tucsonNode': id}}}),
+      ]),
+      id,
+    );
+  }
+
+  /// The event as Google has it now; refused when it was deleted there or
+  /// changed since the mirror last saw it (its times or title).
+  Future<Map<String, dynamic>> _fresh(PlanNode n, {bool checkTitle = true}) async {
+    final event = await _client.get(n.calendarId!, n.eventId!);
+    if (event['status'] == 'cancelled') throw CalendarWriteError('"${n.title}" was deleted in Google Calendar.');
+    DateTime? when(Object? t) => t is Map ? (t['dateTime'] is String ? DateTime.parse(t['dateTime'] as String) : (t['date'] is String ? DateTime.parse(t['date'] as String) : null)) : null;
+    bool same(DateTime? a, DateTime? b) => a == null || b == null || a.difference(b).abs() < const Duration(minutes: 1);
+    final summary = (event['summary'] as String?)?.trim() ?? '';
+    final titleChanged = checkTitle && (summary.isEmpty ? n.title != '(busy)' : summary != n.title);
+    if (!same(when(event['start']), n.startAt) || (n.endAt != null && !same(when(event['end']), n.endAt)) || titleChanged) {
+      throw CalendarWriteError('"${n.title}" changed in Google Calendar since the last sync; try again after it updates.');
+    }
+    return event;
+  }
+
+  DocWrite _write(PlanNode before, PlanNode after) =>
+      DocWrite(PlanCollections.nodes, before.id, before: before.toFields(), after: after.copyWith(updatedAt: _clock()).toFields());
+
+  /// Saves [updated] (an edit of [node]: title, times, anything else). For a
+  /// calendar event, a new title or new times go to Google Calendar too (this
+  /// event only, for an instance of a recurring one). Its kind stays Event.
+  Future<Change> update(PlanNode node, PlanNode updated, {String label = 'Edit'}) async {
+    if (!node.isFromCalendar || node.calendarId == null || node.eventId == null) {
+      return edits.updateNodes([updated], label: label);
+    }
+    updated = updated.copyWith(kind: NodeKind.event);
+    final patch = <String, dynamic>{
+      if (updated.title != node.title) 'summary': updated.title,
+      if (updated.startAt != node.startAt || updated.endAt != node.endAt)
+        if (updated.startAt != null) ...times(updated.startAt!, updated.endAt),
+    };
+    if (patch.isEmpty) return edits.updateNodes([updated], label: label);
+    if (updated.startAt == null) throw CalendarWriteError('A calendar event needs a time; set its calendar to None first.');
+    final event = await _fresh(node);
+    return CalendarChange(label, [_write(node, updated)], [
+      PatchStep(node.calendarId!, node.eventId!, before: {for (final k in patch.keys) k: event[k]}, after: patch),
+    ]);
+  }
+
+  /// Puts the Event in [to] (null: plan only): made there when it had no
+  /// calendar, moved there from another, deleted from Google Calendar for
+  /// none.
+  Future<Change> setCalendar(PlanNode node, CalendarInfo? to) async {
+    if (node.kind != NodeKind.event) throw CalendarWriteError('Only events go in a calendar.');
+    final from = node.isFromCalendar ? node.calendarId : null;
+    if (from == to?.id) return Change('Calendar', const []);
+    if (from == null) {
+      if (node.startAt == null) throw CalendarWriteError('Give "${node.title}" a time first.');
+      final eventId = newEventId();
+      final after = node.copyWith(source: NodeSources.calendar, calendarId: to!.id, eventId: eventId, color: to.color);
+      return CalendarChange('Calendar', [_write(node, after)], [
+        InsertStep(to.id, eventId, {'summary': node.title, ...times(node.startAt!, node.endAt), 'extendedProperties': {'private': {'tucsonNode': node.id}}}),
+      ]);
+    }
+    if (isRecurringInstance(node.eventId)) {
+      throw CalendarWriteError('"${node.title}" repeats: change its calendar in Google Calendar (the whole series moves).');
+    }
+    final event = await _fresh(node);
+    if (to == null) {
+      final after = node.copyWith(source: null, calendarId: null, eventId: null, link: null, color: null);
+      return CalendarChange('Calendar: none', [_write(node, after)], [DeleteStep(from, node.eventId!)]);
+    }
+    // Its own colour stays; else it takes the new calendar's.
+    final after = node.copyWith(calendarId: to.id, color: event['colorId'] != null ? node.color : to.color);
+    return CalendarChange('Calendar: ${to.name}', [_write(node, after)], [MoveStep(from, node.eventId!, to.id)]);
+  }
+
+  /// Deletes nodes everywhere; calendar events in Google Calendar too.
+  Future<Change> delete(Set<String> ids) async {
+    final steps = <CalendarStep>[];
+    for (final id in ids) {
+      final n = data.nodes[id];
+      if (n == null || !n.isFromCalendar || n.calendarId == null || n.eventId == null) continue;
+      if (n.status == NodeStatus.dropped) continue; // already gone from the calendar
+      await _fresh(n, checkTitle: false);
+      steps.add(DeleteStep(n.calendarId!, n.eventId!));
+    }
+    final plain = edits.deleteNodesAndEvents(ids);
+    return steps.isEmpty ? plain : CalendarChange(plain.label, plain.writes, steps);
+  }
+}

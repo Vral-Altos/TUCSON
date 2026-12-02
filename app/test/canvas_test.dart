@@ -146,26 +146,44 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('a calendar event is locked: no rename, no delete; the inspector says where it lives', (tester) async {
-    final db = await pumpWorkspace(tester, seed: oneNode(PlanNode(
+  testWidgets('a calendar event: renaming and deleting it write Google Calendar (⌘Z undoes both); the inspector shows its calendar', (tester) async {
+    final t = DateTime(2026, 11, 19, 9);
+    final cal = FakeCalendar()..add('1', t, t.add(const Duration(minutes: 30)), extra: {'summary': 'Standup'});
+    final db = await pumpWorkspace(tester, calendar: cal, seed: oneNode(PlanNode(
       id: 'gcal_x_1', kind: NodeKind.event, title: 'Standup', source: NodeSources.calendar, calendarId: 'primary',
-      eventId: '1', link: 'https://calendar.google.com/x',
-      startAt: DateTime(2026, 11, 19, 9), endAt: DateTime(2026, 11, 19, 9, 30),
+      eventId: '1', link: 'https://calendar.google.com/x', startAt: t, endAt: t.add(const Duration(minutes: 30)),
     )));
     await selectCentre(tester);
-    expect(find.textContaining('From Google Calendar'), findsOneWidget);
+    expect(find.textContaining('In Google Calendar'), findsOneWidget);
+    expect(find.byKey(const ValueKey('calendar-picker')), findsOneWidget);
     expect(find.text('Propose to Calendar'), findsNothing);
-    expect(find.text('Delete everywhere'), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter); // rename
     await settle(tester);
-    expect(find.textContaining('comes from Google Calendar'), findsOneWidget);
-    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
-    await settle(tester);
-    expect((await docs(db, PlanCollections.nodes)).single['title'], 'Standup');
-    // Its status is still the operator's.
+    await tester.enterText(find.byType(TextField).first, 'Daily sync');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(cal.events['primary']!['1']!['summary'], 'Daily sync');
+    expect((await docs(db, PlanCollections.nodes)).single['title'], 'Daily sync');
+    // Its status is still the operator's alone.
     await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
     await settle(tester);
     expect((await docs(db, PlanCollections.nodes)).single['status'], 'done');
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(await docs(db, PlanCollections.nodes), isEmpty);
+    expect(cal.events['primary']!['1']!['status'], 'cancelled');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(cal.events['primary']!['1']!['status'], 'confirmed');
+    expect((await docs(db, PlanCollections.nodes)).single['title'], 'Daily sync');
     await unmount(tester);
   });
 
@@ -276,10 +294,17 @@ void main() {
       await settle(tester);
     }
 
+    Future<void> waitForCalendar(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
     DateTime t(Map<String, dynamic> n, String f) => (n[f] as dynamic).toDate() as DateTime;
 
     testWidgets('sweeps a snapped range; the editor opens as an Event with it; ↵ saves', (tester) async {
-      final db = await pumpWorkspace(tester, seed: seed());
+      final cal = FakeCalendar();
+      final db = await pumpWorkspace(tester, seed: seed(), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
       final ref = cardRect(tester, 'Ref'); // left = start, 60 px an hour
       await shiftDrag(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
@@ -288,14 +313,30 @@ void main() {
       await tester.enterText(find.byType(TextField), 'Lunch with A');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await settle(tester);
+      await waitForCalendar(tester);
       final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Lunch with A');
       expect(n['kind'], 'event');
       expect((t(n, 'startAt'), t(n, 'endAt')), (start.add(const Duration(hours: 2)), start.add(const Duration(hours: 4))));
+      // In the calendar used last (none yet: the primary one), as the same event.
+      expect((n['source'], n['calendarId']), ('calendar', 'primary'));
+      expect(cal.events['primary']![n['eventId']]!['summary'], 'Lunch with A');
+      // +none: a plan-only event.
+      await shiftDrag(tester, Offset(ref.left + 301, 600), Offset(ref.left + 358, 600));
+      expect(find.text('No calendar (plan only)'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'Think +none');
+      await tester.pump();
+      expect(find.text('No calendar (plan only)'), findsOneWidget);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await waitForCalendar(tester);
+      final p = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Think');
+      expect((p['kind'], p['calendarId'], p['eventId']), ('event', null, null));
+      expect(cal.events['primary']!.length, 1);
       await unmount(tester);
     });
 
     testWidgets('Esc (or an empty title) discards it', (tester) async {
-      final db = await pumpWorkspace(tester, seed: seed());
+      final cal = FakeCalendar();
+      final db = await pumpWorkspace(tester, seed: seed(), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
       final ref = cardRect(tester, 'Ref');
       await shiftDrag(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
@@ -307,13 +348,14 @@ void main() {
     });
 
     testWidgets('vertical: the range runs down the time axis', (tester) async {
-      final db = await pumpWorkspace(tester, seed: seed(vertical: true));
+      final cal = FakeCalendar();
+      final db = await pumpWorkspace(tester, seed: seed(vertical: true), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
       final ref = cardRect(tester, 'Ref'); // top = start
       await shiftDrag(tester, Offset(300, ref.top + 121), Offset(300, ref.top + 149));
       await tester.enterText(find.byType(TextField), 'Call');
       await tester.testTextInput.receiveAction(TextInputAction.done);
-      await settle(tester);
+      await waitForCalendar(tester);
       final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Call');
       expect(n['kind'], 'event');
       expect((t(n, 'startAt'), t(n, 'endAt')),
@@ -322,7 +364,8 @@ void main() {
     });
 
     testWidgets('touch: a long press, then a drag, sweeps an Event; a quick drag does not', (tester) async {
-      final db = await pumpWorkspace(tester, seed: seed());
+      final cal = FakeCalendar();
+      final db = await pumpWorkspace(tester, seed: seed(), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
       final ref = cardRect(tester, 'Ref');
       final from = Offset(ref.left + 121, 600);
@@ -337,7 +380,7 @@ void main() {
       expect(find.text('New event…'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'Swim');
       await tester.testTextInput.receiveAction(TextInputAction.done);
-      await settle(tester);
+      await waitForCalendar(tester);
       final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Swim');
       expect((n['kind'], t(n, 'startAt')), ('event', start.add(const Duration(hours: 2))));
       // A drag straight away selects (no editor).

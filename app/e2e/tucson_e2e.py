@@ -78,6 +78,32 @@ class _Calendar(BaseHTTPRequestHandler):
         CAL[eid].update(body)
         self._send(200, CAL[eid])
 
+    def do_POST(self):  # insert (with the app's own id), or move
+        if self._event() is None:
+            return
+        n = int(self.headers.get('Content-Length') or 0)
+        body = json.loads(self.rfile.read(n)) if n else {}
+        path = self.path.split('?')[0]
+        if path.endswith('/move'):
+            eid = path.rsplit('/', 2)[1]
+            CAL_WRITES.append(f'MOVE {eid}')
+            self._send(200, CAL[eid])
+            return
+        if body.get('id') in CAL:
+            self._send(409, {'error': {'message': 'The requested identifier already exists.'}})
+            return
+        CAL_WRITES.append(f"INSERT {body.get('id')}")
+        CAL[body['id']] = {**body, 'status': 'confirmed'}
+        self._send(200, CAL[body['id']])
+
+    def do_DELETE(self):
+        eid = self._event()
+        if eid is None:
+            return
+        CAL_WRITES.append(f'DELETE {eid}')
+        CAL[eid]['status'] = 'cancelled'
+        self._send(204)
+
 
 threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', CAL_PORT), _Calendar).serve_forever, daemon=True).start()
 
@@ -371,7 +397,7 @@ with sync_playwright() as pw:
     _, gym = by_title('Gym')
     check(gym and gym['kind'] == 'task' and gym['startAt'] == a and gym['endAt'] == a + dt.timedelta(minutes=90),
           '⌘-drag draws a time block')
-    b = slot + dt.timedelta(hours=6)
+    b = slot + dt.timedelta(hours=9)
     page.keyboard.down('Shift')
     page.mouse.move(x_of(b) + 1, 320)
     page.mouse.down()
@@ -386,6 +412,18 @@ with sync_playwright() as pw:
     _, dentist = by_title('Dentist')
     check(dentist and dentist['kind'] == 'event' and dentist['startAt'] == b and dentist['endAt'] == b + dt.timedelta(minutes=45),
           '⇧-drag sweeps a new Event over that time')
+    made = CAL.get((dentist or {}).get('eventId') or '-', {})
+    check(dentist and dentist.get('calendarId') == 'primary' and made.get('summary') == 'Dentist',
+          f"…made in Google Calendar too (the primary calendar; writes {CAL_WRITES[-1:]})")
+    page.mouse.click(x_of(b) + 12, 335)
+    settle(page, 300)
+    page.keyboard.press('Backspace')
+    settle(page, 1200)
+    check(by_title('Dentist')[1] is None and made.get('status') == 'cancelled',
+          'deleting the event deletes it in Google Calendar')
+    page.keyboard.press('Meta+z')
+    settle(page, 1200)
+    check(by_title('Dentist')[1] is not None and made.get('status') == 'confirmed', '⌘Z restores it in both')
     n_before = len(docs('tucson_plan_nodes'))
     page.keyboard.down('Shift')
     page.mouse.move(x_of(b) + 1, 400)
@@ -409,6 +447,7 @@ with sync_playwright() as pw:
     settle(page, 900)
 
     # ── A calendar event: its colour; dragging it writes Google Calendar ─
+    CAL_WRITES.clear()
     ev_start = slot + dt.timedelta(hours=6)
     CAL['e2e1'] = {'id': 'e2e1', 'status': 'confirmed', 'summary': 'Standup (calendar)',
                    'start': {'dateTime': ev_start.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'timeZone': 'Asia/Singapore'},

@@ -176,7 +176,13 @@ class _NodePanel extends ConsumerWidget {
     final fromCalendar = node.isFromCalendar;
     void save(PlanNode n, [String label = 'Edit']) {
       if (readOnly) return;
-      ref.read(historyProvider.notifier).apply(ref.read(editsProvider).updateNodes([n], label: label));
+      // A calendar event's title and times go to Google Calendar too.
+      final history = ref.read(historyProvider.notifier);
+      if (fromCalendar) {
+        history.applyFrom(() => ref.read(eventEditsProvider).update(node, n, label: label));
+      } else {
+        history.apply(ref.read(editsProvider).updateNodes([n], label: label));
+      }
     }
 
     String name(String id) => data.nodes[id]?.title ?? '…';
@@ -229,7 +235,7 @@ class _NodePanel extends ConsumerWidget {
         _Field(
           value: node.title,
           hint: 'Title',
-          readOnly: readOnly || fromCalendar,
+          readOnly: readOnly,
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text),
           onCommit: (v) => v.trim().isEmpty ? null : save(node.copyWith(title: v.trim()), 'Rename'),
         ),
@@ -250,11 +256,15 @@ class _NodePanel extends ConsumerWidget {
           color: (v) => v == 3 ? VaColors.danger : (v > 0 ? VaColors.warning : null),
           onSelect: readOnly ? null : (v) => save(node.copyWith(priority: v), 'Priority'),
         ),
+        if (node.kind == NodeKind.event) ...[
+          _label('Calendar'),
+          _CalendarPicker(node: node, readOnly: readOnly),
+        ],
         _label('When'),
         _TimeRow(
           label: 'Start',
           value: node.startAt,
-          readOnly: readOnly || fromCalendar,
+          readOnly: readOnly,
           now: now,
           onClear: fromCalendar ? null : () => save(node.copyWith(startAt: null, endAt: null), 'Unschedule'),
           onCommit: (text) {
@@ -271,7 +281,7 @@ class _NodePanel extends ConsumerWidget {
           _TimeRow(
             label: 'End',
             value: node.endAt,
-            readOnly: readOnly || fromCalendar,
+            readOnly: readOnly,
             now: now,
             trailing: node.duration == null ? null : formatDuration(node.duration!),
             onCommit: (text) {
@@ -321,18 +331,19 @@ class _NodePanel extends ConsumerWidget {
           _label('On canvases'),
           Text(canvases.join(' · '), style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ],
-        if (!readOnly && !fromCalendar) ...[
+        if (!readOnly) ...[
           const SizedBox(height: 16),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
               style: TextButton.styleFrom(foregroundColor: VaColors.danger),
               onPressed: () {
-                ref.read(historyProvider.notifier).apply(ref.read(editsProvider).deleteNodes({node.id}));
+                // A calendar event goes from Google Calendar too (⌘Z brings it back).
+                ref.read(historyProvider.notifier).applyFrom(() => ref.read(eventEditsProvider).delete({node.id}));
                 ref.read(selectionProvider.notifier).clear();
               },
               icon: const Icon(Icons.delete_outline_rounded, size: 17),
-              label: const Text('Delete everywhere'),
+              label: Text(fromCalendar ? 'Delete (also from Google Calendar)' : 'Delete everywhere'),
             ),
           ),
         ],
@@ -689,6 +700,42 @@ class _MultiPanel extends ConsumerWidget {
 }
 
 /// "From Google Calendar", with a link to the event.
+/// Which calendar an Event is in: picking one puts it there (made, moved, or
+/// for None, deleted from Google Calendar and kept as a plan-only event).
+class _CalendarPicker extends ConsumerWidget {
+  const _CalendarPicker({required this.node, required this.readOnly});
+  final PlanNode node;
+  final bool readOnly;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final calendars = ref.watch(calendarsProvider);
+    final current = node.isFromCalendar ? node.calendarId : null;
+    final info = calendars.where((c) => c.id == current).firstOrNull;
+    Widget row(String name, String? hex) => Row(children: [
+      Icon(Icons.circle, size: 10, color: calendarColor(hex) ?? VaColors.faint),
+      const SizedBox(width: 8),
+      Flexible(child: Text(name, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: VaColors.text))),
+    ]);
+    final label = current == null ? row('None (plan only)', null) : row(info?.name ?? current, info?.color ?? node.color);
+    if (readOnly) return label;
+    return PopupMenuButton<String>(
+      key: const ValueKey('calendar-picker'),
+      tooltip: 'Calendar',
+      onSelected: (id) {
+        final to = id == '' ? null : calendars.firstWhere((c) => c.id == id);
+        LastCalendar.set(to);
+        ref.read(historyProvider.notifier).applyFrom(() => ref.read(eventEditsProvider).setCalendar(node, to));
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(value: '', height: 34, child: row('None (plan only)', null)),
+        for (final c in calendars.where((c) => c.writable)) PopupMenuItem(value: c.id, height: 34, child: row(c.name, c.color)),
+      ],
+      child: Row(children: [Expanded(child: label), Icon(Icons.expand_more_rounded, size: 16, color: VaColors.muted)]),
+    );
+  }
+}
+
 class _CalendarBadge extends StatelessWidget {
   const _CalendarBadge({required this.node});
   final PlanNode node;
@@ -701,7 +748,7 @@ class _CalendarBadge extends StatelessWidget {
         Icon(Icons.calendar_month_rounded, size: 14, color: VaColors.muted),
         const SizedBox(width: 6),
         Expanded(
-          child: Text('From Google Calendar · rename there; drag on the timescale to move it',
+          child: Text('In Google Calendar · edits here change it there (⌘Z undoes both)',
               style: TextStyle(fontSize: 12, color: VaColors.muted)),
         ),
         if (node.link != null)

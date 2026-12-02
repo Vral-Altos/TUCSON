@@ -427,22 +427,25 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       x = e.world.dx;
       y = e.world.dy - size.height / 2;
     }
-    final (change, id) = ref.read(editsProvider).createNode(
-      kind: kind,
-      title: q.title.isEmpty ? text : q.title,
-      canvasId: widget.canvas.id,
-      x: x,
-      y: y,
-      priority: q.priority ?? 0,
-      startAt: start,
-      endAt: end,
-      dueAt: q.dueAt,
-      linkFrom: e.linkFrom,
-      linkFromKind: e.linkFromKind,
-      // Vertical: every timed node shows by its time; a placement would only
-      // pin it to a lane of the horizontal layout.
-      place: !(isVertical && widget.canvas.showAllTimed && start != null),
-    );
+    // Vertical: every timed node shows by its time; a placement would only
+    // pin it to a lane of the horizontal layout.
+    final place = !(isVertical && widget.canvas.showAllTimed && start != null);
+    final title = q.title.isEmpty ? text : q.title;
+    final Change change;
+    final String id;
+    if (kind == NodeKind.event) {
+      // An Event goes in a calendar: `+name`, else the one used last.
+      (change, id) = ref.read(eventEditsProvider).create(
+        title: title, canvasId: widget.canvas.id, x: x, y: y, startAt: start, endAt: end, priority: q.priority ?? 0,
+        dueAt: q.dueAt, linkFrom: e.linkFrom, linkFromKind: e.linkFromKind, place: place,
+        calendar: _calendarFor(q.calendar, remember: true),
+      );
+    } else {
+      (change, id) = ref.read(editsProvider).createNode(
+        kind: kind, title: title, canvasId: widget.canvas.id, x: x, y: y, priority: q.priority ?? 0, startAt: start, endAt: end,
+        dueAt: q.dueAt, linkFrom: e.linkFrom, linkFromKind: e.linkFromKind, place: place,
+      );
+    }
     _apply(change);
     ref.read(selectionProvider.notifier).nodes({id});
     if (next == Continuation.none) {
@@ -538,18 +541,29 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _animateTo(view.pan + d, view.scale);
   }
 
-  /// Calendar events keep the calendar's title and times.
-  bool _fromCalendar(String id) => _data.nodes[id]?.isFromCalendar ?? false;
-
   void _tell(String message) => ScaffoldMessenger.maybeOf(context)
       ?.showSnackBar(SnackBar(content: Text(message), duration: const Duration(seconds: 3)));
 
+  /// Builds a change that may read Google Calendar first, then applies it
+  /// (failures show as any unsaved edit does).
+  Future<Object?> _applyCalendar(Future<Change> Function() build) => _history.applyFrom(build);
+
+  /// The calendar `+token` names (null token: the one used last); a token
+  /// that matches nothing falls back to that, and says so.
+  CalendarInfo? _calendarFor(String? token, {bool remember = false}) {
+    final calendars = ref.read(calendarsProvider);
+    if (token == null) return LastCalendar.of(calendars);
+    final (matched, c) = CalendarInfo.match(token, calendars);
+    if (!matched) {
+      _tell('No calendar matches +$token; using the last one.');
+      return LastCalendar.of(calendars);
+    }
+    if (remember) LastCalendar.set(c);
+    return c;
+  }
+
   void _startRename(String nodeId) {
     if (widget.readOnly || _data.nodes[nodeId] == null) return;
-    if (_fromCalendar(nodeId)) {
-      _tell('This event comes from Google Calendar: change it there, or ask TUCSON to.');
-      return;
-    }
     setState(() {
       _dropMenu();
       _editSession++;
@@ -579,7 +593,15 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     } else if (q.duration != null && node.startAt != null) {
       updated = updated.copyWith(endAt: node.startAt!.add(q.duration!));
     }
-    _apply(ref.read(editsProvider).updateNodes([updated], label: 'Rename'));
+    // A calendar event's new title or times go to Google Calendar too; `+name`
+    // puts an Event in that calendar.
+    final events = ref.read(eventEditsProvider);
+    final calendar = q.calendar != null && updated.kind == NodeKind.event ? _calendarFor(q.calendar, remember: true) : null;
+    _applyCalendar(() => events.update(node, updated, label: 'Rename')).then((_) {
+      if (q.calendar == null || updated.kind != NodeKind.event || !mounted) return;
+      // As just written (the plan may not show it yet).
+      _applyCalendar(() => ref.read(eventEditsProvider).setCalendar(updated.copyWith(kind: NodeKind.event), calendar));
+    });
     if (next == Continuation.child) _addChild(nodeId);
     if (next == Continuation.sibling) _addSibling(nodeId);
   }
@@ -657,10 +679,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final sel = ref.read(selectionProvider);
     final edits = ref.read(editsProvider);
     if (sel.nodes.isNotEmpty) {
-      final gone = edits.deletable(sel.nodes);
-      if (gone.length < sel.nodes.length) _tell('Calendar events stay until they are removed from Google Calendar.');
-      if (gone.isEmpty) return; // nothing deleted: keep the selection
-      _apply(edits.deleteNodes(gone));
+      // Calendar events go from Google Calendar too (⌘Z brings them back).
+      final ids = sel.nodes;
+      _applyCalendar(() => ref.read(eventEditsProvider).delete(ids));
     } else if (sel.links.isNotEmpty) {
       _apply(edits.deleteLinks(sel.links));
     }
@@ -1388,7 +1409,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final n = _data.nodes[hit.id]!;
       title = ids.length > 1 ? '${ids.length} nodes' : n.kind.label;
       items = [
-        if (ids.length == 1 && !n.isFromCalendar) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
+        if (ids.length == 1) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
         if (ids.length == 1 && n.isFromCalendar && n.link != null)
           MenuItem('Open in Google Calendar', () => openUrl(n.link!), icon: Icons.open_in_new_rounded),
         if (ids.length == 1) MenuItem('Add child', () => _addChild(hit.id), icon: Icons.subdirectory_arrow_right_rounded, shortcut: 'Tab'),
@@ -1404,8 +1425,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         const MenuItem.divider(),
         MenuItem('Remove from canvas', () => _apply(edits.unplace(widget.canvas.id, ids)), icon: Icons.visibility_off_outlined,
             enabled: ids.any((id) => _data.placements.containsKey(placementId(widget.canvas.id, id)))),
-        MenuItem('Delete', () => _apply(edits.deleteNodes(ids)), icon: Icons.delete_outline_rounded, shortcut: '⌫', color: VaColors.danger,
-            enabled: edits.deletable(ids).isNotEmpty),
+        MenuItem('Delete', () => _applyCalendar(() => ref.read(eventEditsProvider).delete(ids)), icon: Icons.delete_outline_rounded,
+            shortcut: '⌫', color: VaColors.danger),
       ];
     } else if (_linkAt(world) case final linkId?) {
       ref.read(selectionProvider.notifier).link(linkId);
@@ -1630,6 +1651,14 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     });
   }
 
+  /// The calendar an Event being typed goes in, for the editor's preview.
+  (String, String?)? _calendarChip(String? token) {
+    final calendars = ref.read(calendarsProvider);
+    final (matched, c) = token == null ? (true, LastCalendar.of(calendars)) : CalendarInfo.match(token, calendars);
+    if (!matched) return ('+$token: no such calendar', null);
+    return c == null ? ('No calendar (plan only)', null) : (c.name, c.color);
+  }
+
   Widget _editorOverlay(_Edit edit, PlanData data) {
     final now = DateTime.now();
     final Widget editor;
@@ -1643,6 +1672,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           day: edit.time?.$1,
           kindHint: edit.kindHint,
           fixedTime: edit.time,
+          calendarChip: _calendarChip,
           placeholder: edit.linkFrom != null
               ? 'Next: ${(edit.kindHint ?? NodeKind.task).label.toLowerCase()}…'
               : 'New ${(edit.kindHint ?? NodeKind.task).label.toLowerCase()}…',
@@ -1658,6 +1688,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           now: now,
           day: n?.startAt,
           kindHint: n?.kind,
+          calendarChip: (token) => token == null ? null : _calendarChip(token),
           onSubmit: _commitEditor,
           onCancel: _cancelEdit,
           width: math.max(300, (layout.value.boxes[edit.nodeId]?.rect.width ?? 0) * view.scale),

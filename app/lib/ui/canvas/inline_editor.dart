@@ -25,6 +25,7 @@ class InlineEditor extends StatefulWidget {
     this.placeholder = 'Name it…',
     this.parse = true,
     this.width = 300,
+    this.calendarChip,
   });
 
   final String initial;
@@ -46,6 +47,10 @@ class InlineEditor extends StatefulWidget {
   /// Parse quick-entry tokens (off for plain text, like a branch condition).
   final bool parse;
   final double width;
+
+  /// For an Event: the calendar it goes in for a typed `+token` (null: none
+  /// typed) as a name and `#rrggbb` colour, or null for no chip.
+  final (String, String?)? Function(String? token)? calendarChip;
 
   @override
   State<InlineEditor> createState() => _InlineEditorState();
@@ -181,18 +186,21 @@ class _Preview extends StatelessWidget {
       end = kind.isPoint ? null : (q.duration != null ? start.add(q.duration!) : w.fixedTime!.$2);
     }
     final small = TextStyle(fontSize: 12, color: VaColors.muted);
+    final cal = kind == NodeKind.event ? w.calendarChip?.call(q.calendar) : null;
     final chips = <Widget>[
       _chip(Icon(kindIcon(kind), size: 12, color: kindColor(kind)), kind.label, kindColor(kind)),
       if (start != null) _chip(Icon(Icons.schedule_rounded, size: 12, color: VaColors.muted), formatSpan(start, end), null),
       if (q.dueAt != null) _chip(Icon(Icons.flag_outlined, size: 12, color: VaColors.danger), 'due ${formatDay(q.dueAt!)}', null),
       if (q.priority != null) _chip(null, '!' * q.priority!, VaColors.warning),
+      if (cal case (final String name, final String? hex))
+        _chip(Icon(Icons.calendar_month_rounded, size: 12, color: calendarColor(hex) ?? VaColors.muted), name, null),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Wrap(spacing: 6, runSpacing: 4, children: chips),
         const SizedBox(height: 5),
-        Text('#kind  @time  ~dur  ^due  !prio   ·   Tab child   ⌘↵ sibling   Esc', style: small.copyWith(fontSize: 12, color: VaColors.faint)),
+        Text('#kind  @time  ~dur  ^due  !prio  +cal   ·   Tab child   ⌘↵ sibling   Esc', style: small.copyWith(fontSize: 12, color: VaColors.faint)),
       ],
     );
   }

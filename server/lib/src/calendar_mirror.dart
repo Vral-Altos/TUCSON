@@ -14,7 +14,12 @@ const operatorOffset = '+08:00';
 /// event that disappears from the calendar is dropped (kept, struck through,
 /// so links to it survive) when the operator added any of those, else
 /// deleted. An event TUCSON committed for a plan node
-/// (`extendedProperties.private.tucsonNode`) is linked to that node.
+/// (`extendedProperties.private.tucsonNode`) is linked to that node. An
+/// event already in the plan under another id (made in the app, or moved to
+/// another calendar there) is matched by its calendar and event id, so it
+/// comes back as the same node. The status document also lists the calendars
+/// (`calendars`: id, name, colour, primary, writable) for the app's pickers:
+/// the app's own Google token has only the `calendar.events` scope.
 class CalendarMirror {
   CalendarMirror(this.calendar, this.db, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
 
@@ -58,6 +63,10 @@ class CalendarMirror {
         for (final d in await db.query(PlanCollections.nodes, where: {'source': NodeSources.calendar}))
           d.id: PlanNode.fromFields(d.id, d.data),
       };
+      final byEvent = {
+        for (final n in existing.values)
+          if (n.calendarId != null && n.eventId != null) '${n.calendarId}/${n.eventId}': n.id,
+      };
       final links = await db.list(PlanCollections.links, max: 10000);
       final linkIds = {for (final d in links) d.id};
       final linked = {for (final d in links) ...[d.data['from'], d.data['to']]};
@@ -73,7 +82,7 @@ class CalendarMirror {
           final start = _time(e['start']), end = _time(e['end']);
           if (start == null) continue;
           events++;
-          final id = calendarNodeId(calId, e['id'] as String);
+          final id = byEvent['$calId/${e['id']}'] ?? calendarNodeId(calId, e['id'] as String);
           seen.add(id);
           final fields = <String, Object?>{
             'kind': NodeKind.event.name,
@@ -159,6 +168,16 @@ class CalendarMirror {
         'deleted': deleted,
         'linked': linkedCount,
         'error': null,
+        'calendarList': [
+          for (final c in calendars)
+            {
+              'id': c['id'],
+              'name': (c['summaryOverride'] as String?) ?? (c['summary'] as String?) ?? c['id'],
+              'color': _hex(c['backgroundColor']),
+              'primary': c['primary'] == true,
+              'writable': c['accessRole'] == 'owner' || c['accessRole'] == 'writer',
+            },
+        ],
       };
       await db.set(statusPath, result);
       return result;

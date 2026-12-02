@@ -126,6 +126,11 @@ class GoogleCalendarClient {
   Future<void> delete(String calendarId, String eventId) =>
       _call('DELETE', '/calendars/${_e(calendarId)}/events/${_e(eventId)}');
 
+  /// Events: move (https://developers.google.com/calendar/api/v3/reference/events/move):
+  /// the event keeps its id in [destination].
+  Future<Map<String, dynamic>> move(String calendarId, String eventId, String destination) async =>
+      (await _call('POST', '/calendars/${_e(calendarId)}/events/${_e(eventId)}/move', query: {'destination': destination}))!;
+
   /// How many instances of a recurring event start before [before]
   /// (cancelled ones included: they count towards a COUNT).
   Future<int> instancesBefore(String calendarId, String eventId, DateTime before) async {
@@ -199,6 +204,67 @@ class _DeleteMade extends CalendarStep {
 
   @override
   CalendarStep get inverse => create;
+}
+
+/// Makes the event [eventId] (an id chosen here, so the plan knows it before
+/// Google answers). Once made, running it again (redo) restores it: Google
+/// keeps a deleted event's id, so it cannot be made twice.
+class InsertStep extends CalendarStep {
+  InsertStep(super.calendarId, this.eventId, this.event);
+  final String eventId;
+  final Map<String, dynamic> event;
+  bool _made = false;
+
+  @override
+  Future<void> run(GoogleCalendarClient c) async {
+    if (_made) {
+      await c.patch(calendarId, eventId, const {'status': 'confirmed'});
+    } else {
+      await c.insert(calendarId, {...event, 'id': eventId});
+      _made = true;
+    }
+  }
+
+  @override
+  CalendarStep get inverse => DeleteStep(calendarId, eventId);
+}
+
+/// Deletes an event; its inverse restores it (a deleted event keeps its
+/// details on its organiser's calendar, and setting its status back to
+/// `confirmed` brings it back; checked against the live API 03/12/26).
+class DeleteStep extends CalendarStep {
+  const DeleteStep(super.calendarId, this.eventId);
+  final String eventId;
+
+  @override
+  Future<void> run(GoogleCalendarClient c) => c.delete(calendarId, eventId);
+
+  @override
+  CalendarStep get inverse => _RestoreStep(calendarId, eventId);
+}
+
+class _RestoreStep extends CalendarStep {
+  const _RestoreStep(super.calendarId, this.eventId);
+  final String eventId;
+
+  @override
+  Future<void> run(GoogleCalendarClient c) => c.patch(calendarId, eventId, const {'status': 'confirmed'});
+
+  @override
+  CalendarStep get inverse => DeleteStep(calendarId, eventId);
+}
+
+/// Moves an event to the calendar [destination]; its inverse moves it back.
+class MoveStep extends CalendarStep {
+  const MoveStep(super.calendarId, this.eventId, this.destination);
+  final String eventId;
+  final String destination;
+
+  @override
+  Future<void> run(GoogleCalendarClient c) => c.move(calendarId, eventId, destination);
+
+  @override
+  CalendarStep get inverse => MoveStep(destination, eventId, calendarId);
 }
 
 /// A plan [Change] that first writes Google Calendar ([steps], in order).

@@ -629,6 +629,32 @@ void main() {
       await ok('plan_update_node', {'id': bid, 'notes': 'fine to edit'});
     });
 
+    test('the calendar mirror: an event made in the app (or moved to another calendar) comes back as the same node; calendars are listed', () async {
+      final now = DateTime.now().toUtc();
+      String at(int h) => now.add(Duration(hours: h)).toIso8601String();
+      final e = apis.addEvent('Dentist', at(10), at(11));
+      // The app made it: its node has its own id and stores the event id.
+      await db.set('${PlanCollections.nodes}/app1', PlanNode(
+        id: 'app1', kind: NodeKind.event, title: 'Dentist', source: NodeSources.calendar, calendarId: 'primary',
+        eventId: e['id'] as String, startAt: DateTime.parse(at(10)), endAt: DateTime.parse(at(11)), notes: 'x',
+      ).toFields());
+      var r = await ok('calendar_sync');
+      expect(r['created'], 0);
+      expect(await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', e['id'] as String)}'), isNull);
+      expect((await db.get('${PlanCollections.nodes}/app1'))!.data['title'], 'Dentist');
+      // Moved to another calendar in the app: the node says so; the mirror keeps it.
+      apis.addEvent('Other', at(40), at(41), calendarId: 'work');
+      final moved = apis.calendars['primary']!.remove(e['id'])!;
+      apis.calendars['work']![e['id'] as String] = moved;
+      await db.set('${PlanCollections.nodes}/app1', {'calendarId': 'work'}, mask: ['calendarId']);
+      r = await ok('calendar_sync');
+      expect((r['created'], r['deleted'], r['dropped']), (1, 0, 0)); // only "Other" is new
+      expect((await db.get('${PlanCollections.nodes}/app1'))!.data['calendarId'], 'work');
+      final list = ((await db.get(CalendarMirror.statusPath))!.data['calendarList'] as List).cast<Map>();
+      expect(list.map((c) => (c['id'], c['primary'], c['writable'])).toSet(), {('primary', true, true), ('work', false, true)});
+      expect(list.first['color'], startsWith('#'));
+    });
+
     test('updating a node: done unblocks its dependants; times are validated', () async {
       await ok('plan_update_node', {'id': 'fly', 'status': 'done'});
       final next = (await ok('plan_next_actions'))['list'] as List;

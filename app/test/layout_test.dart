@@ -181,4 +181,20 @@ void main() {
       }
     });
   });
+
+  test('the legend hides a calendar\'s events on that timescale (before packing)', () {
+    final d = DateTime(2026, 12, 2, 9);
+    PlanNode ev(String id, String cal) => PlanNode(id: id, kind: NodeKind.event, title: id, source: NodeSources.calendar,
+        calendarId: cal, eventId: id, startAt: d, endAt: d.add(const Duration(hours: 1)));
+    final nodes = {for (final n in [ev('w', 'work'), ev('h', 'home'), PlanNode(id: 't', kind: NodeKind.task, title: 't', startAt: d, endAt: d.add(const Duration(hours: 1)))]) n.id: n};
+    const shown = PlanCanvas(id: 'c', name: 'S', kind: CanvasKind.timescale);
+    final hid = shown.copyWith(hiddenCalendars: ['work']);
+    for (final vertical in [false, true]) {
+      expect(CanvasLayout.of(data: PlanData(nodes: nodes, canvases: {'c': shown}), canvas: shown, pxPerHour: 60, vertical: vertical).boxes.keys.toSet(), {'w', 'h', 't'});
+      final l = CanvasLayout.of(data: PlanData(nodes: nodes, canvases: {'c': hid}), canvas: hid, pxPerHour: 60, vertical: vertical);
+      expect(l.boxes.keys.toSet(), {'h', 't'}, reason: 'vertical $vertical');
+    }
+    expect(PlanCanvas.fromFields('c', hid.toFields()).hiddenCalendars, ['work']);
+    expect(shown.toFields().containsKey('hiddenCalendars'), isFalse); // additive: absent until used
+  });
 }

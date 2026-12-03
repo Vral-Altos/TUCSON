@@ -290,6 +290,10 @@ abstract class PlanCanvas with _$PlanCanvas {
     /// Timescale only: time runs down the screen (short items on the left,
     /// all-day and longer ones on the right) instead of across it.
     @Default(false) bool vertical,
+
+    /// Timescale only: calendars (ids) whose events are hidden here (the
+    /// legend's toggles).
+    @Default(<String>[]) List<String> hiddenCalendars,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanCanvas;
@@ -304,6 +308,7 @@ abstract class PlanCanvas with _$PlanCanvas {
     'pxPerHour': pxPerHour,
     'showAllTimed': showAllTimed,
     'vertical': vertical,
+    if (hiddenCalendars.isNotEmpty) 'hiddenCalendars': hiddenCalendars,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -319,6 +324,7 @@ abstract class PlanCanvas with _$PlanCanvas {
     pxPerHour: _num(f['pxPerHour'], 60),
     showAllTimed: f['showAllTimed'] is bool ? f['showAllTimed'] as bool : true,
     vertical: f['vertical'] == true,
+    hiddenCalendars: [for (final c in (f['hiddenCalendars'] is List ? f['hiddenCalendars'] as List : const [])) if (c is String) c],
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );

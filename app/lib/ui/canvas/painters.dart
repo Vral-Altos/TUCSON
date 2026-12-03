@@ -472,8 +472,7 @@ class StickyLabelsPainter extends CustomPainter {
       final n = nodes[b.id];
       if (n == null) continue;
       final o = NodeCard.opacityOf(n, NodeFlags.of(n.id, analysis));
-      final hue = nodeHue(n);
-      final fill = Color.lerp(VaColors.canvas, NodeCard.barFill(hue), o)!;
+      final fill = Color.lerp(VaColors.canvas, NodeCard.scheduleFill(n), o)!;
       final ink = Color.lerp(VaColors.canvas, VaColors.text, o)!;
       final muted = Color.lerp(VaColors.canvas, VaColors.muted, o)!;
       // Whole steps, so a slow pan reuses laid-out text.
@@ -502,8 +501,7 @@ class StickyLabelsPainter extends CustomPainter {
       final n = nodes[b.id];
       if (n == null) continue;
       final o = NodeCard.opacityOf(n, NodeFlags.of(n.id, analysis));
-      final hue = nodeHue(n);
-      final fill = Color.lerp(VaColors.canvas, NodeCard.barFill(hue), o)!;
+      final fill = Color.lerp(VaColors.canvas, NodeCard.scheduleFill(n), o)!;
       final ink = Color.lerp(VaColors.canvas, VaColors.text, o)!;
       final muted = Color.lerp(VaColors.canvas, VaColors.muted, o)!;
       final room = ((r.width - _inset - 6) / 8).floorToDouble() * 8;

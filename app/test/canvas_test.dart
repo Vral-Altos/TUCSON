@@ -8,6 +8,7 @@ import 'package:plan_core/plan_core.dart';
 import 'package:tucson_app/data/providers.dart';
 import 'package:tucson_app/ui/app.dart';
 import 'package:tucson_app/ui/canvas/node_card.dart';
+import 'package:tucson_app/ui/theme.dart' show kindColor;
 import 'package:tucson_app/ui/overlays/chat.dart';
 import 'package:tucson_app/ui/workspace.dart';
 import 'package:ui_mesh/ui_mesh.dart';
@@ -477,6 +478,43 @@ void main() {
       expect(card.node.color, '#16a765');
       final stripe = tester.widgetList<ColoredBox>(find.descendant(of: find.byType(NodeCard), matching: find.byType(ColoredBox)));
       expect(stripe.map((b) => b.color), contains(const Color(0xFF16A765)));
+      await unmount(tester);
+    });
+
+    testWidgets('the schedule colours by calendar: an event takes its calendar\'s fill, a task sits on a neutral surface; Flow keeps kind colours', (tester) async {
+      await pumpWorkspace(tester, seed: (db) async {
+        await seed('e1')(db);
+        await db.collection(PlanCollections.nodes).doc('t1').set(PlanNode(
+          id: 't1', kind: NodeKind.task, title: 'Write', startAt: start.add(const Duration(hours: 2)), endAt: start.add(const Duration(hours: 3)),
+        ).toFields());
+      });
+      await tester.pump(const Duration(milliseconds: 500));
+      BoxDecoration deco(String title) => tester.widgetList<Container>(find.descendant(
+          of: find.ancestor(of: find.text(title), matching: find.byType(NodeCard)).first, matching: find.byType(Container)))
+          .map((c) => c.decoration).whereType<BoxDecoration>().first;
+      expect(deco('Standup').color, NodeCard.barFill(const Color(0xFF16A765)));
+      expect(deco('Write').color, VaColors.panel);
+      expect((deco('Write').border as Border).top.color.withValues(alpha: 1), kindColor(NodeKind.task));
+      final card = tester.widget<NodeCard>(find.ancestor(of: find.text('Write'), matching: find.byType(NodeCard)).first);
+      expect(card.schedule, isTrue);
+      await unmount(tester);
+    });
+
+    testWidgets('the legend lists the calendars; clicking one hides its events on this timescale (saved, undoable)', (tester) async {
+      final db = await pumpWorkspace(tester, seed: seed('e1'));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Standup'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('calendar-legend')));
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('legend-primary')));
+      await settle(tester);
+      expect((await docs(db, PlanCollections.canvases)).single['hiddenCalendars'], ['primary']);
+      expect(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)), findsNothing);
+      expect(find.text('Calendars · 1 hidden'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('legend-primary')));
+      await settle(tester);
+      expect((await docs(db, PlanCollections.canvases)).single.containsKey('hiddenCalendars'), isFalse);
+      expect(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)), findsWidgets);
       await unmount(tester);
     });
 

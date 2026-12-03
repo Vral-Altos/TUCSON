@@ -64,6 +64,14 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
   the calendar used last, at first the primary one. An event removed from the
   calendar is dropped (kept, struck through) when you added anything to it,
   else deleted. The status bar shows how fresh the mirror is.
+- **Colour by calendar.** On the timescale (both orientations) an Event
+  in a calendar is filled with its colour in Google Calendar (the event's
+  own colour first, as Google shows it); every other node, and Events with
+  no calendar, sit on a neutral surface with their kind's colour as outline
+  and icon. Flow keeps kind colours. **Calendars** in the status bar is the
+  legend: one row per calendar with its colour and event count; clicking one
+  hides or shows its events on this timescale (saved with the canvas as
+  `hiddenCalendars`, undoable).
 - **Editing an Event edits Google Calendar.** Creating it, its title, its
   times (drag, resize, inspector), its calendar (Events: move; None deletes
   it there and keeps a plan-only event) and deleting it write Calendar API v3
@@ -143,7 +151,7 @@ Platform Firestore (`platform`), owner-only client rules in
 |---|---|
 | `tucson_plan_nodes` | kind, title, notes, status, priority, startAt, endAt, dueAt |
 | `tucson_plan_links` | from, to, kind, condition, outcome |
-| `tucson_plan_canvases` | name, kind, order, view (x, y, scale, pxPerHour), showAllTimed |
+| `tucson_plan_canvases` | name, kind, order, view (x, y, scale, pxPerHour), showAllTimed, vertical, hiddenCalendars |
 | `tucson_plan_placements` | `<canvasId>__<nodeId>`: x, y (timescale x is a time in ms), w, h (a resized card) |
 | `tucson_plan_changes` | TUCSON's edits: summary, reason, writes (before/after), revertedAt |
 | `tucson_plan_sync/calendar` | the calendar mirror's last run |

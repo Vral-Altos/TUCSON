@@ -51,16 +51,22 @@ class NodeFlags {
 /// A node as drawn on a canvas: a card (Flow, or untimed on the timescale),
 /// a bar spanning its time, or a milestone's diamond.
 class NodeCard extends StatelessWidget {
-  const NodeCard({super.key, required this.node, required this.flags, required this.shape, required this.size});
+  const NodeCard({super.key, required this.node, required this.flags, required this.shape, required this.size, this.schedule = false});
 
   final PlanNode node;
   final NodeFlags flags;
   final NodeShape shape;
   final Size size;
 
+  /// On a timescale: coloured by calendar ([calendarColoured]); on Flow,
+  /// by kind.
+  final bool schedule;
+
+  bool get _neutral => schedule && !calendarColoured(node);
+
   @override
   Widget build(BuildContext context) {
-    final hue = nodeHue(node);
+    final hue = schedule ? nodeHue(node) : kindColor(node.kind);
     final opacity = opacityOf(node, flags);
     final child = switch (shape) {
       NodeShape.point => _point(hue),
@@ -77,6 +83,9 @@ class NodeCard extends StatelessWidget {
 
   /// A bar's (opaque) fill.
   static Color barFill(Color hue) => Color.alphaBlend(hue.withValues(alpha: 0.2), VaColors.panel);
+
+  /// A timed node's fill on the schedule: its calendar's tint, else neutral.
+  static Color scheduleFill(PlanNode n) => calendarColoured(n) ? barFill(nodeHue(n)) : VaColors.panel;
 
   TextStyle _title(double size, {FontWeight weight = FontWeight.w600}) => TextStyle(
     fontSize: size,
@@ -210,12 +219,12 @@ class NodeCard extends StatelessWidget {
     final w = size.width;
     final label = node.title.isEmpty ? 'Untitled' : node.title;
     final dashed = flags.contingent && !flags.offPath;
-    final icon = node.status == NodeStatus.done || flags.blocked || node.isFromCalendar;
+    final icon = node.status == NodeStatus.done || flags.blocked || node.isFromCalendar || _neutral;
     final bar = Container(
       decoration: BoxDecoration(
-        color: barFill(hue),
+        color: _neutral ? VaColors.panel : barFill(hue),
         borderRadius: BorderRadius.circular(w < 14 ? 2 : 7),
-        border: dashed || w < 8 ? null : Border.all(color: hue.withValues(alpha: flags.overdue ? 0 : 0.45)),
+        border: dashed || w < 8 ? null : Border.all(color: hue.withValues(alpha: flags.overdue ? 0 : (_neutral ? 0.8 : 0.45))),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -266,9 +275,9 @@ class NodeCard extends StatelessWidget {
     final dashed = flags.contingent && !flags.offPath;
     final pill = Container(
       decoration: BoxDecoration(
-        color: Color.alphaBlend(hue.withValues(alpha: 0.16), VaColors.panel),
+        color: _neutral ? VaColors.panel : Color.alphaBlend(hue.withValues(alpha: 0.16), VaColors.panel),
         borderRadius: BorderRadius.circular(barHeight / 2),
-        border: dashed ? null : Border.all(color: hue.withValues(alpha: flags.overdue ? 0 : 0.45)),
+        border: dashed ? null : Border.all(color: hue.withValues(alpha: flags.overdue ? 0 : (_neutral ? 0.8 : 0.45))),
       ),
       clipBehavior: Clip.antiAlias,
       padding: const EdgeInsets.only(left: pointInset),

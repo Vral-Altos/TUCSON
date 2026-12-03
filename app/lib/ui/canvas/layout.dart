@@ -219,7 +219,10 @@ class CanvasLayout {
     // Culled ones are left out before packing, so rows compact.
     final extreme = pxPerHour < lodExtremePxPerHour;
     Set<String>? nextOfProject;
+    final hidden = canvas.kind == CanvasKind.timescale ? canvas.hiddenCalendars.toSet() : const <String>{};
     bool drawn(PlanNode n) {
+      // The legend hides a calendar's events on this timescale.
+      if (hidden.isNotEmpty && n.isFromCalendar && hidden.contains(n.calendarId)) return false;
       if (lod == null || canvas.kind != CanvasKind.timescale || !n.isTimed) return true;
       if (n.kind.isPoint || n.endAt == null) {
         if (!extreme) return true;

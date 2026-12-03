@@ -1471,7 +1471,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final key = (node, flags, box.shape, box.rect.size);
     final cached = _cards[node.id];
     if (cached != null && cached.$1 == key) return cached.$2;
-    final w = NodeCard(key: ValueKey(node.id), node: node, flags: flags, shape: box.shape, size: box.rect.size);
+    final w = NodeCard(key: ValueKey(node.id), node: node, flags: flags, shape: box.shape, size: box.rect.size, schedule: isTimescale);
     _cards[node.id] = (key, w);
     return w;
   }

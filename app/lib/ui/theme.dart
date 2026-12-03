@@ -22,6 +22,11 @@ Color kindColor(NodeKind k) => switch (k) {
 /// Calendar (its own, else its calendar's), otherwise its kind's.
 Color nodeHue(PlanNode n) => calendarColor(n.color) ?? kindColor(n.kind);
 
+/// On the schedule, an Event in a calendar is filled with its calendar's
+/// colour (its own colour first, as Google shows it); everything else sits on
+/// a neutral surface with its kind's colour as outline and icon.
+bool calendarColoured(PlanNode n) => n.isFromCalendar && calendarColor(n.color) != null;
+
 /// `#rrggbb` → a colour, or null.
 Color? calendarColor(String? hex) {
   if (hex == null || !RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(hex)) return null;

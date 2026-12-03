@@ -221,6 +221,7 @@ class StatusBar extends ConsumerWidget {
           ]),
         ),
         ..._calendar(ref, style),
+        const CalendarLegend(),
         if (_recentAgentChanges(ref) case final n when n > 0) ...[
           const SizedBox(width: 8),
           link('TUCSON: $n change${n == 1 ? '' : 's'}', VaColors.accentText, onTucson),
@@ -232,6 +233,71 @@ class StatusBar extends ConsumerWidget {
         const SizedBox(width: 4),
         link('?', VaColors.muted, onHelp),
       ]),
+    );
+  }
+}
+
+/// The calendars on this timescale, each with its colour: clicking one hides
+/// or shows its events here (saved with the canvas). Only on a timescale.
+class CalendarLegend extends ConsumerWidget {
+  const CalendarLegend({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final data = ref.watch(planProvider);
+    final canvas = data.canvases[ref.watch(activeCanvasProvider)];
+    if (canvas == null || canvas.kind != CanvasKind.timescale) return const SizedBox.shrink();
+    final counts = <String, int>{};
+    for (final n in data.nodes.values) {
+      if (n.isFromCalendar && n.calendarId != null) counts[n.calendarId!] = (counts[n.calendarId!] ?? 0) + 1;
+    }
+    final calendars = [for (final c in ref.watch(calendarsProvider)) if (counts.containsKey(c.id) || c.primary) c];
+    if (calendars.isEmpty) return const SizedBox.shrink();
+    final hidden = canvas.hiddenCalendars.toSet();
+    void toggle(String id) {
+      final next = hidden.contains(id) ? (hidden.toSet()..remove(id)) : (hidden.toSet()..add(id));
+      final name = calendars.firstWhere((c) => c.id == id).name;
+      ref.read(historyProvider.notifier).apply(ref.read(editsProvider).updateCanvas(canvas.copyWith(hiddenCalendars: next.toList()..sort()),
+          label: '${hidden.contains(id) ? 'Show' : 'Hide'} $name'));
+    }
+
+    final style = TextStyle(fontSize: 12, color: VaColors.muted, fontWeight: FontWeight.w600);
+    return Padding(
+      padding: const EdgeInsets.only(left: 8),
+      child: MenuAnchor(
+        style: MenuStyle(backgroundColor: WidgetStatePropertyAll(VaColors.panel)),
+        menuChildren: [
+          for (final c in calendars)
+            MenuItemButton(
+              key: ValueKey('legend-${c.id}'),
+              closeOnActivate: false,
+              onPressed: () => toggle(c.id),
+              leadingIcon: Icon(hidden.contains(c.id) ? Icons.circle_outlined : Icons.circle, size: 12,
+                  color: calendarColor(c.color) ?? VaColors.faint),
+              trailingIcon: Text('${counts[c.id] ?? 0}', style: TextStyle(fontSize: 12, color: VaColors.faint)),
+              child: Text(c.name,
+                  style: TextStyle(fontSize: 13, color: hidden.contains(c.id) ? VaColors.faint : VaColors.text,
+                      decoration: hidden.contains(c.id) ? TextDecoration.lineThrough : null)),
+            ),
+        ],
+        builder: (context, menu, _) => InkWell(
+          key: const ValueKey('calendar-legend'),
+          onTap: () => menu.isOpen ? menu.close() : menu.open(),
+          borderRadius: BorderRadius.circular(5),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              for (final c in calendars.where((c) => !hidden.contains(c.id)).take(6))
+                Padding(
+                  padding: const EdgeInsets.only(right: 3),
+                  child: Icon(Icons.circle, size: 8, color: calendarColor(c.color) ?? VaColors.faint),
+                ),
+              const SizedBox(width: 3),
+              Text(hidden.isEmpty ? 'Calendars' : 'Calendars · ${hidden.length} hidden', style: style),
+            ]),
+          ),
+        ),
+      ),
     );
   }
 }

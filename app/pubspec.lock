@@ -666,6 +666,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.28.0"
+  service_mesh:
+    dependency: transitive
+    description:
+      path: "../../../meshes/service_mesh"
+      relative: true
+    source: path
+    version: "0.1.0"
   shelf:
     dependency: transitive
     description:

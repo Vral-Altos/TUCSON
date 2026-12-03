@@ -218,6 +218,117 @@ void main() {
     await unmount(tester);
   });
 
+  group('phone (390×844): Events', () {
+    final now = DateTime.now();
+    final t = DateTime(now.year, now.month, now.day, now.hour).add(const Duration(hours: 1));
+    FakeCalendar calendar() => FakeCalendar()..add('1', t, t.add(const Duration(hours: 1)), extra: {'summary': 'Standup'});
+    Future<void> Function(FakeFirebaseFirestore) seed() => (db) async {
+      await db.collection(PlanCollections.canvases).doc('t')
+          .set(const PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale, pxPerHour: 60, showAllTimed: true).toFields());
+      await db.collection(PlanCollections.nodes).doc('gcal_x_1').set(PlanNode(
+        id: 'gcal_x_1', kind: NodeKind.event, title: 'Standup', source: NodeSources.calendar, calendarId: 'primary',
+        eventId: '1', startAt: t, endAt: t.add(const Duration(hours: 1)),
+      ).toFields());
+    };
+    Future<void> wait(WidgetTester tester, [int n = 12]) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+    Future<FakeFirebaseFirestore> phone(WidgetTester tester, FakeCalendar cal) async {
+      final db = await pumpWorkspace(tester, size: const Size(390, 844), seed: seed(), calendar: cal);
+      await tester.pump(const Duration(milliseconds: 600)); // it frames itself
+      return db;
+    }
+    DateTime at(Map<String, dynamic> n, String f) => (n[f] as dynamic).toDate() as DateTime;
+    Future<void> hold(WidgetTester tester, Offset from, Offset by) async {
+      final g = await tester.startGesture(from, kind: PointerDeviceKind.touch);
+      await tester.pump(const Duration(milliseconds: 700)); // a long press
+      for (var i = 1; i <= 8; i++) {
+        await g.moveTo(from + by * (i / 8));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await wait(tester);
+    }
+
+    testWidgets('tap an Event: the sheet edits its title (in Google Calendar too)', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      expect(find.text('Hold, then drag to add or move an event'), findsOneWidget);
+      await tester.tap(find.text('Standup'));
+      await wait(tester);
+      expect(find.byKey(const ValueKey('phone-event-sheet')), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('event-title')), 'Daily sync');
+      await tester.tap(find.byKey(const ValueKey('event-save')));
+      await wait(tester);
+      expect(find.byKey(const ValueKey('phone-event-sheet')), findsNothing);
+      expect(cal.events['primary']!['1']!['summary'], 'Daily sync');
+      expect((await docs(db, PlanCollections.nodes)).single['title'], 'Daily sync');
+      await unmount(tester);
+    });
+
+    testWidgets('delete from the sheet, then Undo on the snackbar: back in both', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      await tester.tap(find.text('Standup'));
+      await wait(tester);
+      await tester.tap(find.byKey(const ValueKey('event-delete')));
+      await wait(tester);
+      expect(await docs(db, PlanCollections.nodes), isEmpty);
+      expect(cal.events['primary']!['1']!['status'], 'cancelled');
+      await tester.tap(find.text('Undo'));
+      await wait(tester);
+      expect(cal.events['primary']!['1']!['status'], 'confirmed');
+      expect((await docs(db, PlanCollections.nodes)).single['title'], 'Standup');
+      await unmount(tester);
+    });
+
+    testWidgets('+ makes an Event at the next half hour, in the primary calendar', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      await tester.tap(find.byKey(const ValueKey('phone-add-event')));
+      await wait(tester);
+      await tester.enterText(find.byKey(const ValueKey('event-title')), 'Swim');
+      await tester.tap(find.byKey(const ValueKey('event-save')));
+      await wait(tester);
+      final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Swim');
+      final start = at(n, 'startAt');
+      expect((n['kind'], n['calendarId'], start.minute % 30, at(n, 'endAt').difference(start)), ('event', 'primary', 0, const Duration(hours: 1)));
+      expect(cal.events['primary']![n['eventId']]!['summary'], 'Swim');
+      await unmount(tester);
+    });
+
+    testWidgets('hold on empty time, then drag: a new Event over that range', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      final bar = tester.getRect(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)).first);
+      await hold(tester, Offset(bar.left + 4, bar.bottom + 150), const Offset(60, 0)); // an hour along, below the bar
+      expect(find.byKey(const ValueKey('phone-event-sheet')), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('event-title')), 'Run');
+      await tester.tap(find.byKey(const ValueKey('event-save')));
+      await wait(tester);
+      final n = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Run');
+      expect(n['kind'], 'event');
+      expect(at(n, 'endAt').isAfter(at(n, 'startAt')), isTrue);
+      expect(cal.events['primary']![n['eventId']]!['summary'], 'Run');
+      await unmount(tester);
+    });
+
+    testWidgets('hold an Event, then drag: it moves (in Google Calendar too)', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      final bar = tester.getRect(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)).first);
+      final pxPerHour = bar.width; // a 1 h bar
+      await hold(tester, bar.center, Offset(pxPerHour * 2, 0));
+      final n = (await docs(db, PlanCollections.nodes)).single;
+      expect(at(n, 'startAt'), t.add(const Duration(hours: 2)));
+      expect(cal.writes.where((w) => w.startsWith('PATCH')), isNotEmpty);
+      expect(find.byKey(const ValueKey('phone-event-sheet')), findsNothing);
+      await unmount(tester);
+    });
+  });
+
   testWidgets('a calendar event: renaming and deleting it write Google Calendar (⌘Z undoes both); the inspector shows its calendar', (tester) async {
     final t = DateTime(2026, 11, 19, 9);
     final cal = FakeCalendar()..add('1', t, t.add(const Duration(minutes: 30)), extra: {'summary': 'Standup'});

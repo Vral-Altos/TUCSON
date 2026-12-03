@@ -13,6 +13,7 @@ import 'overlays/chrome.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
 import 'overlays/uso.dart';
+import 'phone/event_sheet.dart';
 import 'theme.dart';
 
 /// Below this width TUCSON is read-only (a phone).
@@ -305,10 +306,38 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   }
 }
 
-/// A phone: the same canvases, read-only. Pan, pinch, tap for details.
-class PhoneWorkspace extends ConsumerWidget {
+/// A phone: the same canvases. Pan, pinch, tap for details; Events can be
+/// made (long-press then drag on empty time, or +), edited (tap), moved
+/// (long-press then drag) and deleted; everything else is read-only.
+class PhoneWorkspace extends ConsumerStatefulWidget {
   const PhoneWorkspace({super.key, required this.canvas});
   final PlanCanvas canvas;
+
+  @override
+  ConsumerState<PhoneWorkspace> createState() => _PhoneWorkspaceState();
+}
+
+class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
+  final _canvasKeys = <String, GlobalKey<PlanCanvasState>>{};
+  PlanCanvas get canvas => widget.canvas;
+
+  void _tap(BuildContext context, String id) {
+    final n = ref.read(planProvider).nodes[id];
+    if (n != null && n.kind == NodeKind.event && n.isTimed) {
+      PhoneEventSheet.show(context, node: n, canvas: canvas);
+    } else {
+      _details(context);
+    }
+  }
+
+  /// + : a new Event at the next half hour in view (now, if now is in view).
+  void _add(BuildContext context) {
+    final (from, to) = _canvasKeys[canvas.id]?.currentState?.visibleTimes() ?? (DateTime.now(), DateTime.now().add(const Duration(days: 1)));
+    final now = DateTime.now();
+    var t = now.isAfter(from) && now.isBefore(to) ? now : from;
+    t = DateTime(t.year, t.month, t.day, t.hour, t.minute < 30 ? 30 : 60);
+    PhoneEventSheet.show(context, start: t, end: t.add(const Duration(hours: 1)), canvas: canvas);
+  }
 
   void _details(BuildContext context) => showModalBottomSheet<void>(
     context: context,
@@ -328,7 +357,7 @@ class PhoneWorkspace extends ConsumerWidget {
     ),
   );
 
-  void _next(BuildContext context, WidgetRef ref) {
+  void _next(BuildContext context) {
     final data = ref.read(planProvider);
     final a = ref.read(analysisProvider);
     final next = a.nextActions(data);
@@ -363,16 +392,24 @@ class PhoneWorkspace extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final data = ref.watch(planProvider);
     final canvases = data.orderedCanvases;
+    final timescale = canvas.kind == CanvasKind.timescale;
     return Scaffold(
       body: SafeArea(
         child: Stack(
           children: [
             Positioned.fill(
               top: 52,
-              child: PlanCanvasView(key: ValueKey('phone-${canvas.id}'), canvas: canvas, readOnly: true, onNodeTap: (_) => _details(context)),
+              child: PlanCanvasView(
+                key: _canvasKeys.putIfAbsent(canvas.id, GlobalKey<PlanCanvasState>.new),
+                canvas: canvas,
+                readOnly: true,
+                phoneEvents: true,
+                onNodeTap: (id) => _tap(context, id),
+                onCreateRange: (start, end, laneY) => PhoneEventSheet.show(context, start: start, end: end, canvas: canvas, laneY: laneY),
+              ),
             ),
             Positioned(
               left: 0,
@@ -398,7 +435,7 @@ class PhoneWorkspace extends ConsumerWidget {
                     ),
                   ),
                   TextButton.icon(
-                    onPressed: () => _next(context, ref),
+                    onPressed: () => _next(context),
                     icon: const Icon(Icons.bolt_rounded, size: 18),
                     label: const Text('Next'),
                   ),
@@ -411,9 +448,21 @@ class PhoneWorkspace extends ConsumerWidget {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: vaOverlayDecoration(radius: 8),
-                child: Text('Read-only on a phone', style: TextStyle(fontSize: 12, color: VaColors.muted)),
+                child: Text(timescale ? 'Hold, then drag to add or move an event' : 'Read-only on a phone',
+                    style: TextStyle(fontSize: 12, color: VaColors.muted)),
               ),
             ),
+            if (timescale)
+              Positioned(
+                right: 16,
+                bottom: 52,
+                child: FloatingActionButton(
+                  key: const ValueKey('phone-add-event'),
+                  tooltip: 'New event',
+                  onPressed: () => _add(context),
+                  child: const Icon(Icons.add_rounded),
+                ),
+              ),
           ],
         ),
       ),

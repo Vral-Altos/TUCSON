@@ -26,13 +26,20 @@ import 'view.dart';
 /// visible ones with the view transform. Panning and zooming rebuild nothing.
 /// Hit-testing is done here against the layout, not by the widgets.
 class PlanCanvasView extends ConsumerStatefulWidget {
-  const PlanCanvasView({super.key, required this.canvas, this.readOnly = false, this.onNodeTap});
+  const PlanCanvasView({super.key, required this.canvas, this.readOnly = false, this.onNodeTap, this.phoneEvents = false, this.onCreateRange});
 
   final PlanCanvas canvas;
 
-  /// Phone: pan, pinch and tap only.
+  /// Phone: pan, pinch and tap only (but see [phoneEvents]).
   final bool readOnly;
   final void Function(String nodeId)? onNodeTap;
+
+  /// Phone, timescale: Events can still be made and moved. A long press on
+  /// empty time, then a drag, sweeps a range ([onCreateRange] opens the
+  /// event sheet); a long press on an Event, then a drag, moves it (Google
+  /// Calendar first, as on the desktop).
+  final bool phoneEvents;
+  final void Function(DateTime start, DateTime end, double laneY)? onCreateRange;
 
   @override
   ConsumerState<PlanCanvasView> createState() => PlanCanvasState();
@@ -340,6 +347,13 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     }
     final f = view.framing(r.inflate(isTimescale ? 40 : 0));
     _animateTo(f.pan + (isTimescale && !isVertical ? Offset(0, RulerPainter.height / 2) : Offset.zero), f.scale);
+  }
+
+  /// The times at the start and end of the view (timescale).
+  (DateTime, DateTime) visibleTimes() {
+    final a = view.toWorld(isVertical ? const Offset(0, RulerPainter.height) : Offset.zero);
+    final b = view.toWorld(Offset(view.size.width, view.size.height));
+    return (view.timeAtWorld(a), view.timeAtWorld(b));
   }
 
   void flyTo(String nodeId) {
@@ -1750,8 +1764,88 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   Offset _gestureFocal = Offset.zero;
   double _gestureScale = 1;
 
+  /// A long press on an Event on a phone, then a drag: its new times.
+  ({String id, PlanNode node, Offset startWorld})? _phoneMove;
+
+  bool get _phoneEditable => widget.phoneEvents && isTimescale;
+
+  void _phoneLongPressStart(LongPressStartDetails d) {
+    final world = view.toWorld(d.localPosition);
+    final hit = layout.value.hit(world, slop: 8);
+    final n = hit == null ? null : _data.nodes[hit.id];
+    if (n != null) {
+      if (n.kind != NodeKind.event || !n.isTimed || n.status == NodeStatus.dropped) return;
+      HapticFeedback.selectionClick();
+      ref.read(selectionProvider.notifier).nodes({n.id});
+      _phoneMove = (id: n.id, node: n, startWorld: world);
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final r = _RangeDrag(world, d.localPosition, event: true, armed: true);
+    _drag = r;
+    _sweepRange(r, world);
+  }
+
+  void _phoneLongPressMove(LongPressMoveUpdateDetails d) {
+    final world = view.toWorld(d.localPosition);
+    if (_drag case final _RangeDrag r) {
+      _sweepRange(r, world);
+      return;
+    }
+    final m = _phoneMove;
+    if (m == null) return;
+    final along = isVertical ? world.dy - m.startWorld.dy : world.dx - m.startWorld.dx;
+    final n = m.node;
+    final start = TimeScale.snap(n.startAt!.add(Duration(milliseconds: (along / view.pxPerHour * 3600000).round())), view.time.snapStep);
+    final moved = n.copyWith(startAt: start, endAt: n.endAt?.add(start.difference(n.startAt!)));
+    final p = _data.placements[placementId(widget.canvas.id, n.id)];
+    rulerHighlight.value = (moved.startAt!, moved.endAt);
+    _setOverrides({
+      if (p != null && !isVertical) p.id: p.copyWith(x: start.millisecondsSinceEpoch.toDouble()),
+    }, {if (start != n.startAt) n.id: moved}, sizes: true);
+  }
+
+  void _phoneLongPressEnd(LongPressEndDetails d) {
+    rulerHighlight.value = null;
+    if (_drag case final _RangeDrag r) {
+      _drag = null;
+      interaction.value = const InteractionState();
+      if (r.range != null) widget.onCreateRange?.call(r.range!.$1, r.range!.$2, isVertical ? 0 : r.laneY);
+      return;
+    }
+    final m = _phoneMove;
+    _phoneMove = null;
+    if (m == null) return;
+    final moved = _nodeOverrides[m.id];
+    if (moved == null) {
+      _setOverrides(const {}, const {}, sizes: true);
+      return;
+    }
+    final plain = ref.read(editsProvider).move(placements: _placementOverrides.values, nodes: [moved], label: 'Move');
+    if (m.node.isFromCalendar) {
+      // A repeating event's own instance only, as ⌘ does on the desktop.
+      _writeCalendar({m.node: (moved.startAt!, moved.endAt)}, RecurrenceScope.thisEvent, plain, 'Move');
+    } else {
+      _apply(plain);
+      _releaseOverridesAfterWrite();
+    }
+  }
+
   Widget _readOnlyGestures(Widget child) => GestureDetector(
     behavior: HitTestBehavior.opaque,
+    onLongPressStart: _phoneEditable ? _phoneLongPressStart : null,
+    onLongPressMoveUpdate: _phoneEditable ? _phoneLongPressMove : null,
+    onLongPressEnd: _phoneEditable ? _phoneLongPressEnd : null,
+    onLongPressCancel: _phoneEditable
+        ? () {
+            if (_drag == null && _phoneMove == null) return; // a tap or a pan: nothing began
+            _drag = null;
+            _phoneMove = null;
+            rulerHighlight.value = null;
+            interaction.value = const InteractionState();
+            _setOverrides(const {}, const {}, sizes: true);
+          }
+        : null,
     onScaleStart: (d) {
       _gestureFocal = d.localFocalPoint;
       _gestureScale = 1;

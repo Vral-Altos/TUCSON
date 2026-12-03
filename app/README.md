@@ -5,8 +5,13 @@ in `vral-altos`): **https://tucson.vraltos.dev** (also https://va-tucson.web.app
 It grew out of LH2 (`Repositories/LH2_old`): its spec, kinds and branch model,
 rebuilt from scratch on a custom canvas engine.
 
-One fullscreen canvas, a few overlays, nothing else. Desktop edits; below
-700 px wide (a phone) it is read-only: pan, pinch, tap for details, Next.
+One fullscreen canvas, a few overlays, nothing else. Desktop edits everything.
+Below 700 px wide (a phone) you pan, pinch, tap for details and see Next; on a
+timescale, Events are editable too: hold on empty time, then drag, to make one
+(or tap "+" for the next half hour); tap an Event for a sheet with its title,
+times, all-day and calendar (Save / Delete, with Undo on the snackbar); hold
+an Event, then drag, to move it. They write Google Calendar first, as on the
+desktop. Other kinds stay read-only on a phone.
 
 ## Canvases
 

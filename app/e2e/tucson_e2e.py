@@ -652,7 +652,87 @@ with sync_playwright() as pw:
     page.screenshot(path=f'{OUT}/11_phone.png')
     page.mouse.dblclick(195, 600)
     settle(page)
-    check(len(docs('tucson_plan_nodes')) == count, 'the phone layout creates nothing')
+    check(len(docs('tucson_plan_nodes')) == count, 'a phone on a Flow canvas creates nothing')
+    page.close()
+
+    # ── Phone: Events on the timescale (touch) ──────────────────────────
+    sched_id = next(k for k, c in docs('tucson_plan_canvases').items() if c['name'] == 'Schedule')
+    page = browser.new_page(viewport={'width': 390, 'height': 844}, color_scheme='dark', is_mobile=True, has_touch=True)
+    page.add_init_script(f"localStorage.setItem('tucson.canvas', '{sched_id}')")
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    sign_in(page)
+    settle(page, 1500)
+    page.screenshot(path=f'{OUT}/11b_phone_timescale.png')
+    touch = page.context.new_cdp_session(page)
+
+    def hold_drag(x, y, dx, dy=0):
+        pt = lambda px, py: [{'x': px, 'y': py, 'id': 1}]
+        touch.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': pt(x, y)})
+        page.wait_for_timeout(800)  # a long press
+        for i in range(1, 11):
+            touch.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': pt(x + dx * i / 10, y + dy * i / 10)})
+            page.wait_for_timeout(30)
+        touch.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+        settle(page, 900)
+
+    def node_titled(title):
+        return next((n for n in docs('tucson_plan_nodes').values() if n.get('title') == title), None)
+
+    CAL_WRITES.clear()
+    page.touchscreen.tap(346, 764)  # +
+    settle(page, 900)
+    page.screenshot(path=f'{OUT}/11c_phone_add.png')
+    entry(page, 'Swim')
+    settle(page, 900)
+    swim = node_titled('Swim')
+    check(swim and swim.get('calendarId') == 'primary' and swim['startAt'].minute % 30 == 0
+          and swim['endAt'] - swim['startAt'] == dt.timedelta(hours=1) and any(w.startswith('INSERT') for w in CAL_WRITES),
+          f'phone: + makes a 1 h Event at a half hour, in Google Calendar too (writes {CAL_WRITES})')
+
+    CAL_WRITES.clear()
+    ry = 700
+    hold_drag(60, ry, 120)
+    page.screenshot(path=f'{OUT}/11d_phone_hold_drag.png')
+    entry(page, 'Run')
+    settle(page, 900)
+    run = node_titled('Run')
+    check(run and run['endAt'] > run['startAt'] and any(w.startswith('INSERT') for w in CAL_WRITES),
+          f'phone: hold, then drag on empty time makes an Event over that range (writes {CAL_WRITES})')
+
+    CAL_WRITES.clear()
+    bx, by = 110, 143  # new Events take the first free lane: Run's bar, 12:00–21:00
+    page.touchscreen.tap(bx, by)
+    settle(page, 900)
+    page.screenshot(path=f'{OUT}/11e_phone_sheet.png')
+    page.touchscreen.tap(195, 610)  # the title
+    settle(page, 300)
+    page.keyboard.press('End')
+    entry(page, ' 5k')
+    settle(page, 900)
+    check(node_titled('Run 5k') is not None and any(w.startswith('PATCH') for w in CAL_WRITES),
+          f'phone: tap an Event, rename it in the sheet: saved in Google Calendar too (writes {CAL_WRITES})')
+
+    CAL_WRITES.clear()
+    before = node_titled('Run 5k')
+    hold_drag(bx, by, 20)  # ~1.5 h at this zoom, still clear of the next bar
+    after = node_titled('Run 5k')
+    check(before and after and after['startAt'] > before['startAt'] and any(w.startswith('PATCH') for w in CAL_WRITES),
+          f'phone: hold an Event, then drag: it moves later, in Google Calendar too (writes {CAL_WRITES})')
+
+    CAL_WRITES.clear()
+    page.touchscreen.tap(bx + 20, by)
+    settle(page, 900)
+    page.screenshot(path=f'{OUT}/11f_phone_sheet_again.png')
+    page.touchscreen.tap(60, 814)  # Delete
+    settle(page, 900)
+    page.screenshot(path=f'{OUT}/11g_phone_deleted.png')
+    rid = after['eventId'] if after else None
+    check(node_titled('Run 5k') is None and rid and CAL.get(rid, {}).get('status') == 'cancelled',
+          f'phone: Delete in the sheet removes it from both (writes {CAL_WRITES})')
+    page.touchscreen.tap(335, 799)  # the snackbar's Undo
+    settle(page, 1200)
+    check(node_titled('Run 5k') is not None and CAL.get(rid, {}).get('status') == 'confirmed',
+          f'phone: Undo on the snackbar restores it in both (writes {CAL_WRITES})')
     browser.close()
 
 real = [e for e in errors if 'Cross-Origin-Opener-Policy' not in e and 'status of 400' not in e]

@@ -12,6 +12,7 @@ import 'overlays/chat.dart';
 import 'overlays/chrome.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
+import 'overlays/uso.dart';
 import 'theme.dart';
 
 /// Below this width TUCSON is read-only (a phone).
@@ -128,6 +129,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       _openChat();
       return KeyEventResult.handled;
     }
+    if (e.character == 'o' || e.character == 'O') {
+      ref.read(usoOpenProvider.notifier).toggle();
+      return KeyEventResult.handled;
+    }
     if (e.character == 'i' || e.character == 'I') {
       ref.read(inspectorOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
@@ -156,6 +161,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     return [
       PaletteCommand('Next actions', Icons.bolt_rounded, () => setState(() => _palette = PaletteMode.next), shortcut: '⌘J'),
       PaletteCommand('Chat with TUCSON', Icons.forum_outlined, _openChat, shortcut: 'C'),
+      PaletteCommand('Standing Order', Icons.format_list_numbered_rounded, () => ref.read(usoOpenProvider.notifier).toggle(), shortcut: 'O'),
       PaletteCommand("TUCSON's changes", Icons.auto_awesome_rounded, () => setState(() => _palette = PaletteMode.tucson)),
       PaletteCommand('New node here', Icons.add_rounded, () => _canvas?.quickCreate(), shortcut: 'N'),
       PaletteCommand('New Flow canvas', Icons.account_tree_outlined, () => _newCanvas(CanvasKind.flow)),
@@ -208,6 +214,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       final sel = ref.watch(selectionProvider);
       final inspectorOpen = ref.watch(inspectorOpenProvider) && !ref.watch(editingProvider);
       final chatOpen = ref.watch(chatOpenProvider);
+      final usoOpen = ref.watch(usoOpenProvider);
       const chatWidth = 400.0;
       final top = canvas.kind == CanvasKind.timescale ? RulerPainter.height + 10 : 12.0;
       return Scaffold(
@@ -229,9 +236,20 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     onTucson: () => setState(() => _palette = PaletteMode.tucson),
                     onChat: chatOpen ? _closeChat : _openChat,
                     chatOpen: chatOpen,
+                    onUso: () => ref.read(usoOpenProvider.notifier).toggle(),
                   ),
                 ]),
               ),
+              if (usoOpen)
+                Positioned(
+                  top: top,
+                  left: 12,
+                  child: UsoPanel(
+                    onFocusNode: _focusNode,
+                    onClose: () => ref.read(usoOpenProvider.notifier).set(false),
+                    maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
+                  ),
+                ),
               if (chatOpen)
                 Positioned(
                   right: 12,

@@ -323,4 +323,58 @@ void main() {
       expect(PlanEdits(data, (_) => 'z').deleteNodesAndEvents({id}).writes.single.after, isNull);
     });
   });
+
+  group('USO', () {
+    final now = DateTime(2026, 12, 3, 9);
+    PlanNode n(String id, NodeKind k, {int priority = 0, double? seq, String? area, String? rec, double? pin, DateTime? due, NodeStatus status = NodeStatus.planned}) =>
+        PlanNode(id: id, kind: k, title: id, priority: priority, sequence: seq, area: area, recurrence: rec, pin: pin, dueAt: due, status: status);
+    PlanLink bd(String from, String to) => PlanLink(id: 'b$from$to', from: from, to: to, kind: LinkKind.breakdown);
+    PlanLink dep(String from, String to) => PlanLink(id: 'd$from$to', from: from, to: to, kind: LinkKind.dependency);
+    final data = PlanData(nodes: {
+      for (final x in [
+        n('low', NodeKind.project, priority: 1),
+        n('top', NodeKind.project, priority: 3),
+        n('ms', NodeKind.milestone),
+        n('a', NodeKind.task, seq: 2),
+        n('b', NodeKind.task, seq: 1),
+        n('c', NodeKind.session),
+        n('later', NodeKind.task, due: now.add(const Duration(days: 60))),
+        n('done', NodeKind.task, status: NodeStatus.done),
+        n('x', NodeKind.task),
+        n('inbox', NodeKind.task, area: 'admin'),
+        n('loose', NodeKind.task),
+        n('gym', NodeKind.task, rec: 'daily', area: 'personal'),
+        n('idea', NodeKind.note, pin: 2),
+        n('urgent', NodeKind.task, pin: 1, area: 'admin'),
+      ]) x.id: x,
+    }, links: {
+      for (final l in [bd('top', 'ms'), bd('ms', 'a'), bd('ms', 'b'), bd('top', 'c'), bd('top', 'later'), bd('top', 'done'), bd('low', 'x'), dep('a', 'b')]) l.id: l,
+    });
+
+    test('pinboard, projects by priority with their work in sequence (dependencies first), areas, recurring', () {
+      final u = Uso.of(data, now: now);
+      expect(u.pinboard.map((i) => i.node.id), ['urgent', 'idea']);
+      expect(u.projects.map((p) => p.project.id), ['top', 'low']);
+      // b has sequence 1 but waits for a: a goes first. The session follows; far-off and done work is left out.
+      expect(u.projects.first.tasks.map((i) => i.node.id), ['a', 'b', 'c']);
+      expect(u.projects.first.tasks[1].after, ['a']);
+      expect(u.areas.keys, ['admin', 'other']);
+      expect(u.areas['admin']!.map((i) => i.node.id), ['inbox', 'urgent']);
+      expect(u.recurring.map((i) => i.node.id), ['gym']);
+      final json = u.toJson();
+      expect((json['projects'] as List).first['tasks'][1]['after'], ['a']);
+    });
+
+    test('reorder writes sequence 1..n; pin appends; unpin clears; fields round-trip', () {
+      final e = PlanEdits(data, (_) => 'z');
+      final c = e.reorder(['c', 'a', 'b']);
+      expect({for (final w in c.writes) w.id: w.after!['sequence']}, {'c': 1.0, 'b': 3.0}); // a keeps its 2
+      expect(e.pin(['x']).writes.single.after!['pin'], 3.0);
+      expect(e.unpin(['idea']).writes.single.after!.containsKey('pin'), isFalse);
+      final s = PlanNode(id: 's', kind: NodeKind.session, title: 'S', estMinutes: 90, objectives: 'ship v1',
+          context: const WorkContext(block: 'peak', energyTier: 1, minBlockMinutes: 90, resources: ['repo:tucson']), scheduledEventId: 'ev');
+      expect(PlanNode.fromFields('s', s.toFields()), s);
+      expect(PlanNode(id: 'p', kind: NodeKind.task, title: 'P').toFields().keys, isNot(contains('context')));
+    });
+  });
 }

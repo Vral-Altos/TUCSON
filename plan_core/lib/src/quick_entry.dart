@@ -91,7 +91,7 @@ class QuickEntry {
         }
       }
       if (token.length > 1 && token.startsWith('~')) {
-        final d = _duration(token.substring(1).toLowerCase());
+        final d = parseDuration(token.substring(1).toLowerCase());
         if (d != null) {
           duration = d;
           continue;
@@ -234,7 +234,10 @@ class QuickEntry {
     return h * 60 + min; // "1430" reads as 14:30
   }
 
-  static Duration? _duration(String s) {
+  /// `45m`, `1h30m`, `2h`, `1d` (a bare number is minutes).
+  static Duration? parseDuration(String s) {
+    s = s.trim().toLowerCase();
+    if (int.tryParse(s) case final n? when n > 0) return Duration(minutes: n);
     final m = RegExp(r'^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?$').firstMatch(s);
     if (m == null || (m[1] == null && m[2] == null && m[3] == null)) return null;
     final d = Duration(

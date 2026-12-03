@@ -76,6 +76,14 @@ class PlanStore {
     'endAt': ?_iso(n.endAt),
     'dueAt': ?_iso(n.dueAt),
     if (n.isFromCalendar) 'fromCalendar': n.calendarId,
+    'area': ?n.area,
+    'sequence': ?n.sequence,
+    'recurrence': ?n.recurrence,
+    if (n.pin != null) 'pinned': true,
+    'estMinutes': ?n.estMinutes,
+    'objectives': ?n.objectives,
+    if (n.context != null && !n.context!.isEmpty) 'context': n.context!.toFields(),
+    'scheduledEventId': ?n.scheduledEventId,
     if (notes && n.notes.isNotEmpty) 'notes': n.notes.length > 600 ? '${n.notes.substring(0, 600)}…' : n.notes,
     'flags': [
       if (a.offPath.contains(n.id)) 'offPlan',
@@ -192,6 +200,26 @@ class PlanStore {
     return t.toUtc();
   }
 
+  /// The planning fields (USO and Sessions) an argument map sets; `clear`
+  /// handled by the caller.
+  static PlanNode _planning(PlanNode n, Map<String, Object?> a) {
+    if (a['area'] case final String v) n = n.copyWith(area: v.trim().isEmpty ? null : v.trim().toLowerCase());
+    if (a['sequence'] case final num v) n = n.copyWith(sequence: v.toDouble());
+    if (a['recurrence'] case final String v) n = n.copyWith(recurrence: Recurrence.normalize(v));
+    if (a['estMinutes'] case final num v) {
+      if (v <= 0 || v > 24 * 60) throw const FormatException('estMinutes must be 1-1440');
+      n = n.copyWith(estMinutes: v.toInt());
+    }
+    if (a['objectives'] case final String v) n = n.copyWith(objectives: v.trim().isEmpty ? null : v.trim());
+    if (a['context'] case final Map v) {
+      final c = WorkContext.fromFields(v.cast<String, Object?>());
+      if (c.energyTier != null && (c.energyTier! < 1 || c.energyTier! > 4)) throw const FormatException('context.energyTier is 1-4');
+      n = n.copyWith(context: c.isEmpty ? null : c);
+    }
+    if (a['scheduledEventId'] case final String v) n = n.copyWith(scheduledEventId: v.isEmpty ? null : v);
+    return n;
+  }
+
   static void _checkTimes(PlanNode n) {
     if (n.startAt == null && n.endAt != null) throw const FormatException('an end needs a start');
     if (n.startAt != null && n.endAt != null && !n.endAt!.isAfter(n.startAt!)) {
@@ -215,6 +243,109 @@ class PlanStore {
     return Placement(canvasId: canvas.id, nodeId: node.id, x: x ?? at.x, y: y ?? at.y);
   }
 
+  // ───────────────────────────── USO ─────────────────────────────
+
+  /// The Unified Standing Order, generated from the plan ([Uso]).
+  Future<Map<String, Object?>> uso({int horizonDays = 21}) async {
+    final data = await load();
+    final now = _clock();
+    final a = PlanAnalysis.of(data, now: now);
+    return {
+      'now': _iso(now),
+      'horizonDays': horizonDays,
+      ...Uso.of(data, now: now, horizon: Duration(days: horizonDays), analysis: a).toJson(),
+    };
+  }
+
+  Future<Map<String, Object?>> usoPin(List<String> ids, {required bool pin, String reason = ''}) async {
+    final data = await load();
+    for (final id in ids) {
+      _nodeOf(data, id);
+    }
+    final change = pin ? _edits(data).pin(ids) : _edits(data).unpin(ids);
+    if (change.isEmpty) return {'changeId': null, 'changed': 0};
+    final id = await apply(change, summary: '${pin ? 'Pinned' : 'Unpinned'} ${change.writes.length} on the USO', reason: reason);
+    return {'changeId': id, 'changed': change.writes.length};
+  }
+
+  /// [ids] in this order: the Pinboard's when [pinboard], else their
+  /// sequence (one project's or area's work, or the projects themselves).
+  Future<Map<String, Object?>> usoReorder(List<String> ids, {bool pinboard = false, String reason = ''}) async {
+    final data = await load();
+    for (final id in ids) {
+      final n = _nodeOf(data, id);
+      if (pinboard && n.pin == null) throw FormatException('$id is not pinned');
+    }
+    if (ids.toSet().length != ids.length) throw const FormatException('an id is repeated');
+    final e = _edits(data);
+    final change = pinboard ? e.reorderPins(ids) : e.reorder(ids, label: 'Reorder USO');
+    if (change.isEmpty) return {'changeId': null, 'changed': 0};
+    final id = await apply(change, summary: 'Reordered ${pinboard ? 'the Pinboard' : 'the USO'} (${ids.length})', reason: reason);
+    return {'changeId': id, 'changed': change.writes.length};
+  }
+
+  /// Frontloading (Planning Protocol 3): for each task, what TUCSON worked
+  /// out (its objectives, context, estimate; subtasks; Sessions linked to it
+  /// and to any other tasks they serve), applied as one change.
+  Future<Map<String, Object?>> frontload(List<Map<String, Object?>> items, {String reason = ''}) async {
+    if (items.isEmpty) throw const FormatException('items is empty');
+    final data = await load();
+    final now = _clock().toUtc();
+    final canvas = _defaultCanvas(data);
+    final writes = <DocWrite>[];
+    final made = <String, List<String>>{};
+    var working = data;
+    String add(PlanNode n, List<String> parents) {
+      writes.add(DocWrite(PlanCollections.nodes, n.id, after: n.toFields()));
+      for (final p in parents) {
+        final l = PlanLink(id: newId(), from: p, to: n.id, kind: LinkKind.breakdown, createdAt: now, updatedAt: now);
+        writes.add(DocWrite(PlanCollections.links, l.id, after: l.toFields()));
+      }
+      working = PlanData(nodes: {...working.nodes, n.id: n}, links: working.links, canvases: working.canvases, placements: working.placements);
+      if (canvas != null) {
+        final pl = _place(working, canvas, n, parentId: parents.firstOrNull);
+        writes.add(DocWrite(PlanCollections.placements, pl.id, after: pl.toFields()));
+        working = PlanData(nodes: working.nodes, links: working.links, canvases: working.canvases, placements: {...working.placements, pl.id: pl});
+      }
+      return n.id;
+    }
+
+    PlanNode fresh(NodeKind kind, Map<String, Object?> m) {
+      final title = '${m['title'] ?? ''}'.trim();
+      if (title.isEmpty) throw FormatException('a ${kind.name} needs a title');
+      return _planning(
+          PlanNode(id: newId(), kind: kind, title: title, notes: '${m['notes'] ?? ''}', createdAt: now, updatedAt: now), m);
+    }
+
+    for (final item in items) {
+      final taskId = '${item['taskId'] ?? ''}';
+      final task = _nodeOf(data, taskId);
+      if (task.isFromCalendar) throw FormatException('$taskId is a calendar event');
+      final updated = _planning(task, item).copyWith(updatedAt: now);
+      if (updated != task.copyWith(updatedAt: now)) {
+        writes.add(DocWrite(PlanCollections.nodes, task.id, before: task.toFields(), after: updated.toFields()));
+      }
+      final ids = made[taskId] = [];
+      for (final st in (item['subtasks'] as List? ?? const []).cast<Map>()) {
+        ids.add(add(fresh(NodeKind.subtask, st.cast<String, Object?>()), [taskId]));
+      }
+      for (final se in (item['sessions'] as List? ?? const []).cast<Map>()) {
+        final m = se.cast<String, Object?>();
+        if (m['estMinutes'] == null) throw const FormatException('a Session needs estMinutes');
+        final serves = [taskId, for (final t in (m['tasks'] as List? ?? const [])) if ('$t' != taskId) '$t'];
+        for (final t in serves) {
+          _nodeOf(data, t);
+        }
+        // Date-agnostic: no start or end.
+        ids.add(add(fresh(NodeKind.session, m), serves));
+      }
+    }
+    final change = Change('Frontload', writes);
+    final titles = [for (final i in items) data.nodes['${i['taskId']}']!.title];
+    final changeId = await apply(change, summary: 'Frontloaded ${titles.map((t) => '"$t"').join(', ')}', reason: reason);
+    return {'changeId': changeId, 'created': made, 'writes': writes.length};
+  }
+
   // ───────────────────────────── nodes ─────────────────────────────
 
   Future<Map<String, Object?>> createNode(Map<String, Object?> a) async {
@@ -227,7 +358,7 @@ class PlanStore {
     final canvasRef = a['canvas'] as String?;
     final canvas = canvasRef != null ? _canvas(data, canvasRef) : _defaultCanvas(data);
     final now = _clock().toUtc();
-    final node = PlanNode(
+    final base = PlanNode(
       id: newId(),
       kind: kind,
       title: title,
@@ -240,6 +371,7 @@ class PlanStore {
       createdAt: now,
       updatedAt: now,
     );
+    final node = _planning(base, a);
     _checkTimes(node);
     final writes = <DocWrite>[DocWrite(PlanCollections.nodes, node.id, after: node.toFields())];
     if (canvas != null) {
@@ -281,12 +413,20 @@ class PlanStore {
     if (a['startAt'] != null) n = n.copyWith(startAt: _when(a, 'startAt'));
     if (a['endAt'] != null) n = n.copyWith(endAt: _when(a, 'endAt'));
     if (a['dueAt'] != null) n = n.copyWith(dueAt: _when(a, 'dueAt'));
+    n = _planning(n, a);
     for (final key in [for (final c in (a['clear'] as List? ?? const [])) '$c']) {
       n = switch (key) {
         'startAt' => n.copyWith(startAt: null, endAt: null),
         'endAt' => n.copyWith(endAt: null),
         'dueAt' => n.copyWith(dueAt: null),
-        _ => throw const FormatException('clear takes startAt, endAt, dueAt'),
+        'area' => n.copyWith(area: null),
+        'sequence' => n.copyWith(sequence: null),
+        'recurrence' => n.copyWith(recurrence: null),
+        'estMinutes' => n.copyWith(estMinutes: null),
+        'objectives' => n.copyWith(objectives: null),
+        'context' => n.copyWith(context: null),
+        'scheduledEventId' => n.copyWith(scheduledEventId: null),
+        _ => throw const FormatException('clear takes startAt, endAt, dueAt, area, sequence, recurrence, estMinutes, objectives, context, scheduledEventId'),
       };
     }
     if (n.kind.isPoint) n = n.copyWith(endAt: null);

@@ -138,6 +138,33 @@ class PlanEdits {
     return _delete(ids);
   }
 
+  /// The USO order: [ids] get sequence 1, 2, 3… (only those that change
+  /// are written).
+  Change reorder(List<String> ids, {String label = 'Reorder'}) => updateNodes([
+    for (var i = 0; i < ids.length; i++)
+      if (data.nodes[ids[i]] case final n? when n.sequence != i + 1.0) n.copyWith(sequence: i + 1.0),
+  ], label: label);
+
+  /// Pins [ids] to the USO's Pinboard, after what is pinned already.
+  Change pin(List<String> ids) {
+    var top = data.nodes.values.fold<double>(0, (m, n) => n.pin != null && n.pin! > m ? n.pin! : m);
+    return updateNodes([
+      for (final id in ids)
+        if (data.nodes[id] case final n? when n.pin == null) n.copyWith(pin: ++top),
+    ], label: 'Pin');
+  }
+
+  Change unpin(List<String> ids) => updateNodes([
+    for (final id in ids)
+      if (data.nodes[id] case final n? when n.pin != null) n.copyWith(pin: null),
+  ], label: 'Unpin');
+
+  /// The Pinboard in this order.
+  Change reorderPins(List<String> ids) => updateNodes([
+    for (var i = 0; i < ids.length; i++)
+      if (data.nodes[ids[i]] case final n? when n.pin != i + 1.0) n.copyWith(pin: i + 1.0),
+  ], label: 'Reorder pinboard');
+
   /// Removes nodes everywhere, calendar events included: for a caller that
   /// deletes those events in Google Calendar in the same change.
   Change deleteNodesAndEvents(Set<String> ids) => _delete({for (final id in ids) if (data.nodes[id] != null) id});

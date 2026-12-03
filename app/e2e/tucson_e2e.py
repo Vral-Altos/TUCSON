@@ -309,6 +309,18 @@ with sync_playwright() as pw:
     after = docs('tucson_plan_placements')[pid]
     check(abs((after['x'] - before['x']) - 100) < 3 and abs((after['y'] - before['y']) - 60) < 3, 'dragging moves the card')
 
+    # ── The Standing Order: P pins, O shows it ──────────────────────────
+    page.keyboard.press('p')
+    settle(page)
+    check(docs('tucson_plan_nodes')[p].get('pin') == 1, 'P pins the selection to the Standing Order (rules accept it)')
+    page.keyboard.press('o')
+    settle(page)
+    page.screenshot(path=f'{OUT}/04b_standing_order.png')
+    page.keyboard.press('o')
+    page.keyboard.press('Meta+z')
+    settle(page)
+    check('pin' not in docs('tucson_plan_nodes')[p], '⌘Z unpins it')
+
     # ── Link by the handle ──────────────────────────────────────────────
     page.mouse.click(W / 2, H - 120)
     page.keyboard.press('Escape')

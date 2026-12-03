@@ -1377,6 +1377,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         toggleVertical();
       case 'u' when sel.nodes.isNotEmpty:
         _unschedule(sel.nodes);
+      case 'p' when sel.nodes.isNotEmpty:
+        _togglePin(sel.nodes);
       case '0' || '1' || '2' || '3' when sel.nodes.isNotEmpty:
         _setPriority(sel.nodes, int.parse(e.character!));
       case 'y' when sel.singleLink != null:
@@ -1387,6 +1389,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         return KeyEventResult.ignored;
     }
     return KeyEventResult.handled;
+  }
+
+  /// Pins the selection to the Standing Order, or unpins it when all of it is pinned.
+  void _togglePin(Set<String> ids) {
+    final edits = ref.read(editsProvider);
+    _apply(ids.every((id) => _data.nodes[id]?.pin != null) ? edits.unpin(ids.toList()) : edits.pin(ids.toList()));
   }
 
   void _cycleLinkKind(String id) {
@@ -1422,6 +1430,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           MenuItem('Unschedule', () => _unschedule(ids), icon: Icons.event_busy_outlined, shortcut: 'U'),
         if (ids.length > 1) MenuItem('Link first → others', _linkSelection, icon: Icons.trending_flat_rounded, shortcut: 'L'),
         MenuItem('Duplicate', _duplicateSelection, icon: Icons.copy_rounded, shortcut: '⌘D'),
+        MenuItem(ids.every((id) => _data.nodes[id]?.pin != null) ? 'Unpin from the Standing Order' : 'Pin to the Standing Order',
+            () => _togglePin(ids), icon: Icons.push_pin_outlined, shortcut: 'P'),
         const MenuItem.divider(),
         MenuItem('Remove from canvas', () => _apply(edits.unplace(widget.canvas.id, ids)), icon: Icons.visibility_off_outlined,
             enabled: ids.any((id) => _data.placements.containsKey(placementId(widget.canvas.id, id)))),

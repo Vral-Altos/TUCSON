@@ -95,6 +95,26 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
   and ⌘K → *TUCSON* lists them; ↵ reverts one (undoable; refused if you
   edited the same items since).
 
+## The Standing Order and Sessions
+
+**O** (or *Order* in the status bar, or ⌘K) opens the **Standing Order**
+beside the canvas, generated from the plan (`plan_core` `Uso`, the same as
+TUCSON's `uso_get`): the **pinboard** (pinned by hand: **P** or right-click
+→ Pin), then open **projects** by priority with their open tasks, subtasks
+and Sessions for the next three weeks (dependencies first; a lock when
+blocked), then **non-project work** by area, then **daily and recurring**
+work. Drag a row by its grip to reorder its list (writes `sequence`, or the
+pin order); ⌘Z undoes it. Click a row to go to it.
+
+The inspector's **Planning** section (below Notes) sets a node's area,
+estimate (`45m`, `1h30m`), repetition (`daily`, `weekdays`, or an RRULE such
+as `FREQ=WEEKLY;BYDAY=MO`) and objectives. A **Session** (date-agnostic work
+for one sitting; its tasks are breakdown links) also has its context: the
+block it needs (one of the operator's context blocks), location, energy
+tier, the shortest stretch it needs and its resources. TUCSON fills these
+when it front-loads a task (`plan_frontload`) and schedules Sessions into
+matching free time.
+
 ## Entering things without losing the thread
 
 Double-click (or N) and type one line; tokens are parsed live:
@@ -149,7 +169,7 @@ Platform Firestore (`platform`), owner-only client rules in
 
 | Collection | Holds |
 |---|---|
-| `tucson_plan_nodes` | kind, title, notes, status, priority, startAt, endAt, dueAt |
+| `tucson_plan_nodes` | kind, title, notes, status, priority, startAt, endAt, dueAt; planning: area, sequence, recurrence, pin, estMinutes, objectives, context (block, location, energyTier, minBlockMinutes, resources), scheduledEventId |
 | `tucson_plan_links` | from, to, kind, condition, outcome |
 | `tucson_plan_canvases` | name, kind, order, view (x, y, scale, pxPerHour), showAllTimed, vertical, hiddenCalendars |
 | `tucson_plan_placements` | `<canvasId>__<nodeId>`: x, y (timescale x is a time in ms), w, h (a resized card) |

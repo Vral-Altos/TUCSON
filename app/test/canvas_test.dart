@@ -147,6 +147,77 @@ void main() {
     await settle(tester);
   }
 
+  testWidgets('the Standing Order: O opens it; dragging a row reorders its project (sequence); pin moves a node to the pinboard', (tester) async {
+    final db = await pumpWorkspace(tester, seed: (db) async {
+      await oneNode(const PlanNode(id: 'p', kind: NodeKind.project, title: 'Launch', priority: 2))(db);
+      for (final (id, title) in [('a', 'Write copy'), ('b', 'Record demo')]) {
+        await db.collection(PlanCollections.nodes).doc(id).set(PlanNode(id: id, kind: NodeKind.task, title: title).toFields());
+        await db.collection(PlanCollections.links).doc('l$id').set(PlanLink(id: 'l$id', from: 'p', to: id, kind: LinkKind.breakdown).toFields());
+      }
+      await db.collection(PlanCollections.nodes).doc('s').set(const PlanNode(id: 's', kind: NodeKind.session, title: 'Inbox zero', area: Areas.admin, estMinutes: 30).toFields());
+    });
+    await selectCentre(tester); // focuses the canvas
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('uso-panel')), findsOneWidget);
+    expect(find.text('LAUNCH'), findsOneWidget);
+    expect(find.text('ADMIN'), findsOneWidget);
+    final a = tester.getTopLeft(find.byKey(const ValueKey('uso-a'))).dy, b = tester.getTopLeft(find.byKey(const ValueKey('uso-b'))).dy;
+    expect(a < b, isTrue); // by age, unsequenced
+    // Drag "Record demo" above "Write copy".
+    final handle = find.descendant(of: find.byKey(const ValueKey('uso-b')), matching: find.byIcon(Icons.drag_indicator_rounded));
+    final g = await tester.startGesture(tester.getCenter(handle), kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    for (var i = 0; i < 6; i++) {
+      await g.moveBy(Offset(0, -(b - a) / 4));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+    final nodes = {for (final d in await docs(db, PlanCollections.nodes)) d['id']: d};
+    expect(nodes['b']!['sequence'], 1);
+    expect(nodes['a']!['sequence'], 2);
+    // Pin the Session: it heads the panel.
+    await tester.tap(find.byKey(const ValueKey('uso-pin-s')));
+    await settle(tester);
+    expect((await docs(db, PlanCollections.nodes)).firstWhere((d) => d['id'] == 's')['pin'], 1);
+    expect(find.text('PINBOARD'), findsOneWidget);
+    // ⌘Z unpins.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await settle(tester);
+    expect((await docs(db, PlanCollections.nodes)).firstWhere((d) => d['id'] == 's').containsKey('pin'), isFalse);
+    await unmount(tester);
+  });
+
+  testWidgets('the inspector sets a Session\'s estimate, repetition and context block', (tester) async {
+    final db = await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 's', kind: NodeKind.session, title: 'Deep work')));
+    await selectCentre(tester);
+    expect(find.byKey(const ValueKey('planning')), findsOneWidget);
+    Future<void> enter(String key, String text) async {
+      final f = find.descendant(of: find.byKey(ValueKey(key)), matching: find.byType(TextField));
+      await tester.ensureVisible(f);
+      await settle(tester);
+      await tester.tap(f);
+      await settle(tester);
+      await tester.enterText(f, text);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settle(tester);
+    }
+    Future<Map<String, dynamic>> node() async => (await docs(db, PlanCollections.nodes)).single;
+    await enter('estimate', '1h30m');
+    expect((await node())['estMinutes'], 90);
+    await enter('context-block', 'peak');
+    expect((await node())['context'], {'block': 'peak'});
+    await enter('recurrence', 'weekdays');
+    expect((await node())['recurrence'], 'weekdays');
+    await enter('recurrence', 'sometimes'); // refused
+    expect((await node())['recurrence'], 'weekdays');
+    expect(find.textContaining('recurrence: daily'), findsOneWidget);
+    await unmount(tester);
+  });
+
   testWidgets('a calendar event: renaming and deleting it write Google Calendar (⌘Z undoes both); the inspector shows its calendar', (tester) async {
     final t = DateTime(2026, 11, 19, 9);
     final cal = FakeCalendar()..add('1', t, t.add(const Duration(minutes: 30)), extra: {'summary': 'Standup'});

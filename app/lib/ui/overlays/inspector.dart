@@ -51,7 +51,7 @@ Widget _label(String text) => Padding(
 
 /// A text field that commits on submit or blur.
 class _Field extends StatefulWidget {
-  const _Field({required this.value, required this.onCommit, this.hint, this.maxLines = 1, this.style, this.readOnly = false, this.display});
+  const _Field({super.key, required this.value, required this.onCommit, this.hint, this.maxLines = 1, this.style, this.readOnly = false, this.display});
   final String value;
   final ValueChanged<String> onCommit;
   final String? hint;
@@ -322,6 +322,7 @@ class _NodePanel extends ConsumerWidget {
           readOnly: readOnly,
           onCommit: (v) => save(node.copyWith(notes: v), 'Notes'),
         ),
+        if (!fromCalendar && node.kind != NodeKind.event) _Planning(node: node, readOnly: readOnly, save: save),
         if (parents.isNotEmpty || children.isNotEmpty || dependsOn.isNotEmpty || unlocks.isNotEmpty) _label('Relations'),
         if (parents.isNotEmpty) _Relation('Part of', parents, name, onFocusNode),
         if (children.isNotEmpty) _Relation('Breaks down into', children, name, onFocusNode),
@@ -347,6 +348,123 @@ class _NodePanel extends ConsumerWidget {
             ),
           ),
         ],
+      ],
+    );
+  }
+}
+
+/// Where a node sits in the Standing Order and what doing it takes: area,
+/// repetition, estimate, objectives; for a Session also its context (block,
+/// LETR: location, energy, minimum stretch, resources).
+class _Planning extends StatelessWidget {
+  const _Planning({required this.node, required this.readOnly, required this.save});
+  final PlanNode node;
+  final bool readOnly;
+  final void Function(PlanNode, [String]) save;
+
+  static const _areas = <String?>[null, ...Areas.all];
+
+  Widget _row(String label, Widget child) => Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: Row(children: [
+      SizedBox(width: 72, child: Text(label, style: TextStyle(fontSize: 12, color: VaColors.muted))),
+      Expanded(child: child),
+    ]),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    void invalid(Object e) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e is FormatException ? e.message : '$e')));
+    final ctx = node.context ?? const WorkContext();
+    void saveContext(WorkContext c, String label) => save(node.copyWith(context: c.isEmpty ? null : c), label);
+    String? text(String v) => v.trim().isEmpty ? null : v.trim();
+    int? minutes(String v) => v.trim().isEmpty ? null : QuickEntry.parseDuration(v)?.inMinutes;
+    final session = node.kind == NodeKind.session;
+    return Column(
+      key: const ValueKey('planning'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _label(session ? 'Session' : 'Planning'),
+        _row('Area', _Segmented<String?>(
+          values: _areas,
+          selected: node.area,
+          label: (v) => switch (v) { null => '—', Areas.project => 'Proj', Areas.admin => 'Admin', Areas.personal => 'Pers', Areas.recreational => 'Rec', _ => v },
+          onSelect: readOnly ? null : (v) => save(node.copyWith(area: v), 'Area'),
+        )),
+        _row('Estimate', _Field(
+          key: const ValueKey('estimate'),
+          value: node.estMinutes == null ? '' : '${node.estMinutes}m',
+          display: node.estMinutes == null ? '' : formatDuration(Duration(minutes: node.estMinutes!)),
+          hint: readOnly ? '—' : '45m · 1h30m · 2h',
+          readOnly: readOnly,
+          onCommit: (v) {
+            final m = minutes(v);
+            if (v.trim().isNotEmpty && (m == null || m > 1440)) return invalid(const FormatException('An estimate like 45m, 1h30m or 2h (up to a day).'));
+            save(node.copyWith(estMinutes: m), 'Estimate');
+          },
+        )),
+        _row('Repeats', _Field(
+          key: const ValueKey('recurrence'),
+          value: node.recurrence ?? '',
+          hint: readOnly ? '—' : 'daily · weekdays · FREQ=WEEKLY;BYDAY=MO',
+          readOnly: readOnly,
+          onCommit: (v) {
+            try {
+              save(node.copyWith(recurrence: Recurrence.normalize(v)), 'Repeats');
+            } on FormatException catch (e) {
+              invalid(e);
+            }
+          },
+        )),
+        _row('Objectives', _Field(
+          key: const ValueKey('objectives'),
+          value: node.objectives ?? '',
+          hint: readOnly ? '' : 'What done looks like',
+          maxLines: 4,
+          readOnly: readOnly,
+          onCommit: (v) => save(node.copyWith(objectives: text(v)), 'Objectives'),
+        )),
+        if (session || !ctx.isEmpty) ...[
+          _row('Block', _Field(
+            key: const ValueKey('context-block'),
+            value: ctx.block ?? '',
+            hint: readOnly ? '—' : 'peak · admin · light',
+            readOnly: readOnly,
+            onCommit: (v) => saveContext(ctx.copyWith(block: text(v)), 'Context block'),
+          )),
+          _row('Location', _Field(
+            value: ctx.location ?? '',
+            hint: readOnly ? '—' : 'desk · anywhere',
+            readOnly: readOnly,
+            onCommit: (v) => saveContext(ctx.copyWith(location: text(v)), 'Location'),
+          )),
+          _row('Energy', _Segmented<int?>(
+            values: const [null, 1, 2, 3, 4],
+            selected: ctx.energyTier,
+            label: (v) => v == null ? '—' : 'T$v',
+            onSelect: readOnly ? null : (v) => saveContext(ctx.copyWith(energyTier: v), 'Energy'),
+          )),
+          _row('Min. block', _Field(
+            value: ctx.minBlockMinutes == null ? '' : '${ctx.minBlockMinutes}m',
+            display: ctx.minBlockMinutes == null ? '' : formatDuration(Duration(minutes: ctx.minBlockMinutes!)),
+            hint: readOnly ? '—' : '60m',
+            readOnly: readOnly,
+            onCommit: (v) {
+              final m = minutes(v);
+              if (v.trim().isNotEmpty && m == null) return invalid(const FormatException('A length like 45m or 1h30m.'));
+              saveContext(ctx.copyWith(minBlockMinutes: m), 'Min. block');
+            },
+          )),
+          _row('Needs', _Field(
+            value: ctx.resources.join(', '),
+            hint: readOnly ? '—' : 'docs, repos, tools (comma-separated)',
+            readOnly: readOnly,
+            onCommit: (v) => saveContext(ctx.copyWith(resources: [for (final r in v.split(',')) if (r.trim().isNotEmpty) r.trim()]), 'Needs'),
+          )),
+        ],
+        if (node.scheduledEventId != null)
+          _row('Scheduled', Text('in Google Calendar', style: TextStyle(fontSize: 12, color: VaColors.success))),
+        if (node.pin != null) _row('Pinned', Text('on the Standing Order', style: TextStyle(fontSize: 12, color: VaColors.accentText))),
       ],
     );
   }

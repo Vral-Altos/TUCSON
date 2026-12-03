@@ -215,6 +215,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'canvas': Schema.string(description: 'Canvas name or id.'),
             'x': Schema.num(),
             'y': Schema.num(),
+            ..._planningFields,
             'reason': Schema.string(description: 'Why (shown to the operator with the change).'),
           }, required: ['title']): plan.createNode,
       _tool('plan_update_node',
@@ -231,9 +232,54 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'startAt': Schema.string(),
             'endAt': Schema.string(),
             'dueAt': Schema.string(),
-            'clear': Schema.list(items: Schema.string()),
+            ..._planningFields,
+            'clear': Schema.list(items: Schema.string(), description: 'Fields to clear: startAt, endAt, dueAt, or a planning field.'),
             'reason': Schema.string(),
           }, required: ['id']): (a) => plan.updateNode(_str(a, 'id'), a),
+      _tool('uso_get',
+          'The Unified Standing Order (Planning Protocol 2), generated from the plan: pinboard (pinned by hand), then '
+          'open projects by priority, each with its open tasks, subtasks and Sessions for the next horizonDays in '
+          'sequence order (dependencies first; blocked and after say what waits), then non-project work by area, then '
+          'daily/recurring work. No time blocks or deadlines are set by it.',
+          {'horizonDays': Schema.int(description: 'Default 21.')}, readOnly: true): (a) => plan.uso(horizonDays: _int(a, 'horizonDays', 21, 120)),
+      _tool('uso_pin', 'Pins nodes (or notes) to the USO pinboard, after what is pinned.', {
+        'ids': Schema.list(items: Schema.string()),
+        'reason': Schema.string(),
+      }, required: ['ids']): (a) => plan.usoPin(_ids(a, 'ids'), pin: true, reason: '${a['reason'] ?? ''}'),
+      _tool('uso_unpin', 'Takes nodes off the USO pinboard.', {
+        'ids': Schema.list(items: Schema.string()),
+        'reason': Schema.string(),
+      }, required: ['ids']): (a) => plan.usoPin(_ids(a, 'ids'), pin: false, reason: '${a['reason'] ?? ''}'),
+      _tool('uso_reorder',
+          'Sets the USO order: ids get sequence 1, 2, 3… (one project\'s or area\'s work, or projects among the same '
+          'priority); pinboard: true reorders the pinboard instead. Project priorities stay as the operator set them.',
+          {
+            'ids': Schema.list(items: Schema.string()),
+            'pinboard': Schema.bool(),
+            'reason': Schema.string(),
+          }, required: ['ids']): (a) => plan.usoReorder(_ids(a, 'ids'), pinboard: a['pinboard'] == true, reason: '${a['reason'] ?? ''}'),
+      _tool('plan_frontload',
+          'Frontloading (Planning Protocol 3), applied atomically and logged as one change: for each task, its '
+          'objectives, context (LETR), estimate and area; subtasks (breakdown from the task); and Sessions — '
+          'date-agnostic work units (no start or end) with estMinutes, objectives and context, linked from the task '
+          'and from any other tasks they serve. What to write is your judgement; this only applies it.',
+          {
+            'items': Schema.list(
+              items: Schema.object(properties: {
+                'taskId': Schema.string(),
+                ..._planningFields,
+                'subtasks': Schema.list(items: Schema.object(properties: {'title': Schema.string(), 'notes': Schema.string(), ..._planningFields})),
+                'sessions': Schema.list(items: Schema.object(properties: {
+                  'title': Schema.string(),
+                  'notes': Schema.string(),
+                  'tasks': Schema.list(items: Schema.string(), description: 'Other tasks it serves.'),
+                  ..._planningFields,
+                })),
+              }),
+            ),
+            'reason': Schema.string(),
+          }, required: ['items']): (a) => plan.frontload([for (final i in (a['items'] as List? ?? const [])) (i as Map).cast<String, Object?>()],
+              reason: '${a['reason'] ?? ''}'),
       _tool('plan_delete_nodes', 'Deletes nodes everywhere, with their links and placements (not calendar events).', {
         'ids': Schema.list(items: Schema.string()),
         'reason': Schema.string(),
@@ -331,6 +377,26 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final CalendarMirror mirror;
   final Telemetry? telemetry;
   final DateTime Function() _clock;
+
+  /// The planning fields (USO and Sessions) any node can carry.
+  static Map<String, Schema> get _planningFields => {
+    'area': Schema.string(description: 'Non-project work: admin | personal | recreational | … (project work is its project\'s).'),
+    'sequence': Schema.num(description: 'Order within its project or area in the USO (lower first).'),
+    'recurrence': Schema.string(description: 'daily | weekdays | an RRULE (FREQ=WEEKLY;BYDAY=MO,TH) | none.'),
+    'estMinutes': Schema.int(description: 'Estimated length (a Session\'s is required).'),
+    'objectives': Schema.string(description: 'Outline and objective: what done means.'),
+    'context': Schema.object(
+      description: 'LETR: what it needs.',
+      properties: {
+        'block': Schema.string(description: "The operator's context block (from his definitions in tucson_preferences)."),
+        'location': Schema.string(),
+        'energyTier': Schema.int(description: '1 (peak) … 4 (lowest).'),
+        'minBlockMinutes': Schema.int(description: 'Shortest uninterrupted stretch it needs.'),
+        'resources': Schema.list(items: Schema.string(), description: 'Docs, repos, tools.'),
+      },
+    ),
+    'scheduledEventId': Schema.string(description: "A Session placed on the calendar: its Event node's id."),
+  };
 
   static Tool _tool(String name, String description, Map<String, Schema> properties,
           {List<String>? required, bool readOnly = false}) =>

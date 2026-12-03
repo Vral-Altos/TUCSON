@@ -317,6 +317,12 @@ class FlagNotifier extends Notifier<bool> {
 
 final inspectorOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('inspector', true));
 
+/// The Standing Order panel (O): open or not, kept in this browser.
+final usoOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('uso', false));
+
+/// The Unified Standing Order, generated from the plan (`plan_core` [Uso]).
+final usoProvider = Provider<Uso>((ref) => Uso.of(ref.watch(planProvider), now: ref.watch(nowProvider), analysis: ref.watch(analysisProvider)));
+
 class ToggleNotifier extends Notifier<bool> {
   ToggleNotifier(this.key, this.initial);
   final String key;

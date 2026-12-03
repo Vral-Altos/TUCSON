@@ -655,6 +655,60 @@ void main() {
       expect(list.first['color'], startsWith('#'));
     });
 
+    test('the USO: frontload a task (subtasks, Sessions, context) atomically; uso_get lists it; pin, reorder', () async {
+      await put(PlanCollections.nodes, 'proj', const PlanNode(id: 'proj', kind: NodeKind.project, title: 'Relocation', priority: 3).toFields());
+      await put(PlanCollections.links, 'k2', const PlanLink(id: 'k2', from: 'proj', to: 'fly', kind: LinkKind.breakdown).toFields());
+      await put(PlanCollections.links, 'k3', const PlanLink(id: 'k3', from: 'proj', to: 'pack', kind: LinkKind.breakdown).toFields());
+      final r = await ok('plan_frontload', {
+        'reason': 'USO changed',
+        'items': [
+          {
+            'taskId': 'fly',
+            'objectives': 'Tickets booked, refundable',
+            'estMinutes': 60,
+            'context': {'block': 'admin', 'energyTier': 3, 'resources': ['Skyscanner']},
+            'subtasks': [{'title': 'Compare fares'}],
+            'sessions': [
+              {'title': 'Book flights + pack list', 'estMinutes': 90, 'tasks': ['pack'], 'context': {'block': 'admin', 'minBlockMinutes': 60}},
+            ],
+          },
+        ],
+      });
+      final made = ((r['created'] as Map)['fly'] as List).cast<String>();
+      expect(made, hasLength(2));
+      final session = PlanNode.fromFields(made[1], (await db.get('${PlanCollections.nodes}/${made[1]}'))!.data);
+      expect((session.kind, session.startAt, session.estMinutes, session.context!.minBlockMinutes), (NodeKind.session, null, 90, 60));
+      final links = [for (final d in await db.list(PlanCollections.links)) d.data];
+      expect(links.where((l) => l['to'] == made[1]).map((l) => l['from']).toSet(), {'fly', 'pack'});
+      final fly = (await db.get('${PlanCollections.nodes}/fly'))!.data;
+      expect((fly['objectives'], (fly['context'] as Map)['block']), ('Tickets booked, refundable', 'admin'));
+      // One logged change; it reverts as one.
+      expect(((await ok('plan_changes'))['list'] as List).first['summary'], 'Frontloaded "Book flights"');
+      await fails('plan_frontload', {'items': [{'taskId': 'fly', 'sessions': [{'title': 'No estimate'}]}]});
+
+      var uso = await ok('uso_get');
+      final proj = (uso['projects'] as List).single;
+      expect(proj['title'], 'Relocation');
+      final order = [for (final t in proj['tasks'] as List) t['title']];
+      expect(order.indexOf('Book flights') < order.indexOf('Pack'), isTrue); // dependency first
+      expect(order, containsAll(['Compare fares', 'Book flights + pack list']));
+
+      await ok('uso_reorder', {'ids': [made[1], 'fly']});
+      expect((await db.get('${PlanCollections.nodes}/fly'))!.data['sequence'], 2);
+      await ok('uso_pin', {'ids': ['late', 'appeal']});
+      await ok('uso_reorder', {'ids': ['appeal', 'late'], 'pinboard': true});
+      uso = await ok('uso_get');
+      expect([for (final i in uso['pinboard'] as List) i['id']], ['appeal', 'late']);
+      await ok('uso_unpin', {'ids': ['late']});
+      await fails('uso_reorder', {'ids': ['late'], 'pinboard': true}); // not pinned
+      await ok('plan_update_node', {'id': 'late', 'recurrence': 'FREQ=WEEKLY;BYDAY=MO', 'area': 'Admin'});
+      uso = await ok('uso_get');
+      expect([for (final i in uso['recurring'] as List) i['id']], ['late']);
+      await fails('plan_update_node', {'id': 'late', 'recurrence': 'every monday'});
+      await ok('plan_update_node', {'id': 'late', 'clear': ['recurrence']});
+      expect((await db.get('${PlanCollections.nodes}/late'))!.data.containsKey('recurrence'), isFalse);
+    });
+
     test('updating a node: done unblocks its dependants; times are validated', () async {
       await ok('plan_update_node', {'id': 'fly', 'status': 'done'});
       final next = (await ok('plan_next_actions'))['list'] as List;

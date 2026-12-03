@@ -185,9 +185,10 @@ class StatusBar extends ConsumerWidget {
     required this.onHelp,
     required this.onTucson,
     required this.onChat,
+    required this.onUso,
     this.chatOpen = false,
   });
-  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat;
+  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso;
   final bool chatOpen;
 
   @override
@@ -229,6 +230,8 @@ class StatusBar extends ConsumerWidget {
         if (a.overdue.isNotEmpty) ...[const SizedBox(width: 8), link('${a.overdue.length} overdue', VaColors.danger, onNext)],
         if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', VaColors.warning, onDecisions)],
         const SizedBox(width: 8),
+        Tooltip(message: 'Standing Order (O)', child: link('Order', VaColors.muted, onUso)),
+        const SizedBox(width: 4),
         _ChatButton(onTap: onChat, open: chatOpen),
         const SizedBox(width: 4),
         link('?', VaColors.muted, onHelp),
@@ -380,6 +383,10 @@ class HelpSheet extends StatelessWidget {
       ('⌘-drag (timescale)', 'Draw a time block'),
       ('⇧-drag (timescale)', 'New event over that time (touch: long-press, then drag); Esc cancels'),
       ('Right-click', 'Add a node of any kind'),
+    ]),
+    ('Standing Order', [
+      ('O', 'Pinboard, projects in order with their next work, other work by area, recurring; drag a row to reorder'),
+      ('P', 'Pin the selection to the top of the Standing Order (again: unpin)'),
     ]),
     ('TUCSON', [
       ('C', 'Chat with TUCSON (it sees the canvas and your selection)'),

@@ -172,6 +172,34 @@ abstract class PlanNode with _$PlanNode {
     /// A mirrored event's colour in Google Calendar (`#rrggbb`): its own
     /// colour, else its calendar's.
     String? color,
+
+    // ── Planning protocols (USO and Sessions; TUCSON vNext part 5) ──
+
+    /// Non-project work's kind of work: [Areas] (project, admin, personal,
+    /// recreational, …). Work under a project is the project's.
+    String? area,
+
+    /// Order within its project (or area) in the USO; lower first.
+    double? sequence,
+
+    /// Daily and recurring work: `daily`, `weekdays`, or an RRULE body
+    /// (`FREQ=WEEKLY;BYDAY=MO,TH`).
+    String? recurrence,
+
+    /// On the USO's Pinboard, in this order (null: not pinned).
+    double? pin,
+
+    /// A Session's (or task's) estimated length in minutes.
+    int? estMinutes,
+
+    /// Outline and objective: what "done" means.
+    String? objectives,
+
+    /// What the work needs (LETR): see [WorkContext].
+    WorkContext? context,
+
+    /// A Session placed on the calendar: its Event node's id.
+    String? scheduledEventId,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanNode;
@@ -202,6 +230,14 @@ abstract class PlanNode with _$PlanNode {
     'eventId': ?eventId,
     'link': ?link,
     'color': ?color,
+    'area': ?area,
+    'sequence': ?sequence,
+    'recurrence': ?recurrence,
+    'pin': ?pin,
+    'estMinutes': ?estMinutes,
+    'objectives': ?objectives,
+    if (context != null && !context!.isEmpty) 'context': context!.toFields(),
+    'scheduledEventId': ?scheduledEventId,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -221,8 +257,77 @@ abstract class PlanNode with _$PlanNode {
     eventId: f['eventId'] as String?,
     link: f['link'] as String?,
     color: f['color'] as String?,
+    area: f['area'] as String?,
+    sequence: (f['sequence'] as num?)?.toDouble(),
+    recurrence: f['recurrence'] as String?,
+    pin: (f['pin'] as num?)?.toDouble(),
+    estMinutes: (f['estMinutes'] as num?)?.toInt(),
+    objectives: f['objectives'] as String?,
+    context: f['context'] is Map ? WorkContext.fromFields((f['context'] as Map).cast<String, Object?>()) : null,
+    scheduledEventId: f['scheduledEventId'] as String?,
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
+  );
+}
+
+/// Kinds of work outside projects (the USO's non-project section).
+/// How a node repeats: `daily`, `weekdays`, or an RRULE (`FREQ=WEEKLY;BYDAY=MO,TH`).
+abstract final class Recurrence {
+  /// [v] as stored (null for none: empty or `none`); a [FormatException] when
+  /// it is none of those.
+  static String? normalize(String v) {
+    final r = v.trim();
+    if (r.isEmpty || r == 'none') return null;
+    if (r == 'daily' || r == 'weekdays' || RegExp(r'^(RRULE:)?FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[A-Z0-9,+-]+)*$').hasMatch(r)) {
+      return r.replaceFirst('RRULE:', '');
+    }
+    throw const FormatException('recurrence: daily | weekdays | an RRULE like FREQ=WEEKLY;BYDAY=MO,TH');
+  }
+}
+
+abstract final class Areas {
+  static const project = 'project', admin = 'admin', personal = 'personal', recreational = 'recreational';
+  static const all = [project, admin, personal, recreational];
+}
+
+/// What a piece of work needs to get done (LETR: Location, Energy, Time,
+/// Resources), and the operator's context block it belongs in.
+@freezed
+abstract class WorkContext with _$WorkContext {
+  const WorkContext._();
+
+  const factory WorkContext({
+    /// The operator's context block (his definitions in TUCSON's
+    /// preferences, e.g. `peak`, `admin`, `light`).
+    String? block,
+    String? location,
+
+    /// Energy tier 1 (peak) … 4 (lowest).
+    int? energyTier,
+
+    /// The shortest uninterrupted stretch it needs.
+    int? minBlockMinutes,
+
+    /// Docs, repos, tools it needs.
+    @Default(<String>[]) List<String> resources,
+  }) = _WorkContext;
+
+  bool get isEmpty => block == null && location == null && energyTier == null && minBlockMinutes == null && resources.isEmpty;
+
+  Map<String, Object?> toFields() => {
+    'block': ?block,
+    'location': ?location,
+    'energyTier': ?energyTier,
+    'minBlockMinutes': ?minBlockMinutes,
+    if (resources.isNotEmpty) 'resources': resources,
+  };
+
+  static WorkContext fromFields(Map<String, Object?> f) => WorkContext(
+    block: f['block'] as String?,
+    location: f['location'] as String?,
+    energyTier: (f['energyTier'] as num?)?.toInt(),
+    minBlockMinutes: (f['minBlockMinutes'] as num?)?.toInt(),
+    resources: [for (final r in (f['resources'] is List ? f['resources'] as List : const [])) if (r is String) r],
   );
 }
 

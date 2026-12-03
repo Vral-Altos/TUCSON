@@ -27,6 +27,11 @@ in `state/profile.md`). This repo holds:
   `plan_next_actions`; create / update / delete of nodes, links, canvases
   and placements on TUCSON's own judgement, each one atomic change logged in
   `tucson_plan_changes` (`plan_changes`, `plan_revert`).
+- **The Standing Order** (`plan_core` `Uso`): generated from the plan's
+  planning fields (`area`, `sequence`, `recurrence`, `pin`, `estMinutes`,
+  `objectives`, `context`, `scheduledEventId`): `uso_get`, `uso_pin`,
+  `uso_unpin`, `uso_reorder`, and `plan_frontload` (subtasks, Sessions,
+  objectives and context for tasks as one change).
 - **Calendar mirror**: Google Calendar → Event nodes (`CalendarMirror`;
   `tucson_mcp sync-calendar`, run by the cloud runner's sweep through
   `VA_SWEEP_COMMANDS`; `calendar_sync`; after each commit/rollback). Nodes

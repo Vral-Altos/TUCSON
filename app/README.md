@@ -60,7 +60,7 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
   after each calendar commit, and on `calendar_sync`. Each event keeps **its
   colour in Google Calendar** (its own, else its calendar's). Every Event has
   a **Calendar** (inspector picker; quick entry `+name`, e.g. `Dentist @fri
-  @10-11 +work`; `+none` = plan only). New Events (⇧-drag, `#event`) go to
+  @10-11 +work`; `+none` = plan only). New Events (a drag on empty time, `#event`) go to
   the calendar used last, at first the primary one. An event removed from the
   calendar is dropped (kept, struck through) when you added anything to it,
   else deleted. The status bar shows how fresh the mirror is.
@@ -133,11 +133,15 @@ same tokens.
 Drag the ● handle of a hovered card onto another to link (kind inferred:
 broader → narrower is a breakdown, out of a decision a branch, otherwise a
 dependency); drop it on empty canvas to create the next node there.
-⌘-drag on the timescale draws a time block; **⇧-drag** on empty timescale
-sweeps a new **Event** over that time (snapped to the zoom's step; down
-the screen when vertical; touch: long-press, then drag) and opens the editor
-with the time set: type its title, ↵ saves, Esc or an empty title discards.
-(A plain drag still selects; ⇧-click still adds to the selection.) Dragging a bar moves it in time
+On the timescale, **drag on empty time** to sweep a new **Event** over it,
+as in Google Calendar (snapped to the zoom's step, previewed as you drag;
+down the screen when vertical; touch: long-press, then drag); on release the
+editor opens with the time set: type its title, ↵ saves (in Google Calendar
+too), Esc or an empty title discards, ⌘Z undoes. A click (under 6 px and one
+snap step) makes nothing. **⇧-drag** selects what its box touches, adding to
+the selection; ⌘-drag draws a time block (a task); panning stays on scroll,
+trackpad and Space-drag. Flow canvases are unchanged (a drag selects).
+Dragging a bar moves it in time
 (snapped to a step that follows the zoom; ⌘ for free); its edges resize it;
 ⌘ while dragging an untimed card drops it onto the timescale.
 

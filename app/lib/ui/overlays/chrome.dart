@@ -381,7 +381,8 @@ class HelpSheet extends StatelessWidget {
       ('⌘↵', 'New sibling'),
       ('Drag the ● handle', 'Link to a node, or drop on empty canvas for a new one'),
       ('⌘-drag (timescale)', 'Draw a time block'),
-      ('⇧-drag (timescale)', 'New event over that time (touch: long-press, then drag); Esc cancels'),
+      ('Drag on empty time', 'New event over that time, like Google Calendar (touch: long-press, then drag); Esc cancels'),
+      ('⇧-drag (timescale)', 'Select what the box touches (adds to the selection)'),
       ('Right-click', 'Add a node of any kind'),
     ]),
     ('Standing Order', [

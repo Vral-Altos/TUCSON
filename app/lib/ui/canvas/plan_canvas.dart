@@ -79,12 +79,16 @@ class _MarqueeDrag extends _Drag {
 }
 
 class _RangeDrag extends _Drag {
-  _RangeDrag(this.startWorld, {this.event = false});
-  final Offset startWorld;
+  _RangeDrag(this.startWorld, this.startScreen, {this.event = false, this.armed = false});
+  final Offset startWorld, startScreen;
 
-  /// ⇧-drag (touch: long-press, then drag): the range becomes an Event;
-  /// ⌘-drag: a time block (a task).
+  /// A plain drag on empty timescale (touch: long-press, then drag): the
+  /// range becomes an Event; ⌘-drag: a time block (a task).
   final bool event;
+
+  /// Set once the pointer has gone far enough (6 px or a snap step): a
+  /// click creates nothing.
+  bool armed;
   (DateTime, DateTime)? range;
   double laneY = 0;
 }
@@ -894,9 +898,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       _startCreate(world);
       return;
     }
-    if (isTimescale && (_cmd || _shift)) {
-      // ⌘-drag: a time block; ⇧-drag: an Event (a plain drag still selects).
-      _drag = _RangeDrag(world, event: !_cmd);
+    if (isTimescale && (_cmd || (!_shift && e.kind != PointerDeviceKind.touch))) {
+      // Like Google Calendar: a plain drag on empty time sweeps an Event;
+      // ⌘-drag a time block. ⇧-drag selects (adding to the selection).
+      _drag = _RangeDrag(world, e.localPosition, event: !_cmd);
       return;
     }
     _drag = _MarqueeDrag(world, _shift ? ref.read(selectionProvider).nodes : const {});
@@ -907,7 +912,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       _longPress = Timer(longPressDelay, () {
         if (!mounted || _drag is! _MarqueeDrag) return;
         HapticFeedback.selectionClick();
-        final d = _RangeDrag(world, event: true);
+        final d = _RangeDrag(world, e.localPosition, event: true, armed: true);
         _drag = d;
         interaction.value = const InteractionState();
         _sweepRange(d, world);
@@ -944,6 +949,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         selectedNodes.value = {...drag.base, ...layout.value.within(drag.rect!)};
         interaction.value = InteractionState(marquee: drag.rect);
       case _RangeDrag():
+        if (!drag.armed) {
+          final along = isVertical ? (world.dy - drag.startWorld.dy) : (world.dx - drag.startWorld.dx);
+          final step = view.time.snapStep.inMilliseconds / 3600000 * view.pxPerHour;
+          if ((e.localPosition - drag.startScreen).distance < 6 && along.abs() < step) return;
+          drag.armed = true;
+        }
         _sweepRange(drag, world);
     }
   }
@@ -1106,7 +1117,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         }
       case _RangeDrag():
         interaction.value = const InteractionState();
-        if (drag.range != null) {
+        if (!drag.armed) {
+          // A click on empty time: nothing is made; the selection clears.
+          ref.read(selectionProvider.notifier).clear();
+        } else if (drag.range != null) {
           final kind = drag.event ? NodeKind.event : null;
           if (isVertical) {
             _startCreate(Offset(verticalRegions(view.size.width).shortLeft, view.timePos(drag.range!.$1)), time: drag.range, kindHint: kind);

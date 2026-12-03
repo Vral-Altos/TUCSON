@@ -410,20 +410,22 @@ with sync_playwright() as pw:
     check(gym and gym['kind'] == 'task' and gym['startAt'] == a and gym['endAt'] == a + dt.timedelta(minutes=90),
           '⌘-drag draws a time block')
     b = slot + dt.timedelta(hours=9)
-    page.keyboard.down('Shift')
+    n_click = len(docs('tucson_plan_nodes'))
+    page.mouse.click(x_of(b) + 30, 320)  # a click on empty time
+    settle(page, 500)
+    check(len(docs('tucson_plan_nodes')) == n_click, 'a click on empty time creates nothing')
     page.mouse.move(x_of(b) + 1, 320)
     page.mouse.down()
     page.mouse.move(x_of(b + dt.timedelta(minutes=45)) + 1, 322, steps=10)
     page.screenshot(path=f'{OUT}/08a_event_range.png')
     page.mouse.up()
-    page.keyboard.up('Shift')
     settle(page, 300)
     entry(page, 'Dentist')
     page.keyboard.press('Escape')
     settle(page)
     _, dentist = by_title('Dentist')
     check(dentist and dentist['kind'] == 'event' and dentist['startAt'] == b and dentist['endAt'] == b + dt.timedelta(minutes=45),
-          '⇧-drag sweeps a new Event over that time')
+          'a plain drag on empty time sweeps a new Event over that time (like Google Calendar)')
     made = CAL.get((dentist or {}).get('eventId') or '-', {})
     check(dentist and dentist.get('calendarId') == 'primary' and made.get('summary') == 'Dentist',
           f"…made in Google Calendar too (the primary calendar; writes {CAL_WRITES[-1:]})")
@@ -437,16 +439,28 @@ with sync_playwright() as pw:
     settle(page, 1200)
     check(by_title('Dentist')[1] is not None and made.get('status') == 'confirmed', '⌘Z restores it in both')
     n_before = len(docs('tucson_plan_nodes'))
-    page.keyboard.down('Shift')
     page.mouse.move(x_of(b) + 1, 400)
     page.mouse.down()
     page.mouse.move(x_of(b + dt.timedelta(minutes=30)) + 1, 400, steps=6)
     page.mouse.up()
-    page.keyboard.up('Shift')
     settle(page, 300)
     page.keyboard.press('Escape')
     settle(page)
-    check(len(docs('tucson_plan_nodes')) == n_before, '⇧-drag then Esc creates nothing')
+    check(len(docs('tucson_plan_nodes')) == n_before, 'a drag then Esc creates nothing')
+    # ⇧-drag around the Dentist bar selects it (the marquee), making nothing.
+    page.keyboard.down('Shift')
+    page.mouse.move(x_of(b) - 20, 290)
+    page.mouse.down()
+    page.mouse.move(x_of(b + dt.timedelta(minutes=60)), 460, steps=8)
+    page.mouse.up()
+    page.keyboard.up('Shift')
+    settle(page, 300)
+    page.keyboard.press('d')  # marks the selection done
+    settle(page)
+    _, dentist = by_title('Dentist')
+    check(len(docs('tucson_plan_nodes')) == n_before and dentist and dentist['status'] == 'done', '⇧-drag selects (the marquee) and makes nothing')
+    page.keyboard.press('Meta+z')
+    settle(page)
 
     # ── Zoomed out to three years: short items are culled, long ones stay ─
     for _ in range(40):
@@ -484,6 +498,8 @@ with sync_playwright() as pw:
         settle(page, 900)
         if CAL_WRITES:
             break
+        page.keyboard.press('Escape')  # missed: an empty-time drag opened a new Event; discard it
+        settle(page, 300)
     ev = docs('tucson_plan_nodes')['gcal_e2e_1']
     moved = ev_start + dt.timedelta(hours=1)
     cal_start = CAL['e2e1']['start']['dateTime']

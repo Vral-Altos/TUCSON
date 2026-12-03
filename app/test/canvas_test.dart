@@ -347,7 +347,7 @@ void main() {
     await unmount(tester);
   });
 
-  group('⇧-drag on the timescale creates an Event', () {
+  group('a drag on empty timescale creates an Event (like Google Calendar)', () {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day, now.hour); // the timescale opens on now
 
@@ -359,10 +359,8 @@ void main() {
       ).toFields());
     };
 
-    Future<void> shiftDrag(WidgetTester tester, Offset from, Offset to) async {
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    Future<void> sweep(WidgetTester tester, Offset from, Offset to) async {
       await mouseDrag(tester, from, to);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await settle(tester);
     }
 
@@ -379,7 +377,7 @@ void main() {
       final db = await pumpWorkspace(tester, seed: seed(), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
       final ref = cardRect(tester, 'Ref'); // left = start, 60 px an hour
-      await shiftDrag(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
+      await sweep(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
       expect(find.byType(TextField), findsOneWidget);
       expect(find.text('New event…'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'Lunch with A');
@@ -393,7 +391,7 @@ void main() {
       expect((n['source'], n['calendarId']), ('calendar', 'primary'));
       expect(cal.events['primary']![n['eventId']]!['summary'], 'Lunch with A');
       // +none: a plan-only event.
-      await shiftDrag(tester, Offset(ref.left + 301, 600), Offset(ref.left + 358, 600));
+      await sweep(tester, Offset(ref.left + 301, 600), Offset(ref.left + 358, 600));
       expect(find.text('No calendar (plan only)'), findsNothing);
       await tester.enterText(find.byType(TextField), 'Think +none');
       await tester.pump();
@@ -406,12 +404,33 @@ void main() {
       await unmount(tester);
     });
 
+    testWidgets('a click on empty time makes nothing; ⇧-drag selects instead', (tester) async {
+      final db = await pumpWorkspace(tester, seed: seed(), calendar: FakeCalendar());
+      await tester.pump(const Duration(milliseconds: 500));
+      final ref = cardRect(tester, 'Ref');
+      // A click, and a 3 px wobble (under 6 px and a snap step): nothing.
+      await mouseDrag(tester, Offset(ref.left + 200, 600), Offset(ref.left + 200, 600));
+      await tester.pump(const Duration(milliseconds: 400)); // not a double-click
+      await mouseDrag(tester, Offset(ref.left + 260, 600), Offset(ref.left + 263, 601));
+      expect(find.byType(TextField), findsNothing);
+      expect((await docs(db, PlanCollections.nodes)).length, 1);
+      // ⇧-drag around the Ref bar: it is selected (the inspector shows it), nothing is made.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await mouseDrag(tester, Offset(ref.left - 10, ref.top - 10), Offset(ref.right + 10, ref.bottom + 10));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await settle(tester);
+      expect(find.textContaining('New '), findsNothing); // no create editor
+      expect(ProviderScope.containerOf(tester.element(find.byType(Workspace))).read(selectionProvider).nodes, {'ref'});
+      expect((await docs(db, PlanCollections.nodes)).length, 1);
+      await unmount(tester);
+    });
+
     testWidgets('Esc (or an empty title) discards it', (tester) async {
       final cal = FakeCalendar();
       final db = await pumpWorkspace(tester, seed: seed(), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
       final ref = cardRect(tester, 'Ref');
-      await shiftDrag(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
+      await sweep(tester, Offset(ref.left + 121, 600), Offset(ref.left + 238, 600));
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await settle(tester);
       expect(find.byType(TextField), findsNothing);
@@ -424,7 +443,7 @@ void main() {
       final db = await pumpWorkspace(tester, seed: seed(vertical: true), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
       final ref = cardRect(tester, 'Ref'); // top = start
-      await shiftDrag(tester, Offset(300, ref.top + 121), Offset(300, ref.top + 149));
+      await sweep(tester, Offset(300, ref.top + 121), Offset(300, ref.top + 149));
       await tester.enterText(find.byType(TextField), 'Call');
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await waitForCalendar(tester);

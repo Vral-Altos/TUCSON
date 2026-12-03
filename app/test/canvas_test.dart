@@ -509,7 +509,7 @@ void main() {
     expect(find.text('Break this down', findRichText: true), findsNWidgets(2)); // the bubble and the header
     expect(find.textContaining('TUCSON app context'), findsNothing);
     expect(find.text('Plan · 1 selected'), findsNWidgets(2)); // the composer's chip and the sent message's
-    expect(find.textContaining('Waking the cloud runner'), findsOneWidget);
+    expect(find.text('Sending…'), findsOneWidget); // chat_mesh's TurnView before a worker takes it (editable, cancellable)
     expect(tucsonContextSummary('canvas "Plan" (flow, id k); selected: task "A" (id a), task "B" (id b) and 3 more'), 'Plan · 5 selected');
 
     // The worker takes it and streams progress; Stop asks it to end the turn.

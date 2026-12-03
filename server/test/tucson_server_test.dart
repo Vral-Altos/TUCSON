@@ -709,6 +709,62 @@ void main() {
       expect((await db.get('${PlanCollections.nodes}/late'))!.data.containsKey('recurrence'), isFalse);
     });
 
+    test('schedule_sessions: Sessions into their context blocks around the rota, committed and linked; again changes nothing', () async {
+      // Today (Singapore) is a shift; tomorrow is off-shift day 1.
+      final sg = DateTime.now().toUtc().add(const Duration(hours: 8));
+      String day(int plus) {
+        final d = DateTime.utc(sg.year, sg.month, sg.day).add(Duration(days: plus));
+        return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      }
+      final shift = apis.addEvent('Shift', '', '');
+      shift['start'] = {'date': day(0)};
+      shift['end'] = {'date': day(1)};
+      apis.addEvent('Dinner', '${day(1)}T18:00:00+08:00', '${day(1)}T19:00:00+08:00');
+      await put(PlanCollections.nodes, 'proj', const PlanNode(id: 'proj', kind: NodeKind.project, title: 'Thesis', priority: 3).toFields());
+      for (final (id, est) in [('s1', 90), ('s2', 60)]) {
+        await put(PlanCollections.nodes, id, PlanNode(id: id, kind: NodeKind.session, title: 'Draft $id', estMinutes: est,
+            objectives: 'Section $id', context: const WorkContext(block: 'peak'), createdAt: DateTime.utc(2026, 1, id == 's1' ? 1 : 2)).toFields());
+        await put(PlanCollections.links, 'p$id', PlanLink(id: 'p$id', from: 'proj', to: id, kind: LinkKind.breakdown).toFields());
+      }
+      await put(PlanCollections.links, 'dep', const PlanLink(id: 'dep', from: 's1', to: 's2', kind: LinkKind.dependency).toFields());
+      await ok('calendar_sync');
+
+      expect((await fails('schedule_sessions'))['error'], contains('No context blocks'));
+      await fails('tucson_set_context_blocks', {'reason': 'x', 'blocks': [{'name': 'peak', 'start': '18:00', 'end': '17:00'}]});
+      await ok('tucson_set_context_blocks', {
+        'reason': 'doctrine §4',
+        'blocks': [{'name': 'peak', 'tier': 1, 'start': '18:00', 'end': '22:30'}],
+        'offDay1Start': '11:00',
+        'bufferMinutes': 10,
+        'areaCalendars': {'project': 'primary'},
+      });
+      expect(((await ok('tucson_context_blocks'))['blocks'] as List).single['name'], 'peak');
+      expect(((await call('tucson_preferences')).content.single as TextContent).text, isNot(contains('peak'))); // not a rule
+
+      // Proposed only: nothing written.
+      final proposed = await ok('schedule_sessions', {'days': 5});
+      final placed = proposed['placed'] as List;
+      expect([for (final p in placed) (p['sessionId'], p['start'])],
+          [('s1', '${day(1)}T19:10:00+08:00'), ('s2', '${day(1)}T20:50:00+08:00')]); // after dinner + 10; s2 after s1
+      expect(((proposed['days'] as Map)[day(0)], (proposed['days'] as Map)[day(1)]), ('shift', 'off1'));
+      expect(apis.calendars['primary']!.values.where((e) => e['summary'] == 'Draft s1'), isEmpty);
+
+      final done = await ok('schedule_sessions', {'days': 5, 'commit': true, 'approval': 'yes, schedule them'});
+      expect((done['committed'] as Map)['versionId'], isNotNull);
+      final made = apis.calendars['primary']!.values.where((e) => '${e['summary']}'.startsWith('Draft')).toList();
+      expect(made, hasLength(2));
+      expect(made.first['extendedProperties']['private']['tucsonNode'], 's1');
+      expect(made.first['description'], 'Section s1');
+      final s1 = (await db.get('${PlanCollections.nodes}/s1'))!.data;
+      expect(s1['scheduledEventId'], made.first['id']);
+      expect(s1['startAt'], isNull); // the Session stays date-agnostic; its event has the time
+
+      final again = await ok('schedule_sessions', {'days': 5, 'commit': true, 'approval': 'yes'});
+      expect(again['placed'], isEmpty);
+      expect((again['kept'], again['proposal']), (2, null));
+      expect(apis.calendars['primary']!.values.where((e) => '${e['summary']}'.startsWith('Draft')), hasLength(2));
+    });
+
     test('updating a node: done unblocks its dependants; times are validated', () async {
       await ok('plan_update_node', {'id': 'fly', 'status': 'done'});
       final next = (await ok('plan_next_actions'))['list'] as List;

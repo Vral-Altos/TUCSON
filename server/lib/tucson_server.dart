@@ -18,6 +18,7 @@ import 'src/calendar_mirror.dart';
 import 'src/notion_api.dart';
 import 'src/plan.dart';
 import 'src/schedule.dart';
+import 'src/sessions.dart';
 
 export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
@@ -25,6 +26,7 @@ export 'src/credentials.dart';
 export 'src/notion_api.dart';
 export 'src/plan.dart';
 export 'src/schedule.dart';
+export 'src/sessions.dart';
 
 base class TucsonServer extends MCPServer with ToolsSupport {
   TucsonServer(
@@ -40,6 +42,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
        schedule = Schedule(calendar, db, clock: clock),
        plan = PlanStore(db, clock: clock),
        mirror = CalendarMirror(calendar, db, clock: clock),
+       sessions = SessionScheduler(db, PlanStore(db, clock: clock), Schedule(calendar, db, clock: clock), calendar, clock: clock),
        super.fromStreamChannel(
          implementation: Implementation(name: 'tucson', version: '0.1.0'),
          instructions:
@@ -361,6 +364,45 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'force': Schema.bool(),
             'reason': Schema.string(),
           }, required: ['changeId']): (a) => plan.revert(_str(a, 'changeId'), force: a['force'] == true, reason: '${a['reason'] ?? ''}'),
+      _tool('schedule_sessions',
+          'Fits unscheduled Sessions into free time in their context blocks (tucson_context_blocks), in Standing '
+          'Order priority (project order, sequence, dependencies first), on off-shift days only (shift days come '
+          'from the calendar), around events with a buffer. Sessions already on the calendar are kept (minimum '
+          'disruption; running it again changes nothing). Returns what it placed and why the rest were not, as '
+          'one calendar proposal; commit: true commits it at once (Full Permissions, or quote the approval) and '
+          'links each Session to its event (scheduledEventId). It also runs daily at 06:30 SGT on the cloud runner.',
+          {
+            'from': Schema.string(description: 'ISO 8601; default now.'),
+            'days': Schema.int(description: 'How far ahead from `from`, 1-28. Default 7.'),
+            'commit': Schema.bool(description: 'Commit the proposal now. Default false (propose only).'),
+            'approval': Schema.string(description: "The operator's approving words, quoted; omit under Full Permissions."),
+            'trigger': Schema.string(description: 'What prompted it (e.g. "after shift", "USO updated").'),
+          }): _scheduleSessions,
+      _tool('tucson_context_blocks',
+          "The operator's context blocks (doctrine §4–5 as data): name, energy tier, local window, rota days "
+          '(shift | off1 | off2), the shift marker, the day-1 start, the buffer and which calendar each area\'s '
+          'Sessions go in.',
+          {}, readOnly: true): (_) async => (await sessions.blocks())?.toFields() ?? {'blocks': null, 'note': 'Not defined yet.'},
+      _tool('tucson_set_context_blocks',
+          "Replaces the context blocks (only when the operator defines or changes them). Times are local HH:MM.",
+          {
+            'blocks': Schema.list(items: Schema.object(properties: {
+              'name': Schema.string(),
+              'tier': Schema.int(description: '1 (peak) … 5 (trough).'),
+              'start': Schema.string(description: 'HH:MM local.'),
+              'end': Schema.string(description: 'HH:MM local.'),
+              'days': Schema.list(items: Schema.string(), description: 'shift | off1 | off2. Default off1, off2.'),
+              'note': Schema.string(),
+            }, required: ['name', 'start', 'end'])),
+            'shiftTitlePrefix': Schema.string(description: 'Default "Shift".'),
+            'shiftCalendarId': Schema.string(),
+            'offDay1Start': Schema.string(description: 'HH:MM: nothing earlier on off-shift day 1.'),
+            'bufferMinutes': Schema.int(),
+            'areaCalendars': Schema.object(description: 'area → calendar id.'),
+            'defaultCalendar': Schema.string(),
+            'utcOffsetMinutes': Schema.int(description: 'Default 480 (Singapore).'),
+            'reason': Schema.string(),
+          }, required: ['blocks', 'reason']): (a) => sessions.setBlocks(a, reason: '${a['reason'] ?? ''}'),
       _tool('calendar_sync',
           'Mirrors the calendars shown in Google Calendar (14 days back, 90 ahead) into the plan as Event nodes now '
           '(it also runs every 10 minutes and after each commit).',
@@ -375,6 +417,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final Schedule schedule;
   final PlanStore plan;
   final CalendarMirror mirror;
+  final SessionScheduler sessions;
   final Telemetry? telemetry;
   final DateTime Function() _clock;
 
@@ -625,7 +668,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     };
     final id = a['id'] as String?;
     if (id == null) return {'id': (await db.add(TucsonCollections.preferences, data)).id};
-    if (id.contains('/') || await db.get('${TucsonCollections.preferences}/$id') == null) {
+    if (id.contains('/') || id == ContextBlocks.docId || await db.get('${TucsonCollections.preferences}/$id') == null) {
       throw ScheduleError('No preference "$id".');
     }
     await db.set('${TucsonCollections.preferences}/$id', data, mask: data.keys.toList());
@@ -634,8 +677,16 @@ base class TucsonServer extends MCPServer with ToolsSupport {
 
   Future<Object?> _preferences(Map<String, Object?> a) async => [
     for (final d in await db.list(TucsonCollections.preferences))
-      if (a['includeRetired'] == true || d.data['status'] != 'retired') {'id': d.id, ...d.data},
+      if (d.id != ContextBlocks.docId && (a['includeRetired'] == true || d.data['status'] != 'retired')) {'id': d.id, ...d.data},
   ];
+
+  Future<Object?> _scheduleSessions(Map<String, Object?> a) async {
+    final from = a['from'] is String ? DateTime.parse(a['from'] as String) : _clock();
+    final days = _int(a, 'days', 7, 28);
+    final approval = a['commit'] == true ? await _approval(a) : null;
+    final run = sessions.run(from: from, to: from.add(Duration(days: days)), approval: approval, trigger: '${a['trigger'] ?? ''}');
+    return approval == null ? run : _thenMirror(run);
+  }
 
   // ---- Notion
 

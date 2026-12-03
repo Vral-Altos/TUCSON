@@ -32,6 +32,18 @@ in `state/profile.md`). This repo holds:
   `objectives`, `context`, `scheduledEventId`): `uso_get`, `uso_pin`,
   `uso_unpin`, `uso_reorder`, and `plan_frontload` (subtasks, Sessions,
   objectives and context for tasks as one change).
+- **Session scheduler** (`server/lib/src/sessions.dart`): `schedule_sessions`
+  fits unscheduled Sessions, in Standing Order priority with dependencies
+  first, into free time in their context blocks on off-shift days (shift
+  days: "Shift…" events in the configured calendar), around events with a
+  buffer, as one calendar proposal; `commit: true` commits and links them
+  (`scheduledEventId`). Placed Sessions are kept, so it is idempotent. The
+  blocks are data in `tucson_preferences/context_blocks`
+  (`tucson_context_blocks`, `tucson_set_context_blocks`, or
+  `tucson_mcp set-context-blocks FILE`). The runner's sweep runs
+  `tucson_mcp schedule-sessions --daily` (once a day from 06:30 SGT, under
+  the operator's confirmed standing preference; without it, proposes only;
+  last run in `tucson_plan_sync/sessions`).
 - **Calendar mirror**: Google Calendar → Event nodes (`CalendarMirror`;
   `tucson_mcp sync-calendar`, run by the cloud runner's sweep through
   `VA_SWEEP_COMMANDS`; `calendar_sync`; after each commit/rollback). Nodes

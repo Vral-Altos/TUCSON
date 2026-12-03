@@ -28,6 +28,15 @@ import 'package:tucson_server/tucson_server.dart';
 ///   tucson_mcp sync-calendar
 ///       Mirrors Google Calendar into the plan as Event nodes (the cloud
 ///       runner runs it on its sweep, every 10 minutes).
+///   tucson_mcp schedule-sessions [--daily] [--days N]
+///       Schedules unscheduled Sessions for the next N days (default 7) and
+///       commits under the operator's standing approval (a confirmed
+///       preference to schedule Sessions daily; without one it only
+///       proposes). --daily: once a day, from 06:30 local (the runner's
+///       sweep calls it every 10 minutes).
+///   tucson_mcp set-context-blocks FILE
+///       Replaces the context blocks with FILE (JSON, as
+///       tucson_set_context_blocks takes; e.g. context_blocks.json).
 ///
 /// Google access: the operator's application-default login on the Mac, the
 /// runner's service account in the cloud. Project: `TUCSON_PROJECT`
@@ -77,6 +86,50 @@ Future<void> main(List<String> args) async {
         stderr.writeln('Calendar mirror failed: $e');
         exit(1);
       }
+    case 'schedule-sessions':
+      final db = Firestore(rest);
+      final scheduler = SessionScheduler(db, PlanStore(db), Schedule(calendar, db), calendar);
+      final i = args.indexOf('--days');
+      final days = i < 0 || i + 1 >= args.length ? 7 : (int.tryParse(args[i + 1]) ?? 7).clamp(1, 28);
+      try {
+        final cfg = await scheduler.blocks();
+        if (cfg == null) _fail('No context blocks defined (tucson_mcp set-context-blocks FILE).');
+        final now = DateTime.now().toUtc();
+        final local = now.add(cfg.offset);
+        final today = '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')}';
+        const state = SessionScheduler.statusPath;
+        if (args.contains('--daily')) {
+          final last = (await db.get(state))?.data['lastDailyRun'];
+          if (local.hour * 60 + local.minute < 6 * 60 + 30 || last == today) {
+            stderr.writeln('Sessions: not due (daily from 06:30; last $last).');
+            exit(0);
+          }
+        }
+        // His standing approval: a confirmed rule to schedule Sessions daily.
+        final standing = [
+          for (final d in await db.list(TucsonCollections.preferences))
+            if (d.data['status'] == 'confirmed' && '${d.data['rule']}'.toLowerCase().contains('schedule unscheduled sessions')) d,
+        ].firstOrNull;
+        final approval = standing == null ? null : 'Standing approval (tucson_preferences/${standing.id}): ${standing.data['rule']}';
+        final r = await scheduler.run(from: now, to: now.add(Duration(days: days)), approval: approval, trigger: 'daily sweep');
+        if (r['committed'] != null) await CalendarMirror(calendar, db).sync();
+        await db.set(state, {'lastDailyRun': today, 'lastRunAt': now, 'placed': (r['placed'] as List).length, 'unplaced': (r['unplaced'] as List).length,
+          'committed': r['committed'] != null}, mask: ['lastDailyRun', 'lastRunAt', 'placed', 'unplaced', 'committed']);
+        stderr.writeln('Sessions: ${(r['placed'] as List).length} placed${approval == null ? ' (proposed only: no standing approval)' : ''}, '
+            '${(r['unplaced'] as List).length} not placed, ${r['kept']} kept.');
+        exit(0);
+      } catch (e) {
+        stderr.writeln('Sessions failed: $e');
+        exit(1);
+      }
+    case 'set-context-blocks':
+      if (args.length < 2) _fail('usage: tucson_mcp set-context-blocks FILE');
+      final db = Firestore(rest);
+      final fields = (jsonDecode(await File(args[1]).readAsString()) as Map).cast<String, Object?>();
+      final saved = await SessionScheduler(db, PlanStore(db), Schedule(calendar, db), calendar)
+          .setBlocks(fields, reason: '${fields['reason'] ?? 'set from ${args[1]}'}');
+      stderr.writeln('Context blocks: ${(saved['blocks'] as List).length} saved.');
+      exit(0);
     case 'check':
       var ok = true;
       try {
@@ -102,7 +155,7 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, notion-root, check (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, notion-root, check, sync-calendar, schedule-sessions, set-context-blocks (none = serve).');
   }
 }
 

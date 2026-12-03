@@ -56,7 +56,7 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
 
 - **Calendar events are Event nodes, and Events live in a calendar.**
   TUCSON's server mirrors the calendars shown in your Google Calendar (14
-  days back, 90 ahead) into the plan every 10 minutes (cloud runner sweep),
+  days back, 90 ahead) into the plan every 30 minutes (cloud runner sweep),
   after each calendar commit, and on `calendar_sync`. Each event keeps **its
   colour in Google Calendar** (its own, else its calendar's). Every Event has
   a **Calendar** (inspector picker; quick entry `+name`, e.g. `Dentist @fri

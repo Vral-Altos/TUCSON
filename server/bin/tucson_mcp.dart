@@ -27,13 +27,13 @@ import 'package:tucson_server/tucson_server.dart';
 ///       Verifies both connections (counts only, no content).
 ///   tucson_mcp sync-calendar
 ///       Mirrors Google Calendar into the plan as Event nodes (the cloud
-///       runner runs it on its sweep, every 10 minutes).
+///       runner runs it on its sweep, every 30 minutes).
 ///   tucson_mcp schedule-sessions [--daily] [--days N]
 ///       Schedules unscheduled Sessions for the next N days (default 7) and
 ///       commits under the operator's standing approval (a confirmed
 ///       preference to schedule Sessions daily; without one it only
 ///       proposes). --daily: once a day, from 06:30 local (the runner's
-///       sweep calls it every 10 minutes).
+///       sweep calls it every 30 minutes).
 ///   tucson_mcp set-context-blocks FILE
 ///       Replaces the context blocks with FILE (JSON, as
 ///       tucson_set_context_blocks takes; e.g. context_blocks.json).

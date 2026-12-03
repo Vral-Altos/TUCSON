@@ -424,7 +424,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           }, required: ['blocks', 'reason']): (a) => sessions.setBlocks(a, reason: '${a['reason'] ?? ''}'),
       _tool('calendar_sync',
           'Mirrors the calendars shown in Google Calendar (14 days back, 90 ahead) into the plan as Event nodes now '
-          '(it also runs every 10 minutes and after each commit).',
+          '(it also runs every 30 minutes and after each commit).',
           {}): (_) => mirror.sync(),
     };
     tools.forEach((tool, handler) => registerTool(tool, _wrap(tool.name, handler)));

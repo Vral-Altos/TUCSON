@@ -172,6 +172,12 @@ reply streams in with what it is doing; *Stop* ends the turn. Calendar
 changes still wait for approval in the Console. *Propose to Calendar* opens
 its conversation here.
 
+The panels (Standing Order, chat, inspector, palette) float: drag one by its
+header to put it anywhere; the place is kept in this browser, clamped into the
+window (again when it changes size) and snapped to an edge when close. Its
+grip, double-clicked, docks it again (⌘K → *Dock all panels* for every one).
+The canvas underneath never moves with it.
+
 All shortcuts: `?` in the app (`lib/ui/overlays/chrome.dart`, `HelpSheet`).
 Every edit is undoable (⌘Z / ⌘⇧Z), including deletes with their links.
 

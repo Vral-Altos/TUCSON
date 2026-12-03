@@ -389,6 +389,10 @@ class HelpSheet extends StatelessWidget {
       ('O', 'Pinboard, projects in order with their next work, other work by area, recurring; drag a row to reorder'),
       ('P', 'Pin the selection to the top of the Standing Order (again: unpin)'),
     ]),
+    ('Panels', [
+      ('Drag a panel header', 'Move it anywhere (kept in this browser; stays inside the window)'),
+      ('Double-click its grip', 'Back to its dock (⌘K → Dock all panels: every one)'),
+    ]),
     ('TUCSON', [
       ('C', 'Chat with TUCSON (it sees the canvas and your selection)'),
       ('⌘K → TUCSON', 'Its edits; ↵ reverts one'),

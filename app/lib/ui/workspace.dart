@@ -10,6 +10,7 @@ import 'canvas/plan_canvas.dart';
 import 'format.dart';
 import 'overlays/chat.dart';
 import 'overlays/chrome.dart';
+import 'overlays/floating.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
 import 'overlays/uso.dart';
@@ -173,6 +174,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand('Vertical / horizontal timescale', Icons.view_agenda_outlined, () => _canvas?.toggleVertical(), shortcut: 'V'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
+      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'chat', 'inspector', 'palette'])),
       if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
     ];
   }
@@ -242,25 +244,37 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                   ),
                 ]),
               ),
+              // Floating panels: each can be dragged by its header (kept per
+              // panel); double-click its grip to dock it again.
               if (usoOpen)
-                Positioned(
-                  top: top,
-                  left: 12,
-                  child: UsoPanel(
-                    onFocusNode: _focusNode,
-                    onClose: () => ref.read(usoOpenProvider.notifier).set(false),
-                    maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'uso',
+                    dock: (w, p) => Offset(12, top),
+                    child: UsoPanel(
+                      onFocusNode: _focusNode,
+                      onClose: () => ref.read(usoOpenProvider.notifier).set(false),
+                      maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
+                    ),
                   ),
                 ),
               if (chatOpen)
-                Positioned(
-                  right: 12,
-                  bottom: 12,
-                  child: ChatPanel(key: _chatKey, canvas: canvas, onClose: _closeChat, width: chatWidth),
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'chat',
+                    dock: (w, p) => Offset(w.width - p.width - 12, w.height - p.height - 12),
+                    child: ChatPanel(key: _chatKey, canvas: canvas, onClose: _closeChat, width: chatWidth),
+                  ),
                 ),
-              // Beside the chat when both are open.
+              // Docked beside the chat when both are open.
               if (inspectorOpen && !sel.isEmpty)
-                Positioned(top: top, right: chatOpen ? 12 + chatWidth + 10 : 12, child: Inspector(onFocusNode: _focusNode)),
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'inspector',
+                    dock: (w, p) => Offset(w.width - p.width - (chatOpen ? 12 + chatWidth + 10 : 12), top),
+                    child: Inspector(onFocusNode: _focusNode),
+                  ),
+                ),
               if (_palette != null || _help) ...[
                 Positioned.fill(
                   child: GestureDetector(
@@ -269,11 +283,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                   ),
                 ),
                 if (_palette != null)
-                  Positioned(
-                    top: 90,
-                    left: 0,
-                    right: 0,
-                    child: Center(
+                  Positioned.fill(
+                    child: FloatingPanel(
+                      id: 'palette',
+                      dock: (w, p) => Offset((w.width - p.width) / 2, 90),
                       child: CommandPalette(
                         key: ValueKey(_palette),
                         mode: _palette!,

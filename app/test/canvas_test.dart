@@ -8,7 +8,9 @@ import 'package:plan_core/plan_core.dart';
 import 'package:tucson_app/data/providers.dart';
 import 'package:tucson_app/ui/app.dart';
 import 'package:tucson_app/ui/canvas/node_card.dart';
+import 'package:tucson_app/data/prefs.dart';
 import 'package:tucson_app/ui/canvas/plan_canvas.dart';
+import 'package:tucson_app/ui/overlays/floating.dart';
 import 'package:tucson_app/ui/phone/phone_edit.dart';
 import 'package:tucson_app/ui/theme.dart' show kindColor;
 import 'package:tucson_app/ui/overlays/chat.dart';
@@ -148,6 +150,49 @@ void main() {
     await tester.tapAt(const Offset(700, 450), kind: PointerDeviceKind.mouse);
     await settle(tester);
   }
+
+  testWidgets('floating panels: dragged by the header (not the canvas), kept, clamped into the window, snapped to an edge, docked by double-click', (tester) async {
+    addTearDown(() => resetPanels(const ['uso', 'chat', 'inspector', 'palette']));
+    await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 'p', kind: NodeKind.project, title: 'Launch')));
+    await selectCentre(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await settle(tester);
+    final panel = find.byKey(const ValueKey('uso-panel'));
+    final docked = tester.getTopLeft(panel);
+    final canvas = tester.state<PlanCanvasState>(find.byType(PlanCanvasView));
+    final pan = canvas.view.pan;
+    await tester.timedDragFrom(tester.getCenter(find.text('Standing Order')), const Offset(300, 200), const Duration(milliseconds: 300));
+    await settle(tester);
+    expect(tester.getTopLeft(panel), docked + const Offset(300, 200));
+    expect(canvas.view.pan, pan); // the canvas underneath stays put
+    expect(Prefs.get('panel.uso'), '${(docked.dx + 300).toStringAsFixed(1)},${(docked.dy + 200).toStringAsFixed(1)}');
+
+    // A smaller window: still wholly inside it.
+    tester.view.physicalSize = const Size(800, 600);
+    await settle(tester);
+    final r = tester.getRect(panel);
+    expect(r.right <= 800 && r.bottom <= 600 && r.left >= 0 && r.top >= 0, isTrue, reason: '$r');
+    tester.view.physicalSize = const Size(1400, 900);
+    await settle(tester);
+
+    // Near the left edge: snapped to the margin.
+    final at = tester.getRect(panel);
+    await tester.timedDragFrom(tester.getCenter(find.text('Standing Order')), Offset(20 - at.left, 0), const Duration(milliseconds: 300));
+    await settle(tester);
+    expect(tester.getRect(panel).left, FloatingPanel.margin);
+
+    // Double-click the grip: docked again (and forgotten).
+    final grip = find.descendant(of: panel, matching: find.byKey(const ValueKey('panel-grip')));
+    await tester.tap(grip, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(grip, kind: PointerDeviceKind.mouse);
+    await settle(tester);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.getTopLeft(panel), docked);
+    expect(Prefs.get('panel.uso'), '');
+    ProviderScope.containerOf(tester.element(find.byType(Workspace))).read(usoOpenProvider.notifier).set(false); // kept per browser
+    await unmount(tester);
+  });
 
   testWidgets('the Standing Order: O opens it; dragging a row reorders its project (sequence); pin moves a node to the pinboard', (tester) async {
     final db = await pumpWorkspace(tester, seed: (db) async {

@@ -359,6 +359,23 @@ with sync_playwright() as pw:
     page.keyboard.press('o')
     settle(page)
     page.screenshot(path=f'{OUT}/04b_standing_order.png')
+    # Its header drags it anywhere (the canvas underneath stays put); kept per browser.
+    settle(page, 900)
+    plan_view = lambda: {k: v for k, v in next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Plan').items() if k in ('viewX', 'viewY', 'viewScale')}
+    view_before = plan_view()
+    page.mouse.move(110, 40)
+    page.mouse.down()
+    page.mouse.move(410, 240, steps=12)
+    page.mouse.up()
+    settle(page, 1200)
+    page.screenshot(path=f'{OUT}/04c_standing_order_moved.png')
+    check(page.evaluate("localStorage.getItem('tucson.panel.uso')") == '312.0,212.0' and plan_view() == view_before,
+          f"dragging a panel's header moves it (kept: {page.evaluate("localStorage.getItem('tucson.panel.uso')")}), not the canvas")
+    page.mouse.click(330, 238)  # its grip, twice (as a person: Flutter ignores taps < 40 ms apart)
+    page.wait_for_timeout(120)
+    page.mouse.click(330, 238)
+    settle(page, 900)
+    check(page.evaluate("localStorage.getItem('tucson.panel.uso')") == '', 'double-clicking the grip docks it again')
     page.keyboard.press('o')
     page.keyboard.press('Meta+z')
     settle(page)

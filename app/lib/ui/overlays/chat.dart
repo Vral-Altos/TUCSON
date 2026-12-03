@@ -8,6 +8,7 @@ import '../../data/providers.dart';
 import '../app.dart';
 import '../format.dart';
 import '../theme.dart';
+import 'floating.dart';
 
 /// [chatThreadProvider] value for "a new conversation on the next message".
 const newChat = '';
@@ -143,9 +144,11 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
     );
   }
 
-  Widget _header(List<ChatThread> threads, ChatThread? thread) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+  Widget _header(List<ChatThread> threads, ChatThread? thread) => PanelDragArea(
+    child: Padding(
+    padding: const EdgeInsets.fromLTRB(8, 8, 6, 8),
     child: Row(children: [
+      const PanelGripIcon(),
       const TucsonMark(size: 18),
       const SizedBox(width: 8),
       Expanded(
@@ -196,6 +199,7 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
         onPressed: widget.onClose,
       ),
     ]),
+    ),
   );
 }
 

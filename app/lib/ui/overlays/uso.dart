@@ -5,6 +5,7 @@ import 'package:plan_core/plan_core.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
+import 'floating.dart';
 
 /// The Unified Standing Order (O): pinboard, then open projects with their
 /// work for the next three weeks, then non-project work by area, then daily
@@ -54,9 +55,11 @@ class UsoPanel extends ConsumerWidget {
         child: Material(
           type: MaterialType.transparency,
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 6, 4),
+            PanelDragArea(
+              child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 6, 4),
               child: Row(children: [
+                const PanelGripIcon(),
                 Icon(Icons.format_list_numbered_rounded, size: 16, color: VaColors.accentText),
                 const SizedBox(width: 8),
                 Text('Standing Order', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: VaColors.text)),
@@ -68,6 +71,7 @@ class UsoPanel extends ConsumerWidget {
                   onPressed: onClose,
                 ),
               ]),
+              ),
             ),
             Flexible(
               child: SingleChildScrollView(

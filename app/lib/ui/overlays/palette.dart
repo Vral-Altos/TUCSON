@@ -6,6 +6,7 @@ import 'package:plan_core/plan_core.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
+import 'floating.dart';
 
 enum PaletteMode { search, next, decisions, tucson }
 
@@ -190,6 +191,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            const PanelGripBar(),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 10, 4),
               child: Row(children: [

@@ -7,6 +7,7 @@ import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
+import 'floating.dart';
 import 'chat.dart' show tucsonFolder;
 
 /// The details of the one selected node or link, beside the canvas. Every
@@ -38,7 +39,13 @@ class Inspector extends ConsumerWidget {
       decoration: vaOverlayDecoration(radius: 14),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
-        child: Material(type: MaterialType.transparency, child: SingleChildScrollView(padding: const EdgeInsets.all(14), child: body)),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const PanelGripBar(),
+            Flexible(child: SingleChildScrollView(padding: const EdgeInsets.all(14), child: body)),
+          ]),
+        ),
       ),
     );
   }

@@ -16,6 +16,7 @@ import 'overlays/palette.dart';
 import 'overlays/uso.dart';
 import 'phone/event_sheet.dart';
 import 'phone/phone_edit.dart';
+import 'split.dart';
 import 'theme.dart';
 
 /// Below this width TUCSON is read-only (a phone).
@@ -30,14 +31,31 @@ class Workspace extends ConsumerStatefulWidget {
 }
 
 class _WorkspaceState extends ConsumerState<Workspace> {
+  /// Per pane and canvas: "pane/canvasId".
   final _canvasKeys = <String, GlobalKey<PlanCanvasState>>{};
   PaletteMode? _palette;
   bool _help = false;
   bool _seeding = false;
 
+  /// The focused pane's canvas (the only one without a split).
   PlanCanvasState? get _canvas {
     final id = ref.read(activeCanvasProvider);
-    return id == null ? null : _canvasKeys[id]?.currentState;
+    final pane = ref.read(splitProvider)?.focused ?? 0;
+    return id == null ? null : _canvasKeys['$pane/$id']?.currentState;
+  }
+
+  /// ⌘\: a second pane (another canvas, or this one again), or back to one.
+  void _toggleSplit() {
+    final split = ref.read(splitProvider.notifier);
+    if (ref.read(splitProvider) != null) {
+      split.close();
+    } else {
+      final active = ref.read(activeCanvasProvider);
+      final canvases = ref.read(planProvider).orderedCanvases;
+      final other = canvases.where((c) => c.id != active).firstOrNull ?? canvases.firstOrNull;
+      if (other != null) split.open(other.id);
+    }
+    setState(() => _palette = null);
   }
 
   /// A new plan gets a Flow canvas and a Timescale canvas.
@@ -106,6 +124,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       setState(() => _palette = PaletteMode.next);
       return true;
     }
+    if (k == LogicalKeyboardKey.backslash) {
+      _toggleSplit();
+      return true;
+    }
     const digits = [
       LogicalKeyboardKey.digit1, LogicalKeyboardKey.digit2, LogicalKeyboardKey.digit3,
       LogicalKeyboardKey.digit4, LogicalKeyboardKey.digit5, LogicalKeyboardKey.digit6,
@@ -172,6 +194,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand('Zoom to fit', Icons.fit_screen_outlined, () => _canvas?.fit(), shortcut: 'F'),
       PaletteCommand('Go to today', Icons.today_outlined, () => _canvas?.goToday(), shortcut: 'T'),
       PaletteCommand('Vertical / horizontal timescale', Icons.view_agenda_outlined, () => _canvas?.toggleVertical(), shortcut: 'V'),
+      PaletteCommand(ref.read(splitProvider) == null ? 'Split view: two canvases' : 'Close the split', Icons.vertical_split_outlined, _toggleSplit, shortcut: '⌘\\'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
       PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'chat', 'inspector', 'palette'])),
@@ -211,7 +234,11 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       WidgetsBinding.instance.addPostFrameCallback((_) => ref.read(activeCanvasProvider.notifier).open(activeId!));
     }
     final canvas = data.canvases[activeId]!;
-    final key = _canvasKeys.putIfAbsent(canvas.id, GlobalKey<PlanCanvasState>.new);
+    final split = ref.watch(splitProvider);
+    final other = split == null ? null : data.canvases[split.other];
+    if (split != null && other == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => ref.read(splitProvider.notifier).close()); // its canvas is gone
+    }
 
     return LayoutBuilder(builder: (context, constraints) {
       if (constraints.maxWidth < phoneBreakpoint) return PhoneWorkspace(canvas: canvas);
@@ -226,7 +253,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
           onKeyEvent: _onKey,
           child: Stack(
             children: [
-              Positioned.fill(child: PlanCanvasView(key: key, canvas: canvas)),
+              Positioned.fill(child: _panes(canvas, other == null ? null : split, other, constraints)),
               Positioned(
                 left: 12,
                 bottom: 12,
@@ -241,6 +268,8 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     onChat: chatOpen ? _closeChat : _openChat,
                     chatOpen: chatOpen,
                     onUso: () => ref.read(usoOpenProvider.notifier).toggle(),
+                    onSplit: _toggleSplit,
+                    split: split != null,
                   ),
                 ]),
               ),
@@ -317,6 +346,124 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         ),
       );
     });
+  }
+}
+
+extension on _WorkspaceState {
+  /// One canvas, or two side by side (stacked below [splitSideBySideWidth])
+  /// with a divider. The focused pane (clicked last) has the accent border
+  /// and the active canvas; the other pane keeps its own canvas and view.
+  Widget _panes(PlanCanvas active, SplitState? split, PlanCanvas? other, BoxConstraints box) {
+    if (split == null || other == null) return _pane(0, active, null);
+    final across = box.maxWidth >= splitSideBySideWidth;
+    final canvases = [split.focused == 0 ? active : other, split.focused == 1 ? active : other];
+    final total = across ? box.maxWidth : box.maxHeight;
+    return Flex(
+      direction: across ? Axis.horizontal : Axis.vertical,
+      children: [
+        Expanded(flex: (split.ratio * 1000).round(), child: _pane(0, canvases[0], split)),
+        MouseRegion(
+          cursor: across ? SystemMouseCursors.resizeColumn : SystemMouseCursors.resizeRow,
+          child: GestureDetector(
+            key: const ValueKey('split-divider'),
+            behavior: HitTestBehavior.opaque,
+            onPanUpdate: (d) {
+              final r = ref.read(splitProvider)?.ratio ?? 0.5;
+              ref.read(splitProvider.notifier).setRatio(r + (across ? d.delta.dx : d.delta.dy) / total);
+            },
+            onPanEnd: (_) => ref.read(splitProvider.notifier).commitRatio(),
+            child: Container(
+              width: across ? 6 : null,
+              height: across ? null : 6,
+              color: VaColors.border,
+            ),
+          ),
+        ),
+        Expanded(flex: ((1 - split.ratio) * 1000).round(), child: _pane(1, canvases[1], split)),
+      ],
+    );
+  }
+
+  Widget _pane(int pane, PlanCanvas c, SplitState? split) {
+    final view = PlanCanvasView(
+      key: _canvasKeys.putIfAbsent('$pane/${c.id}', GlobalKey<PlanCanvasState>.new),
+      canvas: c,
+      viewPrefsKey: pane == 1 ? 'split.view.${c.id}' : null,
+    );
+    if (split == null) return view;
+    final focused = split.focused == pane;
+    return Listener(
+      // After the canvas has handled the press: this pane has the focus now.
+      onPointerDown: (_) => ref.read(splitProvider.notifier).focus(pane),
+      child: Stack(fit: StackFit.expand, children: [
+        view,
+        IgnorePointer(
+          child: DecoratedBox(
+            key: ValueKey('pane-$pane${focused ? '-focused' : ''}'),
+            decoration: BoxDecoration(border: Border.all(color: focused ? VaColors.accentText : Colors.transparent, width: 2)),
+          ),
+        ),
+        Positioned(
+          top: 6,
+          left: 0,
+          right: 0,
+          child: Center(child: _PaneBar(pane: pane, canvas: c, focused: focused)),
+        ),
+      ]),
+    );
+  }
+}
+
+/// A pane's own canvas picker, and × to close the pane.
+class _PaneBar extends ConsumerWidget {
+  const _PaneBar({required this.pane, required this.canvas, required this.focused});
+  final int pane;
+  final PlanCanvas canvas;
+  final bool focused;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final canvases = ref.watch(planProvider).orderedCanvases;
+    final style = TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: focused ? VaColors.text : VaColors.muted);
+    return Container(
+      key: ValueKey('pane-bar-$pane'),
+      height: 28,
+      padding: const EdgeInsets.only(left: 8),
+      decoration: vaOverlayDecoration(radius: 8),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          PopupMenuButton<String>(
+            tooltip: 'This pane\'s canvas',
+            position: PopupMenuPosition.under,
+            onSelected: (id) {
+              final split = ref.read(splitProvider);
+              if (split == null) return;
+              if (split.focused == pane) {
+                ref.read(activeCanvasProvider.notifier).open(id);
+              } else {
+                ref.read(splitProvider.notifier).showOther(id);
+              }
+            },
+            itemBuilder: (_) => [for (final c in canvases) PopupMenuItem(value: c.id, child: Text(c.name))],
+            child: Row(children: [
+              Icon(canvas.kind == CanvasKind.timescale ? Icons.view_timeline_outlined : Icons.account_tree_outlined, size: 14, color: VaColors.muted),
+              const SizedBox(width: 6),
+              Text(canvas.name, style: style),
+              Icon(Icons.expand_more_rounded, size: 16, color: VaColors.muted),
+            ]),
+          ),
+          IconButton(
+            key: ValueKey('pane-close-$pane'),
+            tooltip: 'Close this pane',
+            visualDensity: VisualDensity.compact,
+            iconSize: 15,
+            icon: Icon(Icons.close_rounded, color: VaColors.muted),
+            onPressed: () => ref.read(splitProvider.notifier).closePane(pane),
+          ),
+        ]),
+      ),
+    );
   }
 }
 

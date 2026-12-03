@@ -301,6 +301,14 @@ class ActiveCanvasNotifier extends Notifier<String?> {
     Prefs.set('canvas', id);
     ref.read(selectionProvider.notifier).clear();
   }
+
+  /// A split's other pane takes the focus: its canvas is active now; the
+  /// selection stays (it is plan-wide, and the click goes on to select).
+  void focus(String id) {
+    if (state == id) return;
+    state = id;
+    Prefs.set('canvas', id);
+  }
 }
 
 /// A node is being typed in place (the inspector stays out of the way).

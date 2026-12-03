@@ -703,6 +703,46 @@ with sync_playwright() as pw:
     page.screenshot(path=f'{OUT}/10_flow_light.png')
     page.close()
 
+    # ── Split view: two canvases side by side ───────────────────────────
+    page = browser.new_page(viewport={'width': W, 'height': H}, color_scheme='dark')
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    sign_in(page)
+    settle(page, 1200)
+    split_pref = lambda: page.evaluate("localStorage.getItem('tucson.split')") or ''
+    sched_vertical = lambda: bool(next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Schedule').get('vertical'))
+    page.mouse.click(W / 4, H / 2)
+    page.keyboard.press('Meta+Backslash')
+    settle(page, 1200)
+    page.screenshot(path=f'{OUT}/12_split.png')
+    check(split_pref().count('|') == 2, f'⌘\\ opens a second pane (kept: {split_pref()})')
+    v0 = sched_vertical()
+    page.mouse.click(W * 3 / 4, H / 2)  # the right pane (Schedule) takes the focus
+    settle(page, 400)
+    page.keyboard.press('v')
+    settle(page, 900)
+    right_ok = sched_vertical() != v0
+    page.keyboard.press('v')
+    settle(page, 900)
+    page.mouse.click(W / 4, H / 2)  # the left pane (Plan, a Flow canvas): V does nothing there
+    settle(page, 400)
+    page.keyboard.press('v')
+    settle(page, 900)
+    check(right_ok and sched_vertical() == v0, 'keys go to the focused pane: V turns the right (Schedule) pane, not the left (Plan)')
+    page.mouse.move(W / 2 - 3 + 1, H / 2 + 100)
+    page.mouse.down()
+    page.mouse.move(W / 2 - 200, H / 2 + 100, steps=10)
+    page.mouse.up()
+    settle(page, 600)
+    ratio = float(split_pref().split('|')[1]) if split_pref().count('|') == 2 else 0
+    check(abs(ratio - (W / 2 - 200) / W) < 0.03, f'dragging the divider resizes the panes (kept: {ratio})')
+    # (Kept across a reload: the widget test re-mounts with the same prefs; here a
+    # reload would need a second emulator sign-in in the same browser context.)
+    page.screenshot(path=f'{OUT}/12b_split_resized.png')
+    page.keyboard.press('Meta+Backslash')
+    settle(page, 900)
+    check(split_pref() == '', '⌘\\ again: one canvas')
+    page.close()
+
     # ── Phone: read-only ────────────────────────────────────────────────
     count = len(docs('tucson_plan_nodes'))
     page = browser.new_page(viewport={'width': 390, 'height': 844}, color_scheme='dark', is_mobile=True, has_touch=True)

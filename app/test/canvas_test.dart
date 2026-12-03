@@ -151,6 +151,101 @@ void main() {
     await settle(tester);
   }
 
+  testWidgets('split view: ⌘\\ opens a second pane; the clicked pane takes the focus and its edits; one undo stack; divider, kept, stacked when narrow, × closes', (tester) async {
+    void forget() {
+      Prefs.set('split', '');
+      Prefs.set('canvas', '');
+    }
+    forget();
+    addTearDown(forget);
+    Future<void> seed(FakeFirebaseFirestore db) async {
+      await db.collection(PlanCollections.canvases).doc('a').set(const PlanCanvas(id: 'a', name: 'Alpha', kind: CanvasKind.flow, order: 1).toFields());
+      await db.collection(PlanCollections.canvases).doc('b').set(const PlanCanvas(id: 'b', name: 'Beta', kind: CanvasKind.flow, order: 2).toFields());
+    }
+    Future<void> cmd(LogicalKeyboardKey k) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(k);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await settle(tester);
+    }
+    Future<void> make(Offset at, String title) async {
+      await doubleClick(tester, at);
+      await tester.enterText(find.byType(TextField), title);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settle(tester);
+    }
+
+    var db = await pumpWorkspace(tester, seed: seed);
+    await tester.pump(const Duration(milliseconds: 500));
+    await cmd(LogicalKeyboardKey.backslash);
+    expect(find.byType(PlanCanvasView), findsNWidgets(2));
+    expect(Prefs.get('split'), startsWith('b|'));
+    expect(find.byKey(const ValueKey('pane-0-focused')), findsOneWidget);
+
+    // Click into the right pane: it has the focus, and what is made there lands on its canvas.
+    await make(const Offset(1050, 450), 'In Beta');
+    expect(find.byKey(const ValueKey('pane-1-focused')), findsOneWidget);
+    final container = ProviderScope.containerOf(tester.element(find.byType(Workspace)));
+    expect(container.read(activeCanvasProvider), 'b');
+    await make(const Offset(350, 450), 'In Alpha');
+    expect(find.byKey(const ValueKey('pane-0-focused')), findsOneWidget);
+    final placed = {for (final pl in await docs(db, PlanCollections.placements)) pl['canvasId']};
+    expect(placed, {'a', 'b'});
+    // One plan-wide undo stack: ⌘Z here takes back both, newest first.
+    await cmd(LogicalKeyboardKey.keyZ);
+    await cmd(LogicalKeyboardKey.keyZ);
+    expect(await docs(db, PlanCollections.nodes), isEmpty);
+
+    // The divider: dragged, kept.
+    await tester.timedDrag(find.byKey(const ValueKey('split-divider')), const Offset(-280, 0), const Duration(milliseconds: 300));
+    await settle(tester);
+    final ratio = double.parse(Prefs.get('split')!.split('|')[1]);
+    expect(ratio, closeTo(0.3, 0.02));
+
+    // Kept across a reload.
+    await unmount(tester);
+    db = await pumpWorkspace(tester, seed: seed);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PlanCanvasView), findsNWidgets(2));
+
+    // Narrow: stacked.
+    tester.view.physicalSize = const Size(1000, 800);
+    await settle(tester);
+    final top = tester.getRect(find.byKey(const ValueKey('pane-bar-0'))), bottom = tester.getRect(find.byKey(const ValueKey('pane-bar-1')));
+    expect(bottom.top > top.bottom + 100 && (bottom.center.dx - top.center.dx).abs() < 1, isTrue, reason: '$top $bottom');
+    tester.view.physicalSize = const Size(1400, 900);
+    await settle(tester);
+
+    // × closes a pane: one canvas again.
+    await tester.tap(find.byKey(const ValueKey('pane-close-1')));
+    await settle(tester);
+    expect(find.byType(PlanCanvasView), findsOneWidget);
+    expect(Prefs.get('split'), '');
+    await unmount(tester);
+  });
+
+  testWidgets('split view: the same canvas in both panes, each with its own view', (tester) async {
+    Prefs.set('split', 'k|0.5|0');
+    Prefs.set('canvas', 'k');
+    addTearDown(() {
+      Prefs.set('split', '');
+      Prefs.set('canvas', '');
+      Prefs.set('split.view.k', '');
+    });
+    await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 'p', kind: NodeKind.project, title: 'Launch')));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byType(PlanCanvasView), findsNWidgets(2));
+    expect(find.text('Launch'), findsNWidgets(2));
+    final states = tester.stateList<PlanCanvasState>(find.byType(PlanCanvasView)).toList();
+    final before = states[0].view.pan, right = states[1].view.pan;
+    await tester.timedDragFrom(const Offset(1050, 700), const Offset(-120, -80), const Duration(milliseconds: 300), buttons: kMiddleMouseButton);
+    await tester.pump(const Duration(milliseconds: 900)); // saved after 0.7 s
+    expect(states[1].view.pan, isNot(right)); // the right pane panned…
+    expect(states[0].view.pan, before); // …the left one, its own view, did not
+    expect(Prefs.get('split.view.k'), isNotNull);
+    await unmount(tester);
+  });
+
   testWidgets('floating panels: dragged by the header (not the canvas), kept, clamped into the window, snapped to an edge, docked by double-click', (tester) async {
     addTearDown(() => resetPanels(const ['uso', 'chat', 'inspector', 'palette']));
     await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 'p', kind: NodeKind.project, title: 'Launch')));

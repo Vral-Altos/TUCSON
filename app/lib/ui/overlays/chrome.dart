@@ -187,9 +187,15 @@ class StatusBar extends ConsumerWidget {
     required this.onChat,
     required this.onUso,
     this.chatOpen = false,
+    this.onSplit,
+    this.split = false,
   });
   final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso;
   final bool chatOpen;
+
+  /// ⌘\: two canvases side by side (or back to one).
+  final VoidCallback? onSplit;
+  final bool split;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -231,6 +237,10 @@ class StatusBar extends ConsumerWidget {
         if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', VaColors.warning, onDecisions)],
         const SizedBox(width: 8),
         Tooltip(message: 'Standing Order (O)', child: link('Order', VaColors.muted, onUso)),
+        if (onSplit != null) ...[
+          const SizedBox(width: 4),
+          Tooltip(message: split ? 'Back to one canvas (⌘\\)' : 'Two canvases side by side (⌘\\)', child: link(split ? 'Unsplit' : 'Split', split ? VaColors.accentText : VaColors.muted, onSplit!)),
+        ],
         const SizedBox(width: 4),
         _ChatButton(onTap: onChat, open: chatOpen),
         const SizedBox(width: 4),
@@ -388,6 +398,11 @@ class HelpSheet extends StatelessWidget {
     ('Standing Order', [
       ('O', 'Pinboard, projects in order with their next work, other work by area, recurring; drag a row to reorder'),
       ('P', 'Pin the selection to the top of the Standing Order (again: unpin)'),
+    ]),
+    ('Split view', [
+      ('⌘\\', 'Two canvases side by side (stacked in a narrow window); each pane picks its canvas and keeps its own view'),
+      ('Click a pane', 'It takes the focus (accent border): shortcuts, the tabs, the inspector and ⌘1…9 follow it'),
+      ('Drag the divider', 'Resize the panes; × on a pane closes it'),
     ]),
     ('Panels', [
       ('Drag a panel header', 'Move it anywhere (kept in this browser; stays inside the window)'),

@@ -10,6 +10,7 @@ import 'package:plan_core/plan_core.dart';
 import '../../data/google_calendar.dart';
 import '../../data/plan_repository.dart';
 import '../../data/platform/browser.dart';
+import '../../data/prefs.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../phone/phone_edit.dart';
@@ -28,7 +29,7 @@ import 'view.dart';
 /// visible ones with the view transform. Panning and zooming rebuild nothing.
 /// Hit-testing is done here against the layout, not by the widgets.
 class PlanCanvasView extends ConsumerStatefulWidget {
-  const PlanCanvasView({super.key, required this.canvas, this.readOnly = false, this.onNodeTap, this.phoneEvents = false, this.onCreateRange, this.phoneEdit, this.onBackgroundTap});
+  const PlanCanvasView({super.key, required this.canvas, this.readOnly = false, this.onNodeTap, this.phoneEvents = false, this.onCreateRange, this.phoneEdit, this.onBackgroundTap, this.viewPrefsKey});
 
   final PlanCanvas canvas;
 
@@ -50,6 +51,10 @@ class PlanCanvasView extends ConsumerStatefulWidget {
 
   /// Phone: a tap on empty canvas.
   final VoidCallback? onBackgroundTap;
+
+  /// A split's second pane: its own view (pan, zoom, time scale), kept in
+  /// this browser under this key instead of with the canvas.
+  final String? viewPrefsKey;
 
   @override
   ConsumerState<PlanCanvasView> createState() => PlanCanvasState();
@@ -203,9 +208,21 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   void initState() {
     super.initState();
     final c = widget.canvas;
-    view = CanvasView(timescale: isTimescale, vertical: c.vertical, pan: Offset(c.viewX, c.viewY), scale: c.viewScale, pxPerHour: c.pxPerHour);
-    // A saved view belongs to the desktop; a phone frames the content itself.
-    _framed = !widget.readOnly && (c.viewX != 0 || c.viewY != 0 || c.viewScale != 1);
+    final own = _ownView();
+    if (widget.viewPrefsKey != null) {
+      view = CanvasView(
+        timescale: isTimescale,
+        vertical: c.vertical,
+        pan: own == null ? Offset.zero : Offset(own.$1, own.$2),
+        scale: own?.$3 ?? 1,
+        pxPerHour: own?.$4 ?? c.pxPerHour,
+      );
+      _framed = own != null;
+    } else {
+      view = CanvasView(timescale: isTimescale, vertical: c.vertical, pan: Offset(c.viewX, c.viewY), scale: c.viewScale, pxPerHour: c.pxPerHour);
+      // A saved view belongs to the desktop; a phone frames the content itself.
+      _framed = !widget.readOnly && (c.viewX != 0 || c.viewY != 0 || c.viewScale != 1);
+    }
     view.addListener(_onView);
   }
 
@@ -269,8 +286,20 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _saveViewNow();
   }
 
+  /// This pane's own saved view: x, y, scale, px an hour.
+  (double, double, double, double)? _ownView() {
+    final k = widget.viewPrefsKey;
+    final v = k == null ? null : Prefs.get(k)?.split(',').map(double.tryParse).toList();
+    if (v == null || v.length != 4 || v.contains(null)) return null;
+    return (v[0]!, v[1]!, v[2]!, v[3]!);
+  }
+
   void _saveViewNow() {
     if (widget.readOnly) return;
+    if (widget.viewPrefsKey case final k?) {
+      Prefs.set(k, [view.pan.dx, view.pan.dy, view.scale, view.pxPerHour].map((x) => x.toStringAsFixed(4)).join(','));
+      return;
+    }
     _repo?.saveView(widget.canvas.id,
         x: view.pan.dx, y: view.pan.dy, scale: view.scale, pxPerHour: isTimescale ? view.pxPerHour : null);
   }

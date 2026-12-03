@@ -172,6 +172,14 @@ reply streams in with what it is doing; *Stop* ends the turn. Calendar
 changes still wait for approval in the Console. *Propose to Calendar* opens
 its conversation here.
 
+**Split view** (`⌘\`, or *Split* in the status bar): two canvases side by
+side (stacked below 1100 px wide; none on a phone). Each pane picks its canvas
+(the bar at its top; × closes it) and keeps its own view, so the same canvas
+can show two time ranges. The pane clicked last has the focus (accent border):
+shortcuts, the canvas tabs, ⌘1…9, the inspector and the chat follow it. Both
+edit the same plan, live, with one undo stack. The divider drags; the split,
+its ratio and the second pane's view are kept in this browser.
+
 The panels (Standing Order, chat, inspector, palette) float: drag one by its
 header to put it anywhere; the place is kept in this browser, clamped into the
 window (again when it changes size) and snapped to an edge when close. Its

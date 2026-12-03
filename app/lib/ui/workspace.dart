@@ -14,6 +14,7 @@ import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
 import 'overlays/uso.dart';
 import 'phone/event_sheet.dart';
+import 'phone/phone_edit.dart';
 import 'theme.dart';
 
 /// Below this width TUCSON is read-only (a phone).
@@ -321,11 +322,35 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
   final _canvasKeys = <String, GlobalKey<PlanCanvasState>>{};
   PlanCanvas get canvas => widget.canvas;
 
+  /// The Event open in the sheet (its handles on the canvas); null: closed.
+  final _edit = ValueNotifier<PhoneEdit?>(null);
+  int _seq = 0;
+
+  /// About the sheet's height: the open Event is kept above it.
+  static const sheetHeight = 300.0;
+
+  @override
+  void dispose() {
+    _edit.dispose();
+    super.dispose();
+  }
+
+  void _open(PhoneEdit e) {
+    setState(() => _edit.value = e);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _canvasKeys[canvas.id]?.currentState?.revealPhoneTarget(sheetHeight));
+  }
+
+  void _close() {
+    if (_edit.value == null) return;
+    setState(() => _edit.value = null);
+  }
+
   void _tap(BuildContext context, String id) {
     final n = ref.read(planProvider).nodes[id];
-    if (n != null && n.kind == NodeKind.event && n.isTimed) {
-      PhoneEventSheet.show(context, node: n, canvas: canvas);
+    if (n != null && n.kind == NodeKind.event && n.isTimed && n.status != NodeStatus.dropped) {
+      _open(PhoneEdit(nodeId: n.id, start: n.startAt!, end: n.endAt ?? n.startAt!.add(const Duration(hours: 1)), seq: ++_seq));
     } else {
+      _close();
       _details(context);
     }
   }
@@ -336,7 +361,9 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
     final now = DateTime.now();
     var t = now.isAfter(from) && now.isBefore(to) ? now : from;
     t = DateTime(t.year, t.month, t.day, t.hour, t.minute < 30 ? 30 : 60);
-    PhoneEventSheet.show(context, start: t, end: t.add(const Duration(hours: 1)), canvas: canvas);
+    final end = t.add(const Duration(hours: 1));
+    ref.read(selectionProvider.notifier).clear();
+    _open(PhoneEdit(start: t, end: end, laneY: _canvasKeys[canvas.id]?.currentState?.freeLaneY(t, end) ?? 0, seq: ++_seq));
   }
 
   void _details(BuildContext context) => showModalBottomSheet<void>(
@@ -408,7 +435,12 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                 readOnly: true,
                 phoneEvents: true,
                 onNodeTap: (id) => _tap(context, id),
-                onCreateRange: (start, end, laneY) => PhoneEventSheet.show(context, start: start, end: end, canvas: canvas, laneY: laneY),
+                phoneEdit: _edit,
+                onBackgroundTap: _close,
+                onCreateRange: (start, end, laneY) {
+                  ref.read(selectionProvider.notifier).clear();
+                  _open(PhoneEdit(start: start, end: end, laneY: laneY, seq: ++_seq));
+                },
               ),
             ),
             Positioned(
@@ -442,17 +474,25 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                 ]),
               ),
             ),
-            Positioned(
-              right: 12,
-              bottom: 12,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: vaOverlayDecoration(radius: 8),
-                child: Text(timescale ? 'Hold, then drag to add or move an event' : 'Read-only on a phone',
-                    style: TextStyle(fontSize: 12, color: VaColors.muted)),
+            if (_edit.value == null)
+              Positioned(
+                right: 12,
+                bottom: 12,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: vaOverlayDecoration(radius: 8),
+                  child: Text(timescale ? 'Hold, then drag to add or move an event' : 'Read-only on a phone',
+                      style: TextStyle(fontSize: 12, color: VaColors.muted)),
+                ),
               ),
-            ),
-            if (timescale)
+            if (timescale && _edit.value != null)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: PhoneEventSheet(key: ValueKey('sheet-${_edit.value!.seq}'), live: _edit, canvas: canvas, onClose: _close),
+              ),
+            if (timescale && _edit.value == null)
               Positioned(
                 right: 16,
                 bottom: 52,

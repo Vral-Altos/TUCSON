@@ -8,9 +8,13 @@ rebuilt from scratch on a custom canvas engine.
 One fullscreen canvas, a few overlays, nothing else. Desktop edits everything.
 Below 700 px wide (a phone) you pan, pinch, tap for details and see Next; on a
 timescale, Events are editable too: hold on empty time, then drag, to make one
-(or tap "+" for the next half hour); tap an Event for a sheet with its title,
-times, all-day and calendar (Save / Delete, with Undo on the snackbar); hold
-an Event, then drag, to move it. They write Google Calendar first, as on the
+(or tap "+" for the next half hour); tap an Event to open a low sheet under it
+with its title, typed times ("930", "9:30", "21:30", "9p"; start keeps the
+length, end changes it; unreadable input is flagged in place), days with ‹ ›,
+all-day and calendar (Save / Delete, with Undo on the snackbar). The open
+Event gets grab handles at its start and end: drag one to resize it (snapped,
+with a time readout; the sheet follows). Hold an Event, then drag, to move it.
+Each gesture is one undo step and writes Google Calendar first, as on the
 desktop. Other kinds stay read-only on a phone.
 
 ## Canvases

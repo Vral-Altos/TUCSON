@@ -8,6 +8,8 @@ import 'package:plan_core/plan_core.dart';
 import 'package:tucson_app/data/providers.dart';
 import 'package:tucson_app/ui/app.dart';
 import 'package:tucson_app/ui/canvas/node_card.dart';
+import 'package:tucson_app/ui/canvas/plan_canvas.dart';
+import 'package:tucson_app/ui/phone/phone_edit.dart';
 import 'package:tucson_app/ui/theme.dart' show kindColor;
 import 'package:tucson_app/ui/overlays/chat.dart';
 import 'package:tucson_app/ui/workspace.dart';
@@ -218,6 +220,13 @@ void main() {
     await unmount(tester);
   });
 
+  test('typed times are read leniently', () {
+    String? f(String s) => switch (parseClock(s)) { (:final hour, :final minute)? => '$hour:$minute', null => null };
+    expect([for (final x in ['930', '0930', '9:30', '9.30', '21:30', '2130', '9', '21', '9p', '9pm', '9:30pm', '12a', '12p', '12:15 am']) f(x)],
+        ['9:30', '9:30', '9:30', '9:30', '21:30', '21:30', '9:0', '21:0', '21:0', '21:0', '21:30', '0:0', '12:0', '0:15']);
+    expect([for (final x in ['', '24:00', '9:7', '960', '13p', 'abc', '12345', '0a']) f(x)], everyElement(isNull));
+  });
+
   group('phone (390×844): Events', () {
     final now = DateTime.now();
     final t = DateTime(now.year, now.month, now.day, now.hour).add(const Duration(hours: 1));
@@ -312,6 +321,106 @@ void main() {
       expect(n['kind'], 'event');
       expect(at(n, 'endAt').isAfter(at(n, 'startAt')), isTrue);
       expect(cal.events['primary']![n['eventId']]!['summary'], 'Run');
+      await unmount(tester);
+    });
+
+    String field(WidgetTester tester, String key) => tester.widget<TextField>(find.byKey(ValueKey(key))).controller!.text;
+    String day(DateTime d) => const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d.weekday - 1];
+
+    testWidgets('typed times: start keeps the length, end changes it; bad input is flagged inline', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      await tester.tap(find.text('Standup'));
+      await wait(tester);
+      expect(find.byType(Dialog), findsNothing);
+      await tester.enterText(find.byKey(const ValueKey('event-start-time')), '25:99');
+      await wait(tester, 2);
+      expect(find.text("Can't read that time"), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('event-start-time')), '2p');
+      await wait(tester, 8); // the error fades out
+      expect(find.text("Can't read that time"), findsNothing);
+      expect(field(tester, 'event-end-time'), '15:00'); // an hour, kept
+      await tester.enterText(find.byKey(const ValueKey('event-end-time')), '130');
+      await wait(tester, 2);
+      expect(find.text('Ends before it starts'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('event-save')));
+      await wait(tester);
+      expect(find.byKey(const ValueKey('phone-event-sheet')), findsOneWidget); // refused
+      await tester.enterText(find.byKey(const ValueKey('event-end-time')), '1530');
+      await wait(tester, 2);
+      await tester.tap(find.byKey(const ValueKey('event-save')));
+      await wait(tester);
+      final n = (await docs(db, PlanCollections.nodes)).single;
+      final d = DateTime(t.year, t.month, t.day);
+      expect(((n['startAt'] as dynamic).toDate() as DateTime).toLocal(), d.add(const Duration(hours: 14)));
+      expect(((n['endAt'] as dynamic).toDate() as DateTime).toLocal(), d.add(const Duration(hours: 15, minutes: 30)));
+      expect(cal.writes.where((w) => w.startsWith('PATCH')), isNotEmpty);
+      await unmount(tester);
+    });
+
+    testWidgets('the day stepper moves the start a day, keeping the length', (tester) async {
+      final cal = calendar();
+      await phone(tester, cal);
+      await tester.tap(find.text('Standup'));
+      await wait(tester);
+      final next = t.add(const Duration(days: 1));
+      await tester.tap(find.byKey(const ValueKey('event-start-next')));
+      await wait(tester, 2);
+      expect(tester.widget<Text>(find.byKey(const ValueKey('event-start-date'))).data, startsWith('${day(next)} ${next.day} '));
+      expect(tester.widget<Text>(find.byKey(const ValueKey('event-end-date'))).data, startsWith('${day(next)} ${next.day} '));
+      expect(field(tester, 'event-start-time'), '${t.hour.toString().padLeft(2, '0')}:00');
+      await unmount(tester);
+    });
+
+    testWidgets('the open Event has grab handles: dragging the end resizes it live, written on release, one undo', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      await tester.tap(find.text('Standup'));
+      await wait(tester);
+      final canvas = tester.state<PlanCanvasState>(find.byType(PlanCanvasView));
+      final endHandle = tester.getTopLeft(find.byType(PlanCanvasView)) + canvas.phoneHandles()!.$2;
+      final pxPerHour = tester.getRect(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)).first).width;
+      final g = await tester.startGesture(endHandle, kind: PointerDeviceKind.touch);
+      for (var i = 1; i <= 10; i++) {
+        await g.moveTo(endHandle + Offset(pxPerHour * 2 * i / 10, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final end = t.add(const Duration(hours: 3));
+      expect(field(tester, 'event-end-time'), '${end.hour.toString().padLeft(2, '0')}:00'); // live, before release
+      expect(cal.writes.where((w) => w.startsWith('PATCH')), isEmpty);
+      await g.up();
+      await wait(tester);
+      var n = (await docs(db, PlanCollections.nodes)).single;
+      expect((n['startAt'] as dynamic).toDate(), t);
+      expect((n['endAt'] as dynamic).toDate(), end);
+      expect(cal.events['primary']!['1']!['end']['dateTime'], end.toUtc().toIso8601String());
+      expect(find.byKey(const ValueKey('phone-event-sheet')), findsOneWidget); // still open
+      await ProviderScope.containerOf(tester.element(find.byType(PlanCanvasView))).read(historyProvider.notifier).undo();
+      await wait(tester);
+      n = (await docs(db, PlanCollections.nodes)).single;
+      expect((n['endAt'] as dynamic).toDate(), t.add(const Duration(hours: 1)));
+      expect(field(tester, 'event-end-time'), '${t.add(const Duration(hours: 1)).hour.toString().padLeft(2, '0')}:00');
+      await unmount(tester);
+    });
+
+    testWidgets('a new Event (from +) shows a draft with handles; dragging one sets the sheet, writing nothing', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      await tester.tap(find.byKey(const ValueKey('phone-add-event')));
+      await wait(tester);
+      final canvas = tester.state<PlanCanvasState>(find.byType(PlanCanvasView));
+      final before = field(tester, 'event-end-time');
+      final endHandle = tester.getTopLeft(find.byType(PlanCanvasView)) + canvas.phoneHandles()!.$2;
+      final g = await tester.startGesture(endHandle, kind: PointerDeviceKind.touch);
+      for (var i = 1; i <= 10; i++) {
+        await g.moveTo(endHandle + Offset(8.0 * i, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await wait(tester);
+      expect(field(tester, 'event-end-time'), isNot(before));
+      expect(cal.writes, isEmpty);
+      expect((await docs(db, PlanCollections.nodes)).length, 1);
       await unmount(tester);
     });
 

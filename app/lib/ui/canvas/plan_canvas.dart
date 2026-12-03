@@ -11,6 +11,8 @@ import '../../data/google_calendar.dart';
 import '../../data/plan_repository.dart';
 import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
+import '../format.dart';
+import '../phone/phone_edit.dart';
 import '../theme.dart';
 import 'context_menu.dart';
 import 'inline_editor.dart';
@@ -26,7 +28,7 @@ import 'view.dart';
 /// visible ones with the view transform. Panning and zooming rebuild nothing.
 /// Hit-testing is done here against the layout, not by the widgets.
 class PlanCanvasView extends ConsumerStatefulWidget {
-  const PlanCanvasView({super.key, required this.canvas, this.readOnly = false, this.onNodeTap, this.phoneEvents = false, this.onCreateRange});
+  const PlanCanvasView({super.key, required this.canvas, this.readOnly = false, this.onNodeTap, this.phoneEvents = false, this.onCreateRange, this.phoneEdit, this.onBackgroundTap});
 
   final PlanCanvas canvas;
 
@@ -40,6 +42,14 @@ class PlanCanvasView extends ConsumerStatefulWidget {
   /// Calendar first, as on the desktop).
   final bool phoneEvents;
   final void Function(DateTime start, DateTime end, double laneY)? onCreateRange;
+
+  /// Phone: the Event open in the sheet. It gets grab handles at its start
+  /// and end (a drag resizes it, written on release; a new one is only a
+  /// draft until saved), and the sheet follows its times live.
+  final ValueNotifier<PhoneEdit?>? phoneEdit;
+
+  /// Phone: a tap on empty canvas.
+  final VoidCallback? onBackgroundTap;
 
   @override
   ConsumerState<PlanCanvasView> createState() => PlanCanvasState();
@@ -223,6 +233,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _overrideTimeout?.cancel();
     _longPress?.cancel();
     _anim?.cancel();
+    phoneHandle.dispose();
     focus.dispose();
     super.dispose();
   }
@@ -347,6 +358,43 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     }
     final f = view.framing(r.inflate(isTimescale ? 40 : 0));
     _animateTo(f.pan + (isTimescale && !isVertical ? Offset(0, RulerPainter.height / 2) : Offset.zero), f.scale);
+  }
+
+  /// Phone: pans so the open Event sits in view above the sheet.
+  void revealPhoneTarget(double bottomInset) {
+    final w = phoneTarget();
+    if (w == null) return;
+    final r = view.rectToScreen(w);
+    final top = (isVertical ? 0.0 : RulerPainter.height) + 40, bottom = view.size.height - bottomInset - 40;
+    var dx = 0.0, dy = 0.0;
+    if (r.bottom > bottom) {
+      dy = bottom - r.bottom;
+    } else if (r.top < top) {
+      dy = top - r.top;
+    }
+    if (!isVertical && r.width < view.size.width - 80) {
+      if (r.left < 40) {
+        dx = 40 - r.left;
+      } else if (r.right > view.size.width - 40) {
+        dx = view.size.width - 40 - r.right;
+      }
+    }
+    if (dx != 0 || dy != 0) _animateTo(view.pan + Offset(dx, dy), view.scale);
+  }
+
+  /// Phone, horizontal timescale: the first lane free over [start]–[end].
+  double freeLaneY(DateTime start, DateTime end) {
+    if (isVertical) return 0;
+    final a = view.time.xOf(start), b = view.time.xOf(end);
+    final top = view.toWorld(const Offset(0, RulerPainter.height)).dy;
+    var lane = _laneY(math.max(0, top) + laneHeight - 1);
+    final boxes = layout.value.boxes.values.map((x) => x.rect).toList();
+    for (var i = 0; i < 200; i++) {
+      final r = Rect.fromLTRB(a, lane, b, lane + barHeight);
+      if (!boxes.any((x) => x.overlaps(r))) return lane;
+      lane += laneHeight;
+    }
+    return lane;
   }
 
   /// The times at the start and end of the view (timescale).
@@ -1188,7 +1236,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _setOverrides(const {}, const {}, sizes: true);
   }
 
-  Future<void> _writeCalendar(Map<PlanNode, (DateTime, DateTime?)> moves, RecurrenceScope scope, Change plain, String label) async {
+  Future<bool> _writeCalendar(Map<PlanNode, (DateTime, DateTime?)> moves, RecurrenceScope scope, Change plain, String label) async {
     _calendarBusy = true;
     final client = ref.read(calendarClientProvider);
     Object? error;
@@ -1205,7 +1253,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     } catch (e) {
       error = e;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     _calendarBusy = false;
     if (error != null) {
       _setOverrides(const {}, const {}, sizes: true);
@@ -1213,6 +1261,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     } else {
       _releaseOverridesAfterWrite();
     }
+    return error == null;
   }
 
   void _onCancel(PointerCancelEvent e) {
@@ -1624,6 +1673,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               ),
             ),
           ),
+          if (widget.phoneEdit != null && _phoneEditable)
+            IgnorePointer(
+              child: CustomPaint(
+                painter: _PhoneHandlesPainter(this, Listenable.merge([view, layout, widget.phoneEdit, phoneHandle])),
+              ),
+            ),
           if (isVertical)
             Positioned(
               left: 0,
@@ -1770,6 +1825,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   bool get _phoneEditable => widget.phoneEvents && isTimescale;
 
   void _phoneLongPressStart(LongPressStartDetails d) {
+    if (_phoneHandleAt(_downAt) case final isStart?) {
+      _phoneHandleStart(isStart);
+      return;
+    }
     final world = view.toWorld(d.localPosition);
     final hit = layout.value.hit(world, slop: 8);
     final n = hit == null ? null : _data.nodes[hit.id];
@@ -1787,6 +1846,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   }
 
   void _phoneLongPressMove(LongPressMoveUpdateDetails d) {
+    if (_phoneHandle != null) return _phoneHandleMove(d.localPosition);
     final world = view.toWorld(d.localPosition);
     if (_drag case final _RangeDrag r) {
       _sweepRange(r, world);
@@ -1803,9 +1863,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _setOverrides({
       if (p != null && !isVertical) p.id: p.copyWith(x: start.millisecondsSinceEpoch.toDouble()),
     }, {if (start != n.startAt) n.id: moved}, sizes: true);
+    _followSheet(n.id, moved.startAt!, moved.endAt);
   }
 
   void _phoneLongPressEnd(LongPressEndDetails d) {
+    if (_phoneHandle != null) return _phoneHandleEnd();
     rulerHighlight.value = null;
     if (_drag case final _RangeDrag r) {
       _drag = null;
@@ -1821,23 +1883,146 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       _setOverrides(const {}, const {}, sizes: true);
       return;
     }
-    final plain = ref.read(editsProvider).move(placements: _placementOverrides.values, nodes: [moved], label: 'Move');
-    if (m.node.isFromCalendar) {
-      // A repeating event's own instance only, as ⌘ does on the desktop.
-      _writeCalendar({m.node: (moved.startAt!, moved.endAt)}, RecurrenceScope.thisEvent, plain, 'Move');
+    _phoneCommit(m.node, moved, 'Move');
+  }
+
+  /// One undo step: Google Calendar first for a calendar event (a repeating
+  /// one: this instance only, as ⌘ does on the desktop). Refused, the open
+  /// sheet goes back to the event's times.
+  Future<void> _phoneCommit(PlanNode original, PlanNode moved, String label) async {
+    final plain = ref.read(editsProvider).move(placements: _placementOverrides.values, nodes: [moved], label: label);
+    if (original.isFromCalendar) {
+      final ok = await _writeCalendar({original: (moved.startAt!, moved.endAt)}, RecurrenceScope.thisEvent, plain, label);
+      if (!ok && mounted) _followSheet(original.id, original.startAt!, original.endAt);
     } else {
       _apply(plain);
       _releaseOverridesAfterWrite();
     }
   }
 
-  Widget _readOnlyGestures(Widget child) => GestureDetector(
+  void _followSheet(String id, DateTime start, DateTime? end) {
+    final e = widget.phoneEdit;
+    if (e == null || e.value?.nodeId != id || end == null) return;
+    e.value = e.value!.withTimes(start, end);
+  }
+
+  // ── Phone grab handles on the open Event ──
+
+  /// Where the last finger came down (a gesture's own start comes after its slop).
+  Offset _downAt = Offset.zero;
+
+  /// The handle being dragged: its start (true) or end (false).
+  final phoneHandle = ValueNotifier<bool?>(null);
+  bool? get _phoneHandle => phoneHandle.value;
+  PlanNode? _handleNode;
+
+  /// From the finger to the edge it moves (so the edge doesn't jump to it).
+  Offset _handleGrab = Offset.zero;
+
+  static const handleHitRadius = 24.0; // a 48 px target
+  static const handleOffset = 12.0;
+
+  /// The open Event's rect (world): its bar, or the draft of a new one.
+  Rect? phoneTarget() {
+    final e = widget.phoneEdit?.value;
+    if (e == null || !_phoneEditable) return null;
+    if (e.nodeId != null) return layout.value.boxes[e.nodeId]?.rect;
+    if (isVertical) {
+      final r = verticalRegions(view.size.width);
+      return Rect.fromLTRB(r.shortLeft, view.timePos(e.start), r.shortRight, view.timePos(e.end));
+    }
+    return Rect.fromLTRB(view.time.xOf(e.start), e.laneY, view.time.xOf(e.end), e.laneY + barHeight);
+  }
+
+  /// The two handles (screen): start, end.
+  (Offset, Offset)? phoneHandles() {
+    final w = phoneTarget();
+    if (w == null) return null;
+    final r = view.rectToScreen(w);
+    return isVertical
+        ? (Offset(r.center.dx, r.top - handleOffset), Offset(r.center.dx, r.bottom + handleOffset))
+        : (Offset(r.left - handleOffset, r.center.dy), Offset(r.right + handleOffset, r.center.dy));
+  }
+
+  bool? _phoneHandleAt(Offset screen) {
+    final h = phoneHandles();
+    if (h == null) return null;
+    final a = (screen - h.$1).distance, b = (screen - h.$2).distance;
+    if (math.min(a, b) > handleHitRadius) return null;
+    return a < b;
+  }
+
+  void _phoneHandleStart(bool isStart) {
+    final e = widget.phoneEdit?.value;
+    if (e == null) return;
+    HapticFeedback.selectionClick();
+    _handleNode = e.nodeId == null ? null : _data.nodes[e.nodeId];
+    if (e.nodeId != null && _handleNode?.startAt == null) return;
+    final r = view.rectToScreen(phoneTarget()!);
+    final edge = isVertical ? Offset(_downAt.dx, isStart ? r.top : r.bottom) : Offset(isStart ? r.left : r.right, _downAt.dy);
+    _handleGrab = edge - _downAt;
+    phoneHandle.value = isStart;
+  }
+
+  void _phoneHandleMove(Offset screen) {
+    final isStart = _phoneHandle;
+    final e = widget.phoneEdit?.value;
+    if (isStart == null || e == null) return;
+    final n = _handleNode;
+    final from = n?.startAt ?? e.start, to = n?.endAt ?? e.end;
+    final allDay = _isAllDay(from, to);
+    final step = allDay ? const Duration(days: 1) : view.time.snapStep;
+    var t = view.timeAtWorld(view.toWorld(screen + _handleGrab));
+    t = allDay ? DateTime(t.year, t.month, t.day + (t.hour >= 12 ? 1 : 0)) : TimeScale.snap(t, step);
+    var start = from, end = to;
+    if (isStart) {
+      final latest = to.subtract(step);
+      start = t.isAfter(latest) ? latest : t;
+    } else {
+      final earliest = from.add(step);
+      end = t.isBefore(earliest) ? earliest : t;
+    }
+    rulerHighlight.value = (start, end);
+    if (n != null) {
+      final next = n.copyWith(startAt: start, endAt: end);
+      final p = _data.placements[placementId(widget.canvas.id, n.id)];
+      _setOverrides({
+        if (p != null && !isVertical && start != n.startAt) p.id: p.copyWith(x: start.millisecondsSinceEpoch.toDouble()),
+      }, {if (next != n) n.id: next}, sizes: true);
+    }
+    widget.phoneEdit!.value = e.withTimes(start, end);
+  }
+
+  void _phoneHandleEnd() {
+    phoneHandle.value = null;
+    rulerHighlight.value = null;
+    final n = _handleNode;
+    _handleNode = null;
+    if (n == null) return; // a draft: the sheet has its times
+    final moved = _nodeOverrides[n.id];
+    if (moved == null) {
+      _setOverrides(const {}, const {}, sizes: true);
+      return;
+    }
+    _phoneCommit(n, moved, 'Resize');
+  }
+
+  static bool _isAllDay(DateTime a, DateTime b) =>
+      a.hour == 0 && a.minute == 0 && b.hour == 0 && b.minute == 0 && b.difference(a).inHours >= 24;
+
+  Widget _readOnlyGestures(Widget child) => Listener(
+    onPointerDown: (e) => _downAt = e.localPosition,
+    child: _readOnlyDetector(child),
+  );
+
+  Widget _readOnlyDetector(Widget child) => GestureDetector(
     behavior: HitTestBehavior.opaque,
     onLongPressStart: _phoneEditable ? _phoneLongPressStart : null,
     onLongPressMoveUpdate: _phoneEditable ? _phoneLongPressMove : null,
     onLongPressEnd: _phoneEditable ? _phoneLongPressEnd : null,
     onLongPressCancel: _phoneEditable
         ? () {
+            if (_phoneHandle != null) return; // a handle drag goes on as a pan
             if (_drag == null && _phoneMove == null) return; // a tap or a pan: nothing began
             _drag = null;
             _phoneMove = null;
@@ -1849,8 +2034,15 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     onScaleStart: (d) {
       _gestureFocal = d.localFocalPoint;
       _gestureScale = 1;
+      if (_phoneHandle == null && d.pointerCount == 1 && _phoneEditable) {
+        if (_phoneHandleAt(_downAt) case final isStart?) _phoneHandleStart(isStart);
+      }
+    },
+    onScaleEnd: (_) {
+      if (_phoneHandle != null) _phoneHandleEnd();
     },
     onScaleUpdate: (d) {
+      if (_phoneHandle != null) return _phoneHandleMove(d.localFocalPoint);
       view.panBy(d.localFocalPoint - _gestureFocal);
       _gestureFocal = d.localFocalPoint;
       if (d.pointerCount > 1) {
@@ -1860,12 +2052,14 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       }
     },
     onTapUp: (d) {
+      if (_phoneHandleAt(d.localPosition) != null) return; // on a handle: nothing
       final hit = layout.value.hit(view.toWorld(d.localPosition), slop: 8);
       if (hit != null) {
         ref.read(selectionProvider.notifier).nodes({hit.id});
         widget.onNodeTap?.call(hit.id);
       } else {
         ref.read(selectionProvider.notifier).clear();
+        widget.onBackgroundTap?.call();
       }
     },
     child: child,
@@ -1948,4 +2142,62 @@ class Edges {
     if (left || right) return SystemMouseCursors.resizeLeftRight;
     return SystemMouseCursors.resizeUpDown;
   }
+}
+
+/// A phone's open Event: a new one's draft, and its start and end handles
+/// (a time readout on the one being dragged).
+class _PhoneHandlesPainter extends CustomPainter {
+  _PhoneHandlesPainter(this.canvas, Listenable repaint) : super(repaint: repaint);
+  final PlanCanvasState canvas;
+
+  @override
+  void paint(Canvas c, Size size) {
+    final e = canvas.widget.phoneEdit?.value;
+    final world = canvas.phoneTarget();
+    final h = canvas.phoneHandles();
+    if (e == null || world == null || h == null) return;
+    final accent = VaColors.accentText;
+    final r = canvas.view.rectToScreen(world);
+    if (e.isNew) {
+      final rr = RRect.fromRectAndRadius(r, const Radius.circular(8));
+      c.drawRRect(rr, Paint()..color = accent.withValues(alpha: 0.22));
+      c.drawRRect(rr, Paint()
+        ..color = accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6);
+    } else {
+      c.drawRRect(RRect.fromRectAndRadius(r.inflate(2), const Radius.circular(10)), Paint()
+        ..color = accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2);
+    }
+    final active = canvas.phoneHandle.value;
+    for (final (isStart, at) in [(true, h.$1), (false, h.$2)]) {
+      final edge = canvas.isVertical ? Offset(at.dx, isStart ? r.top : r.bottom) : Offset(isStart ? r.left : r.right, at.dy);
+      c.drawLine(edge, at, Paint()
+        ..color = accent
+        ..strokeWidth = 2);
+      c.drawCircle(at, active == isStart ? 11 : 9, Paint()..color = const Color(0xFFFFFFFF));
+      c.drawCircle(at, active == isStart ? 11 : 9, Paint()
+        ..color = accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3);
+      if (active == isStart) {
+        final tp = TextPainter(
+          text: TextSpan(text: formatTime(isStart ? e.start : e.end), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: VaColors.text)),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final box = Rect.fromCenter(center: at + const Offset(0, -34), width: tp.width + 16, height: tp.height + 8);
+        final shifted = box.shift(Offset((8 - box.left).clamp(0, double.infinity) + (size.width - 8 - box.right).clamp(double.negativeInfinity, 0), 0));
+        c.drawRRect(RRect.fromRectAndRadius(shifted, const Radius.circular(6)), Paint()..color = VaColors.panel);
+        c.drawRRect(RRect.fromRectAndRadius(shifted, const Radius.circular(6)), Paint()
+          ..color = accent
+          ..style = PaintingStyle.stroke);
+        tp.paint(c, shifted.topLeft + const Offset(8, 4));
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PhoneHandlesPainter old) => true;
 }

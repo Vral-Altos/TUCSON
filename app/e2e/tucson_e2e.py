@@ -34,6 +34,9 @@ OUT = sys.argv[1]
 W, H = 1440, 900
 SGT = dt.timezone(dt.timedelta(hours=8))
 failures = []
+# The phone's Event sheet (390×844): where its fields and buttons are.
+SHEET = {'title': (195, 662), 'start': (318, 698), 'save': (345, 820), 'delete': (60, 820)}
+SHEET_TOP_BAR = None
 
 # Google Calendar for the app's writes (built with CALENDAR_API_BASE pointing
 # here and CALENDAR_TEST_TOKEN=e2e, emulator builds only).
@@ -106,6 +109,46 @@ class _Calendar(BaseHTTPRequestHandler):
 
 
 threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', CAL_PORT), _Calendar).serve_forever, daemon=True).start()
+
+
+def png_rgb(data):
+    """(width, height, pixel(x, y) -> (r, g, b)) of an 8-bit RGB/RGBA PNG."""
+    import struct
+    import zlib
+    pos, idat, w, h, ch = 8, b'', 0, 0, 3
+    while pos < len(data):
+        n, kind = struct.unpack('>I4s', data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b'IHDR':
+            w, h, _, color = struct.unpack('>IIBB', body[:10])
+            ch = 4 if color == 6 else 3
+        elif kind == b'IDAT':
+            idat += body
+        pos += 12 + n
+    raw, stride, rows, prev = zlib.decompress(idat), w * ch, [], bytearray(w * ch)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - ch] if i >= ch else 0
+            b, c = prev[i], (prev[i - ch] if i >= ch else 0)
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    return w, h, lambda x, y: tuple(rows[y][x * ch:x * ch + 3])
+
+
+def page_has_dialog(page):
+    """A Material picker dialog would dim the page: the top bar's colour changes."""
+    w, h, px = png_rgb(page.screenshot())
+    return px(w // 2, 26) != SHEET_TOP_BAR
 
 
 def check(cond, what):
@@ -663,6 +706,7 @@ with sync_playwright() as pw:
     sign_in(page)
     settle(page, 1500)
     page.screenshot(path=f'{OUT}/11b_phone_timescale.png')
+    SHEET_TOP_BAR = png_rgb(page.screenshot())[2](195, 26)
     touch = page.context.new_cdp_session(page)
 
     def hold_drag(x, y, dx, dy=0):
@@ -674,6 +718,31 @@ with sync_playwright() as pw:
             page.wait_for_timeout(30)
         touch.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
         settle(page, 900)
+
+    def drag_touch(x, y, dx, dy=0):
+        pt = lambda px, py: [{'x': px, 'y': py, 'id': 1}]
+        touch.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': pt(x, y)})
+        page.wait_for_timeout(60)
+        for i in range(1, 11):
+            touch.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': pt(x + dx * i / 10, y + dy * i / 10)})
+            page.wait_for_timeout(30)
+        touch.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+        settle(page, 1200)
+
+    def knobs(page):
+        """The open Event's grab handles: the white discs on the canvas (screen centres, left to right)."""
+        w, h, px = png_rgb(page.screenshot())
+        hits = [(x, y) for y in range(104, h - 320) for x in range(w) if px(x, y) == (255, 255, 255)]
+        groups = []
+        for x, y in hits:
+            for g in groups:
+                if abs(g[0][0] - x) <= 12 and abs(g[0][1] - y) <= 12:
+                    g.append((x, y))
+                    break
+            else:
+                groups.append([(x, y)])
+        big = [g for g in groups if len(g) >= 40]
+        return sorted((sum(p[0] for p in g) / len(g), sum(p[1] for p in g) / len(g)) for g in big)
 
     def node_titled(title):
         return next((n for n in docs('tucson_plan_nodes').values() if n.get('title') == title), None)
@@ -690,7 +759,7 @@ with sync_playwright() as pw:
           f'phone: + makes a 1 h Event at a half hour, in Google Calendar too (writes {CAL_WRITES})')
 
     CAL_WRITES.clear()
-    ry = 700
+    ry = 400  # above the sheet: no pan to reveal the draft
     hold_drag(60, ry, 120)
     page.screenshot(path=f'{OUT}/11d_phone_hold_drag.png')
     entry(page, 'Run')
@@ -700,30 +769,54 @@ with sync_playwright() as pw:
           f'phone: hold, then drag on empty time makes an Event over that range (writes {CAL_WRITES})')
 
     CAL_WRITES.clear()
-    bx, by = 110, 143  # new Events take the first free lane: Run's bar, 12:00–21:00
-    page.touchscreen.tap(bx, by)
-    settle(page, 900)
+    page.touchscreen.tap(110, 143)  # new Events take the first free lane: Run's bar, from 12:00
+    settle(page, 1200)
     page.screenshot(path=f'{OUT}/11e_phone_sheet.png')
-    page.touchscreen.tap(195, 610)  # the title
+    check(not page_has_dialog(page), 'phone: the sheet opens low, with no picker dialog')
+    hs = knobs(page)
+    check(len(hs) == 2, f'phone: the open Event shows its two grab handles (found {hs})')
+    page.touchscreen.tap(*SHEET['title'])
     settle(page, 300)
     page.keyboard.press('End')
-    entry(page, ' 5k')
-    settle(page, 900)
-    check(node_titled('Run 5k') is not None and any(w.startswith('PATCH') for w in CAL_WRITES),
-          f'phone: tap an Event, rename it in the sheet: saved in Google Calendar too (writes {CAL_WRITES})')
+    page.keyboard.type(' 5k', delay=30)
+    page.touchscreen.tap(*SHEET['start'])  # the start time: typed, keeping the length
+    settle(page, 300)
+    page.keyboard.type('1330', delay=30)
+    settle(page, 300)
+    page.screenshot(path=f'{OUT}/11e2_phone_typed.png')
+    page.touchscreen.tap(*SHEET['save'])
+    settle(page, 1200)
+    r5 = node_titled('Run 5k')
+    check(r5 and r5['startAt'].astimezone(SGT).strftime('%H:%M') == '13:30' and run and r5['endAt'] - r5['startAt'] == run['endAt'] - run['startAt']
+          and any(w.startswith('PATCH') for w in CAL_WRITES),
+          f'phone: rename and a typed start ("1330") save to Google Calendar too, the length kept (writes {CAL_WRITES})')
 
     CAL_WRITES.clear()
-    before = node_titled('Run 5k')
-    hold_drag(bx, by, 20)  # ~1.5 h at this zoom, still clear of the next bar
+    if len(hs) == 2:  # where the handles were: the bar between them
+        page.touchscreen.tap((hs[0][0] + hs[1][0]) / 2, hs[0][1])
+    settle(page, 1200)
+    hs = knobs(page)
+    if len(hs) == 2:
+        (sx, sy), (ex, ey) = hs
+        drag_touch(ex, ey, 40)  # the end handle: later
+        page.screenshot(path=f'{OUT}/11f_phone_resized.png')
     after = node_titled('Run 5k')
-    check(before and after and after['startAt'] > before['startAt'] and any(w.startswith('PATCH') for w in CAL_WRITES),
-          f'phone: hold an Event, then drag: it moves later, in Google Calendar too (writes {CAL_WRITES})')
+    check(r5 and after and after['startAt'] == r5['startAt'] and after['endAt'] > r5['endAt'] and any(w.startswith('PATCH') for w in CAL_WRITES),
+          f'phone: dragging the end handle resizes it, in Google Calendar too (writes {CAL_WRITES})')
 
     CAL_WRITES.clear()
-    page.touchscreen.tap(bx + 20, by)
-    settle(page, 900)
-    page.screenshot(path=f'{OUT}/11f_phone_sheet_again.png')
-    page.touchscreen.tap(60, 814)  # Delete
+    before = after
+    hs = knobs(page)
+    if len(hs) == 2:
+        (sx, sy), (ex, ey) = hs
+        hold_drag((sx + ex) / 2, sy, 20)  # the body: moves it
+    after = node_titled('Run 5k')
+    check(before and after and after['startAt'] > before['startAt'] and after['endAt'] - after['startAt'] == before['endAt'] - before['startAt']
+          and any(w.startswith('PATCH') for w in CAL_WRITES),
+          f'phone: hold the Event, then drag: it moves, in Google Calendar too (writes {CAL_WRITES})')
+
+    CAL_WRITES.clear()
+    page.touchscreen.tap(*SHEET['delete'])
     settle(page, 900)
     page.screenshot(path=f'{OUT}/11g_phone_deleted.png')
     rid = after['eventId'] if after else None

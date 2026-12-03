@@ -6,30 +6,22 @@ import '../../data/google_calendar.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
+import 'phone_edit.dart';
 
-/// An Event on a phone: its title, times (the platform's date and time
-/// pickers), whether it is all day, and its calendar; Save writes Google
-/// Calendar first, then the plan, as on the desktop (refused when the event
-/// changed there since the last sync). Delete offers Undo, as there is no ⌘Z.
+/// An Event on a phone, as a low panel under the canvas so the Event and
+/// its grab handles stay in view: its title, its times (typed: "930",
+/// "9:30", "21:30", "9p"; days with ‹ ›), whether it is all day, and its
+/// calendar. Save writes Google Calendar first, then the plan, as on the
+/// desktop (refused when the event changed there since the last sync).
+/// Delete offers Undo, as there is no ⌘Z. The times follow [live]: a handle
+/// dragged on the canvas shows here as it moves.
 class PhoneEventSheet extends ConsumerStatefulWidget {
-  const PhoneEventSheet({super.key, this.node, this.start, this.end, required this.canvas, this.laneY = 0});
+  const PhoneEventSheet({super.key, required this.live, required this.canvas, required this.onClose});
 
-  /// The Event to edit; null makes a new one from [start]–[end].
-  final PlanNode? node;
-  final DateTime? start, end;
+  /// The open Event (its times change as its handles are dragged).
+  final ValueNotifier<PhoneEdit?> live;
   final PlanCanvas canvas;
-  final double laneY;
-
-  static Future<void> show(BuildContext context, {PlanNode? node, DateTime? start, DateTime? end, required PlanCanvas canvas, double laneY = 0}) =>
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: VaColors.panel,
-        builder: (_) => Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-          child: PhoneEventSheet(node: node, start: start, end: end, canvas: canvas, laneY: laneY),
-        ),
-      );
+  final VoidCallback onClose;
 
   @override
   ConsumerState<PhoneEventSheet> createState() => _PhoneEventSheetState();
@@ -37,14 +29,18 @@ class PhoneEventSheet extends ConsumerStatefulWidget {
 
 class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
   static const _none = '__none__';
+  late final PhoneEdit opened;
   late final TextEditingController title;
+  final startText = TextEditingController(), endText = TextEditingController();
+  final startFocus = FocusNode(), endFocus = FocusNode();
   late DateTime start, end;
   late bool allDay;
   late String calendarId;
-  String? error;
+  String? error, startError, endError;
   bool busy = false;
 
-  bool get isNew => widget.node == null;
+  PlanNode? get node => opened.nodeId == null ? null : ref.read(planProvider).nodes[opened.nodeId];
+  bool get isNew => opened.isNew;
 
   static bool _midnight(DateTime t) => t.hour == 0 && t.minute == 0;
   static DateTime _day(DateTime t) => DateTime(t.year, t.month, t.day);
@@ -52,70 +48,130 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
   @override
   void initState() {
     super.initState();
-    final n = widget.node;
+    opened = widget.live.value!;
+    final n = node;
     title = TextEditingController(text: n?.title ?? '');
-    start = (n?.startAt ?? widget.start ?? DateTime.now()).toLocal();
-    end = (n?.endAt ?? widget.end ?? start.add(const Duration(hours: 1))).toLocal();
+    start = opened.start.toLocal();
+    end = opened.end.toLocal();
     allDay = _midnight(start) && _midnight(end) && end.difference(start).inHours >= 24;
     final calendars = ref.read(calendarsProvider);
     calendarId = n != null
         ? (n.isFromCalendar && n.calendarId != null ? n.calendarId! : _none)
         : (LastCalendar.of(calendars)?.id ?? _none);
+    _showTimes();
+    startFocus.addListener(() => _blur(startFocus, true));
+    endFocus.addListener(() => _blur(endFocus, false));
+    widget.live.addListener(_onLive);
   }
 
   @override
   void dispose() {
-    title.dispose();
+    widget.live.removeListener(_onLive);
+    for (final c in [title, startText, endText]) {
+      c.dispose();
+    }
+    startFocus.dispose();
+    endFocus.dispose();
     super.dispose();
   }
 
-  Future<void> _pickDate(bool isStart) async {
-    final current = isStart ? start : (allDay ? end.subtract(const Duration(days: 1)) : end);
-    final d = await showDatePicker(context: context, initialDate: current, firstDate: DateTime(2000), lastDate: DateTime(2100));
-    if (d == null) return;
+  /// A handle dragged on the canvas (or a write refused): its times here.
+  void _onLive() {
+    final e = widget.live.value;
+    if (!mounted || e == null || e.seq != opened.seq) return;
+    final s = e.start.toLocal(), en = e.end.toLocal();
+    if (s == start && en == end) return;
     setState(() {
-      if (isStart) {
-        final length = end.difference(start);
-        start = DateTime(d.year, d.month, d.day, start.hour, start.minute);
-        end = start.add(length);
-      } else {
-        end = allDay ? _day(d).add(const Duration(days: 1)) : DateTime(d.year, d.month, d.day, end.hour, end.minute);
-      }
+      start = s;
+      end = en;
+      startError = endError = null;
+      _showTimes();
     });
   }
 
-  Future<void> _pickTime(bool isStart) async {
-    final current = isStart ? start : end;
-    final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(current));
-    if (t == null) return;
+  /// Tells the canvas (a new Event's draft, the handles).
+  void _publish() {
+    final e = widget.live.value;
+    if (e != null && e.seq == opened.seq && end.isAfter(start)) widget.live.value = e.withTimes(start, end);
+  }
+
+  void _showTimes() {
+    if (!startFocus.hasFocus) startText.text = formatTime(start);
+    if (!endFocus.hasFocus) endText.text = formatTime(end);
+  }
+
+  void _blur(FocusNode f, bool isStart) {
+    if (f.hasFocus) return;
+    final c = isStart ? startText : endText;
+    if (parseClock(c.text) != null) c.text = formatTime(isStart ? start : end);
+  }
+
+  /// Typed: start keeps the length; end changes it.
+  void _typed(String text, bool isStart) {
+    final t = parseClock(text);
     setState(() {
+      if (t == null) {
+        if (isStart) {
+          startError = text.trim().isEmpty ? null : "Can't read that time";
+        } else {
+          endError = text.trim().isEmpty ? null : "Can't read that time";
+        }
+        return;
+      }
       if (isStart) {
+        startError = null;
         final length = end.difference(start);
         start = DateTime(start.year, start.month, start.day, t.hour, t.minute);
         end = start.add(length);
+        if (!endFocus.hasFocus) endText.text = formatTime(end);
       } else {
         end = DateTime(end.year, end.month, end.day, t.hour, t.minute);
       }
+      endError = end.isAfter(start) ? null : 'Ends before it starts';
     });
+    _publish();
   }
 
-  void _setAllDay(bool v) => setState(() {
-    allDay = v;
-    if (v) {
-      start = _day(start);
-      final last = _day(end.isAfter(start) ? end.subtract(const Duration(minutes: 1)) : start);
-      end = last.add(const Duration(days: 1));
-    } else {
-      start = _day(start).add(const Duration(hours: 9));
-      end = start.add(const Duration(hours: 1));
-    }
-  });
+  /// ‹ › on a day: start keeps the length; end changes it.
+  void _stepDay(bool isStart, int days) {
+    setState(() {
+      if (isStart) {
+        final length = end.difference(start);
+        start = DateTime(start.year, start.month, start.day + days, start.hour, start.minute);
+        end = start.add(length);
+      } else {
+        final next = DateTime(end.year, end.month, end.day + days, end.hour, end.minute);
+        if (next.isAfter(start)) end = next;
+      }
+      endError = end.isAfter(start) ? null : 'Ends before it starts';
+      _showTimes();
+    });
+    _publish();
+  }
+
+  void _setAllDay(bool v) {
+    setState(() {
+      allDay = v;
+      if (v) {
+        start = _day(start);
+        final last = _day(end.isAfter(start) ? end.subtract(const Duration(minutes: 1)) : start);
+        end = last.add(const Duration(days: 1));
+      } else {
+        start = _day(start).add(const Duration(hours: 9));
+        end = start.add(const Duration(hours: 1));
+      }
+      startError = endError = null;
+      _showTimes();
+    });
+    _publish();
+  }
 
   CalendarInfo? get _calendar => calendarId == _none ? null : ref.read(calendarsProvider).where((c) => c.id == calendarId).firstOrNull;
 
   Future<void> _save() async {
     final text = title.text.trim();
     if (text.isEmpty) return setState(() => error = 'Give it a title.');
+    if (startError != null || endError != null) return setState(() => error = 'Fix the times first.');
     if (!end.isAfter(start)) return setState(() => error = 'The end must be after the start.');
     setState(() {
       busy = true;
@@ -123,14 +179,14 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
     });
     final history = ref.read(historyProvider.notifier);
     Object? e;
-    final n = widget.node;
-    if (n == null) {
+    final n = node;
+    if (isNew) {
       final cal = _calendar;
       final (change, id) = ref.read(eventEditsProvider).create(
         title: text,
         canvasId: widget.canvas.id,
         x: start.millisecondsSinceEpoch.toDouble(),
-        y: widget.laneY,
+        y: opened.laneY,
         startAt: start,
         endAt: end,
         calendar: cal,
@@ -141,6 +197,8 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
         LastCalendar.set(cal);
         ref.read(selectionProvider.notifier).nodes({id});
       }
+    } else if (n == null) {
+      e = 'It is gone from the plan.';
     } else {
       final updated = n.copyWith(title: text, startAt: start, endAt: end);
       if (updated != n) e = await history.applyFrom(() => ref.read(eventEditsProvider).update(n, updated, label: 'Edit'));
@@ -161,11 +219,12 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
       });
       return;
     }
-    Navigator.of(context).pop();
+    widget.onClose();
   }
 
   Future<void> _delete() async {
-    final n = widget.node!;
+    final n = node;
+    if (n == null) return widget.onClose();
     setState(() => busy = true);
     final messenger = ScaffoldMessenger.of(context);
     final history = ref.read(historyProvider.notifier);
@@ -180,7 +239,7 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
       return;
     }
     ref.read(selectionProvider.notifier).clear();
-    Navigator.of(context).pop();
+    widget.onClose();
     messenger.showSnackBar(SnackBar(
       content: Text('Deleted "${n.title}"${n.isFromCalendar ? ' (also from Google Calendar)' : ''}'),
       duration: const Duration(seconds: 6),
@@ -190,22 +249,52 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
 
   Widget _when(String label, bool isStart) {
     final t = isStart ? start : (allDay ? end.subtract(const Duration(days: 1)) : end);
-    final style = TextStyle(fontSize: 15, color: VaColors.text);
-    return Row(children: [
-      SizedBox(width: 72, child: Text(label, style: TextStyle(fontSize: 13, color: VaColors.muted))),
+    final which = isStart ? 'start' : 'end';
+    final err = isStart ? startError : endError;
+    final text = isStart ? startText : endText;
+    final parsed = parseClock(text.text);
+    final hint = err == null && parsed != null && text.text.trim() != formatTime(t) ? '→ ${formatTime(t)}' : null;
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      SizedBox(width: 44, child: Padding(padding: const EdgeInsets.only(top: 12), child: Text(label, style: TextStyle(fontSize: 13, color: VaColors.muted)))),
+      IconButton(
+        key: ValueKey('event-$which-prev'),
+        visualDensity: VisualDensity.compact,
+        onPressed: busy ? null : () => _stepDay(isStart, -1),
+        icon: const Icon(Icons.chevron_left_rounded),
+      ),
       Expanded(
-        child: TextButton(
-          key: ValueKey('event-${isStart ? 'start' : 'end'}-date'),
-          style: TextButton.styleFrom(alignment: Alignment.centerLeft),
-          onPressed: busy ? null : () => _pickDate(isStart),
-          child: Text(formatDay(t), style: style),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Text(formatDay(t), key: ValueKey('event-$which-date'), textAlign: TextAlign.center, style: TextStyle(fontSize: 15, color: VaColors.text)),
         ),
       ),
+      IconButton(
+        key: ValueKey('event-$which-next'),
+        visualDensity: VisualDensity.compact,
+        onPressed: busy ? null : () => _stepDay(isStart, 1),
+        icon: const Icon(Icons.chevron_right_rounded),
+      ),
       if (!allDay)
-        TextButton(
-          key: ValueKey('event-${isStart ? 'start' : 'end'}-time'),
-          onPressed: busy ? null : () => _pickTime(isStart),
-          child: Text(formatTime(t), style: style),
+        SizedBox(
+          width: 112,
+          child: TextField(
+            key: ValueKey('event-$which-time'),
+            controller: text,
+            focusNode: isStart ? startFocus : endFocus,
+            enabled: !busy,
+            keyboardType: TextInputType.datetime,
+            textInputAction: TextInputAction.done,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: VaColors.text),
+            decoration: InputDecoration(
+              isDense: true,
+              errorText: err,
+              helperText: hint,
+              errorMaxLines: 2,
+            ),
+            onTap: () => text.selection = TextSelection(baseOffset: 0, extentOffset: text.text.length),
+            onChanged: (v) => _typed(v, isStart),
+          ),
         ),
     ]);
   }
@@ -213,17 +302,32 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
   @override
   Widget build(BuildContext context) {
     final calendars = [for (final c in ref.watch(calendarsProvider)) if (c.writable || c.id == calendarId) c];
-    final recurring = widget.node != null && isRecurringInstance(widget.node!.eventId);
-    return SafeArea(
+    final n = isNew ? null : ref.watch(planProvider).nodes[opened.nodeId];
+    if (!isNew) {
+      // Its times changed elsewhere (undo, a sync): here too.
+      ref.listen<(DateTime?, DateTime?)>(planProvider.select((d) => (d.nodes[opened.nodeId]?.startAt, d.nodes[opened.nodeId]?.endAt)), (prev, next) {
+        final (s, e) = next;
+        if (s == null || e == null || prev == next) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final live = widget.live.value;
+          if (mounted && live != null && live.seq == opened.seq) widget.live.value = live.withTimes(s, e);
+        });
+      });
+    }
+    final recurring = n != null && isRecurringInstance(n.eventId);
+    return Material(
+      color: VaColors.panel,
+      elevation: 12,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
         child: Column(
           key: const ValueKey('phone-event-sheet'),
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(isNew ? 'New event' : 'Event', style: TextStyle(fontSize: 13, letterSpacing: 0.8, fontWeight: FontWeight.w700, color: VaColors.faint)),
-            const SizedBox(height: 8),
+            const SizedBox(height: 4),
             TextField(
               key: const ValueKey('event-title'),
               controller: title,
@@ -231,22 +335,15 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
               enabled: !busy,
               textInputAction: TextInputAction.done,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: VaColors.text),
-              decoration: const InputDecoration(hintText: 'Title'),
+              decoration: const InputDecoration(hintText: 'Title', isDense: true),
               onSubmitted: (_) => _save(),
-            ),
-            const SizedBox(height: 8),
-            SwitchListTile(
-              key: const ValueKey('event-allday'),
-              contentPadding: EdgeInsets.zero,
-              title: Text('All day', style: TextStyle(fontSize: 15, color: VaColors.text)),
-              value: allDay,
-              onChanged: busy ? null : _setAllDay,
             ),
             _when('Start', true),
             _when('End', false),
-            const SizedBox(height: 4),
             Row(children: [
-              SizedBox(width: 72, child: Text('Calendar', style: TextStyle(fontSize: 13, color: VaColors.muted))),
+              Text('All day', style: TextStyle(fontSize: 13, color: VaColors.muted)),
+              Switch(key: const ValueKey('event-allday'), value: allDay, onChanged: busy ? null : _setAllDay),
+              const SizedBox(width: 8),
               Expanded(
                 child: DropdownButton<String>(
                   key: const ValueKey('event-calendar'),
@@ -274,7 +371,7 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
                   style: TextStyle(fontSize: 12, color: VaColors.muted)),
             if (error != null)
               Padding(padding: const EdgeInsets.only(top: 8), child: Text(error!, key: const ValueKey('event-error'), style: TextStyle(fontSize: 13, color: VaColors.danger))),
-            const SizedBox(height: 14),
+            const SizedBox(height: 6),
             Row(children: [
               if (!isNew)
                 TextButton.icon(
@@ -285,7 +382,7 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
                   label: const Text('Delete'),
                 ),
               const Spacer(),
-              TextButton(onPressed: busy ? null : () => Navigator.of(context).pop(), child: const Text('Cancel')),
+              TextButton(key: const ValueKey('event-cancel'), onPressed: busy ? null : widget.onClose, child: const Text('Cancel')),
               const SizedBox(width: 8),
               FilledButton(
                 key: const ValueKey('event-save'),

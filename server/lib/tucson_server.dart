@@ -190,11 +190,30 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'branch: that scenario did not happen), contingent (behind a pending branch: may happen), blocked (an '
           'unfinished dependency first), overdue, slipped, openDecision — the links (breakdown, dependency, branch '
           'with its condition and outcome; conflict when scheduled out of order), the open decisions and the next '
-          'actions. Follow taken branches; plan around contingent ones; ignore off-plan ones.',
+          'actions. Follow taken branches; plan around contingent ones; ignore off-plan ones. Calendar events are '
+          'summarised (count, next 48 h) unless includeEvents; long results are paged (nextCursor).',
           {
             'canvas': Schema.string(description: 'Only what is on this canvas (name or id).'),
             'includeClosed': Schema.bool(description: 'Include done and dropped nodes. Default false.'),
-          }, readOnly: true): (a) => plan.overview(canvas: a['canvas'] as String?, includeClosed: a['includeClosed'] == true),
+            'includeEvents': Schema.bool(
+                description: 'Include the calendar events (mirrored Event nodes) between from and to. Default false: '
+                    'only their count and the next 48 hours (events.next48h); calendar_list_events reads the calendar.'),
+            'from': Schema.string(description: 'ISO 8601, with includeEvents. Default now.'),
+            'to': Schema.string(description: 'ISO 8601, with includeEvents. Default 7 days after from.'),
+            'limit': Schema.int(description: 'Nodes per page, 1-500. Default 150.'),
+            'cursor': Schema.string(description: 'nextCursor from the previous page.'),
+          }, readOnly: true): (a) {
+            final from = a['from'] is String ? DateTime.parse(a['from'] as String) : null;
+            return plan.overview(
+              canvas: a['canvas'] as String?,
+              includeClosed: a['includeClosed'] == true,
+              includeEvents: a['includeEvents'] == true,
+              from: from,
+              to: a['to'] is String ? DateTime.parse(a['to'] as String) : from?.add(const Duration(days: 7)),
+              limit: _int(a, 'limit', 150, 500),
+              cursor: a['cursor'] as String?,
+            );
+          },
       _tool('plan_next_actions',
           'What can be worked on now: open, on the plan, unblocked and actionable; overdue first, then by due date, '
           'start and priority. Each says if it is contingent.',

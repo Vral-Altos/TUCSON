@@ -101,9 +101,22 @@ class PlanStore {
     ],
   };
 
-  /// The plan, interpreted. Calendar events show only within [eventDays] of
-  /// now, or when linked (the mirror holds weeks of them).
-  Future<Map<String, Object?>> overview({String? canvas, bool includeClosed = false, int eventDays = 7}) async {
+  /// The plan, interpreted. Mirrored calendar events (most of the plan's
+  /// nodes) are left out unless [includeEvents]: then those overlapping
+  /// [from]–[to] (default the next 7 days) are in. Either way `events` gives
+  /// their count and the next 48 hours. Long results come in pages of
+  /// [limit] nodes; pass `nextCursor` back as [cursor] for the next. Counts,
+  /// open decisions, next actions and the events summary are on the first
+  /// page only.
+  Future<Map<String, Object?>> overview({
+    String? canvas,
+    bool includeClosed = false,
+    bool includeEvents = false,
+    DateTime? from,
+    DateTime? to,
+    int limit = 150,
+    String? cursor,
+  }) async {
     final data = await load();
     final now = _clock();
     final a = PlanAnalysis.of(data, now: now);
@@ -115,31 +128,54 @@ class PlanStore {
         if (c.kind == CanvasKind.timescale && c.showAllTimed) ...data.nodes.values.where((n) => n.isTimed).map((n) => n.id),
       };
     }
-    final linked = {for (final l in data.liveLinks) ...[l.from, l.to]};
-    bool relevant(PlanNode n) =>
-        !n.isFromCalendar ||
-        linked.contains(n.id) ||
-        (n.startAt != null && n.startAt!.difference(now).inDays.abs() <= eventDays);
+    final rangeFrom = from ?? now, rangeTo = to ?? now.add(const Duration(days: 7));
+    if (!rangeTo.isAfter(rangeFrom)) throw const FormatException('to must be after from');
+    bool inRange(PlanNode n) {
+      final s = n.startAt;
+      if (s == null) return false;
+      return s.isBefore(rangeTo) && (n.endAt ?? s).isAfter(rangeFrom) || (n.endAt == null && !s.isBefore(rangeFrom) && s.isBefore(rangeTo));
+    }
+    bool relevant(PlanNode n) => !n.isFromCalendar || (includeEvents && inRange(n));
     final nodes = data.nodes.values
         .where((n) => (only == null || only.contains(n.id)) && (includeClosed || !n.status.isClosed) && relevant(n))
         .toList()
       ..sort((x, y) {
         final r = (x.kind.rank ?? 9).compareTo(y.kind.rank ?? 9);
-        return r != 0 ? r : (x.startAt ?? DateTime(9999)).compareTo(y.startAt ?? DateTime(9999));
+        if (r != 0) return r;
+        final t = (x.startAt ?? DateTime(9999)).compareTo(y.startAt ?? DateTime(9999));
+        return t != 0 ? t : x.id.compareTo(y.id);
       });
-    final ids = nodes.map((n) => n.id).toSet();
+    final offset = cursor == null || cursor.isEmpty ? 0 : (int.tryParse(cursor) ?? (throw const FormatException('cursor: pass nextCursor back')));
+    final page = nodes.skip(offset).take(limit).toList();
+    final more = offset + page.length < nodes.length;
+    final ids = page.map((n) => n.id).toSet();
+    final first = offset == 0;
+    final events = [for (final n in data.nodes.values) if (n.isFromCalendar && !n.status.isClosed) n];
+    final soon = now.add(const Duration(hours: 48));
     return {
       'now': _iso(now),
-      'canvases': [for (final c in data.orderedCanvases) {'id': c.id, 'name': c.name, 'kind': c.kind.name}],
-      'counts': {
-        'nodes': data.nodes.length,
-        'open': data.nodes.values.where((n) => !n.status.isClosed).length,
-        'calendarEvents': data.nodes.values.where((n) => n.isFromCalendar).length,
-        'overdue': a.overdue.length,
-        'openDecisions': a.openDecisions.length,
-        'offPlan': a.offPath.length,
-      },
-      'nodes': [for (final n in nodes) _node(n, data, a)],
+      if (first) 'canvases': [for (final c in data.orderedCanvases) {'id': c.id, 'name': c.name, 'kind': c.kind.name}],
+      if (first)
+        'counts': {
+          'nodes': data.nodes.length,
+          'open': data.nodes.values.where((n) => !n.status.isClosed).length,
+          'calendarEvents': events.length,
+          'overdue': a.overdue.length,
+          'openDecisions': a.openDecisions.length,
+          'offPlan': a.offPath.length,
+        },
+      if (first)
+        'events': {
+          'count': events.length,
+          'included': includeEvents ? {'from': _iso(rangeFrom), 'to': _iso(rangeTo)} : false,
+          'next48h': [
+            for (final n in (events.where((n) => n.startAt != null && (n.endAt ?? n.startAt!).isAfter(now) && n.startAt!.isBefore(soon)).toList()
+              ..sort((x, y) => x.startAt!.compareTo(y.startAt!))))
+              {'id': n.id, 'title': n.title, 'startAt': _iso(n.startAt), 'endAt': ?_iso(n.endAt), 'calendarId': n.calendarId},
+          ],
+        },
+      'total': nodes.length,
+      'nodes': [for (final n in page) _node(n, data, a)],
       'links': [
         for (final l in data.liveLinks)
           if (ids.contains(l.from) || ids.contains(l.to))
@@ -153,8 +189,9 @@ class PlanStore {
               if (a.conflicts.contains(l.id)) 'conflict': 'scheduled out of order',
             },
       ],
-      'openDecisions': [for (final id in a.openDecisions) _decision(id, data)],
-      'nextActions': [for (final n in a.nextActions(data).take(15)) _node(n, data, a, notes: false)],
+      if (first) 'openDecisions': [for (final id in a.openDecisions) _decision(id, data)],
+      if (first) 'nextActions': [for (final n in a.nextActions(data).where((n) => !n.isFromCalendar).take(15)) _node(n, data, a, notes: false)],
+      if (more) 'nextCursor': '${offset + page.length}',
     };
   }
 

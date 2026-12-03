@@ -482,6 +482,48 @@ void main() {
       await fails('plan_overview', {'canvas': 'Nope'});
     });
 
+    test('overview leaves mirrored events out (count + next 48 h), includes them by date range on request, and pages', () async {
+      final now = DateTime.now().toUtc();
+      for (var i = 0; i < 30; i++) {
+        final t = now.add(Duration(hours: 6 * i + 1));
+        final e = PlanNode(id: calendarNodeId('primary', 'e$i'), kind: NodeKind.event, title: 'Event $i', source: NodeSources.calendar,
+            calendarId: 'primary', eventId: 'e$i', startAt: t, endAt: t.add(const Duration(hours: 1)));
+        await put(PlanCollections.nodes, e.id, e.toFields());
+      }
+      final o = await ok('plan_overview');
+      final titles = [for (final n in o['nodes'] as List) n['title'] as String];
+      expect(titles.where((t) => t.startsWith('Event')), isEmpty);
+      expect(titles, contains('Book flights'));
+      final events = o['events'] as Map;
+      expect((events['count'], events['included']), (30, false));
+      expect([for (final e in events['next48h'] as List) e['title']], [for (var i = 0; i < 8; i++) 'Event $i']); // 1 h, 7 h … 43 h
+      expect(o['counts'], containsPair('calendarEvents', 30));
+      expect(o.containsKey('nextCursor'), isFalse);
+
+      // Events in a range: the third day only.
+      final day3 = now.add(const Duration(hours: 48));
+      final ranged = await ok('plan_overview', {
+        'includeEvents': true, 'from': day3.toIso8601String(), 'to': day3.add(const Duration(hours: 24)).toIso8601String(), 'limit': 500,
+      });
+      final inRange = [for (final n in ranged['nodes'] as List) if (n['fromCalendar'] != null) n['title']];
+      expect(inRange, [for (var i = 8; i < 12; i++) 'Event $i']);
+      await fails('plan_overview', {'includeEvents': true, 'from': day3.toIso8601String(), 'to': now.toIso8601String()});
+
+      // Pages of 2: every node once, the summaries on the first page only.
+      final seen = <String>[];
+      String? cursor;
+      var pages = 0;
+      do {
+        final page = await ok('plan_overview', {'limit': 2, 'cursor': ?cursor});
+        expect(page.containsKey('events'), pages == 0);
+        seen.addAll([for (final n in page['nodes'] as List) n['id'] as String]);
+        cursor = page['nextCursor'] as String?;
+        pages++;
+      } while (cursor != null);
+      expect(seen, [for (final n in o['nodes'] as List) n['id']]);
+      expect(pages, ((o['total'] as int) / 2).ceil());
+    });
+
     test('taking a branch rejects the alternative and puts its scenario off the plan', () async {
       final r = await ok('plan_resolve_branch', {'linkId': 'b1', 'outcome': 'taken', 'reason': '"Visa came through!"'});
       expect([for (final c in r['changed'] as List) (c['linkId'], c['outcome'])], unorderedEquals([('b1', 'taken'), ('b2', 'rejected')]));

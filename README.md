@@ -23,7 +23,9 @@ in `state/profile.md`). This repo holds:
   what each workspace shares; writes only beneath that workspace's write
   root (the TUCSON root in Mission Control; others read-only by default).
 - **Learning log**: overrides and learned preferences.
-- **The plan** (the app's data): `plan_overview` (interpreted),
+- **The plan** (the app's data): `plan_overview` (interpreted; mirrored
+  events summarised as a count and the next 48 h unless `includeEvents` with
+  `from`/`to`; paged by `limit`/`cursor`),
   `plan_next_actions`; create / update / delete of nodes, links, canvases
   and placements on TUCSON's own judgement, each one atomic change logged in
   `tucson_plan_changes` (`plan_changes`, `plan_revert`).

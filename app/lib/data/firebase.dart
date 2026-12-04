@@ -3,7 +3,11 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
-typedef FirebaseServices = ({FirebaseAuth auth, FirebaseFirestore db});
+typedef FirebaseServices = ({FirebaseAuth auth, FirebaseFirestore db, Map<String, String> webConfig});
+
+/// The project's Web Push certificate (Firebase console → Cloud Messaging →
+/// Web Push certificates); empty: FCM's default key.
+const vapidKey = String.fromEnvironment('FIREBASE_VAPID_KEY');
 
 /// The platform database (the `(default)` one is Financier's).
 const platformDatabase = 'platform';
@@ -39,5 +43,12 @@ Future<FirebaseServices?> initializeFirebase() async {
     await auth.useAuthEmulator('localhost', const int.fromEnvironment('AUTH_EMULATOR_PORT', defaultValue: 9099));
     db.useFirestoreEmulator('localhost', const int.fromEnvironment('FIRESTORE_EMULATOR_PORT', defaultValue: 8080));
   }
-  return (auth: auth, db: db);
+  final webConfig = {
+    'apiKey': apiKey,
+    'appId': appId,
+    'messagingSenderId': senderId,
+    'projectId': projectId,
+    if (authDomain.isNotEmpty) 'authDomain': authDomain,
+  };
+  return (auth: auth, db: db, webConfig: webConfig);
 }

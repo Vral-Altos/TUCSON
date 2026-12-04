@@ -1,9 +1,11 @@
+import 'package:chat_mesh/chat_mesh.dart' show PushPresence;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/firebase.dart';
 import '../data/providers.dart';
+import 'notifications.dart';
 import 'theme.dart';
 import 'workspace.dart';
 
@@ -49,7 +51,7 @@ class AuthGate extends ConsumerWidget {
             action: TextButton(onPressed: auth.signOut, child: const Text('Sign out')),
           );
         }
-        return const Workspace();
+        return const PushPresence(onOpenUrl: openPushLink, child: Workspace());
       },
     );
   }

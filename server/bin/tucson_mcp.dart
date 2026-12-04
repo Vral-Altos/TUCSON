@@ -29,6 +29,7 @@ import 'package:tucson_server/tucson_server.dart';
 ///       Mirrors Google Calendar into the plan as Event nodes (the cloud
 ///       runner runs it on its sweep, every 30 minutes).
 ///   tucson_mcp schedule-sessions [--daily] [--days N]
+///   tucson_mcp reminders   (push reminders; each sweep, and ticks it schedules)
 ///       Schedules unscheduled Sessions for the next N days (default 7) and
 ///       commits under the operator's standing approval (a confirmed
 ///       preference to schedule Sessions daily; without one it only
@@ -122,6 +123,24 @@ Future<void> main(List<String> args) async {
         stderr.writeln('Sessions failed: $e');
         exit(1);
       }
+    case 'reminders':
+      // From the runner's /sweep (VA_SWEEP_COMMANDS) and the ticks it asks
+      // for (/tick, VA_TICK_COMMANDS).
+      final db = Firestore(rest);
+      final env = Platform.environment;
+      final (runner, queue, invoker) = (env['VA_RUNNER_URL'], env['VA_DISPATCH_QUEUE'], env['VA_INVOKER']);
+      final tasks = runner == null || queue == null || invoker == null ? null : CloudTasks(rest: rest, queue: queue, invoker: invoker);
+      try {
+        stderr.writeln(await Reminders(
+          db,
+          PushSender(db: db, send: PushSender.fcm(rest)),
+          tick: tasks == null ? null : (at, name) => tasks.schedule(Uri.parse('$runner/tick'), const {}, at: at, name: name),
+        ).run());
+        exit(0);
+      } catch (e) {
+        stderr.writeln('Reminders failed: $e');
+        exit(1);
+      }
     case 'set-context-blocks':
       if (args.length < 2) _fail('usage: tucson_mcp set-context-blocks FILE');
       final db = Firestore(rest);
@@ -155,7 +174,7 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, notion-root, check, sync-calendar, schedule-sessions, set-context-blocks (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, notion-root, check, sync-calendar, schedule-sessions, reminders, set-context-blocks (none = serve).');
   }
 }
 

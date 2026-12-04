@@ -249,6 +249,23 @@ the ports). `CALENDAR_TEST_TOKEN` is honoured only with `USE_EMULATORS`.
 Known: with Flutter's *semantics* on (a screen reader), a semantics-tree
 change next to the focused editor can blur it; normal use is unaffected.
 
+## Notifications
+
+The bell (the status bar; the top bar on a phone) → Notifications turns web
+push on for this device; on iPhone it needs the Home Screen app. TUCSON
+reminds of Events and Sessions before they start (default 10 min; the lead
+time is a setting), of deadlines at 09:00 on the day before and on the day,
+and of Standing Order changes TUCSON made. A tap opens TUCSON with that node
+selected (`/?n=<id>`). The reminders run in the cloud runner
+(`server/lib/src/reminders.dart`, `tucson_mcp reminders`): each 30-minute
+sweep sends what is due and schedules a Cloud Task at each reminder's minute
+(the runner's `/tick`); each reminder is sent once (`tucson_reminders_sent`).
+An event made in the app under ~30 min before its reminder is reminded at
+the next sweep, if it has not started. The only service worker is
+`web/sw.js` (ui_mesh `va_push_sw.js`): `web/flutter_bootstrap.js` does not
+register Flutter's. `FIREBASE_VAPID_KEY` in `.env` is optional (see Genie's
+README).
+
 ## Deploy
 
 ```

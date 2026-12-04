@@ -4,6 +4,7 @@ import 'package:plan_core/plan_core.dart';
 
 import '../../data/providers.dart';
 import '../app.dart';
+import '../notifications.dart';
 import '../theme.dart';
 
 /// The canvas tabs, top left: just the open canvas until hovered, then all of
@@ -244,6 +245,16 @@ class StatusBar extends ConsumerWidget {
         const SizedBox(width: 4),
         _ChatButton(onTap: onChat, open: chatOpen),
         const SizedBox(width: 4),
+        Tooltip(
+          message: 'Notifications',
+          child: InkWell(
+            key: const ValueKey('settings'),
+            onTap: () => showTucsonSettings(context),
+            borderRadius: BorderRadius.circular(5),
+            child: Padding(padding: const EdgeInsets.all(3), child: Icon(Icons.notifications_none_rounded, size: 15, color: VaColors.muted)),
+          ),
+        ),
+        const SizedBox(width: 2),
         link('?', VaColors.muted, onHelp),
       ]),
     );

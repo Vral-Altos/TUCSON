@@ -14,6 +14,7 @@ import 'overlays/floating.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
 import 'overlays/uso.dart';
+import 'notifications.dart';
 import 'phone/event_sheet.dart';
 import 'phone/phone_edit.dart';
 import 'split.dart';
@@ -630,6 +631,12 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                     onPressed: () => _next(context),
                     icon: const Icon(Icons.bolt_rounded, size: 18),
                     label: const Text('Next'),
+                  ),
+                  IconButton(
+                    key: const ValueKey('phone-settings'),
+                    tooltip: 'Notifications',
+                    onPressed: () => showTucsonSettings(context),
+                    icon: Icon(Icons.notifications_none_rounded, size: 20, color: VaColors.muted),
                   ),
                 ]),
               ),

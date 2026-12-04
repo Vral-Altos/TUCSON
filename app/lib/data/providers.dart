@@ -273,9 +273,15 @@ abstract class Selection with _$Selection {
 
 final selectionProvider = NotifierProvider<SelectionNotifier, Selection>(SelectionNotifier.new);
 
+/// The node a notification opened TUCSON on (`/?n=<id>`), selected first.
+final linkedNodeProvider = Provider<String?>((ref) => null);
+
 class SelectionNotifier extends Notifier<Selection> {
   @override
-  Selection build() => const Selection();
+  Selection build() {
+    final linked = ref.read(linkedNodeProvider);
+    return linked == null ? const Selection() : Selection(nodes: {linked});
+  }
 
   void set(Selection s) => state = s;
   void clear() => state = const Selection();

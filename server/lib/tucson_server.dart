@@ -25,6 +25,7 @@ export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
 export 'src/notion_api.dart';
 export 'src/plan.dart';
+export 'src/reminders.dart';
 export 'src/schedule.dart';
 export 'src/sessions.dart';
 

@@ -28,6 +28,8 @@ class _Js implements PushJs {
   String ua() => 'test';
   @override
   void onAttention(void Function() handler) {}
+  @override
+  void onNote(bool Function(Map<String, String> note) handler) {}
 }
 
 void main() {

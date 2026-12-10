@@ -15,14 +15,12 @@ import 'package:tucson_server/tucson_server.dart';
 ///       OAuth client in vral-altos; the client secret comes from
 ///       `GCP_DESKTOP_CLIENT_SECRET` (environment, else `$VA_ROOT/.env`).
 ///       Stores the client and refresh token in Secret Manager.
-///   tucson_mcp login-notion [--root PAGE_ID]
+///   tucson_mcp login-notion
 ///       Notion consent in the browser for one workspace (repeat per
-///       workspace). The client secret comes from `NOTION_CONNECTOR_SECRET`
-///       (environment, else `$VA_ROOT/.env`). The workspace that can see the
-///       TUCSON root gets it as its write root; others are read-only unless
-///       --root is given.
-///   tucson_mcp notion-root WORKSPACE [PAGE_ID]
-///       Sets (or, without PAGE_ID, clears) a workspace's write root.
+///       workspace): the shared connection every agent's va-mesh notion_*
+///       tools use, each agent limited to its scope (set in Genie). The
+///       client secret comes from `NOTION_CONNECTOR_SECRET` (environment,
+///       else `$VA_ROOT/.env`).
 ///   tucson_mcp check
 ///       Verifies both connections (counts only, no content).
 ///   tucson_mcp sync-calendar
@@ -49,7 +47,7 @@ Future<void> main(List<String> args) async {
   );
   final credentials = Credentials(SecretCredentials(rest, credentialsSecret));
   final calendar = CalendarApi(credentials);
-  final notion = NotionApi(credentials);
+  final notion = NotionApi(Credentials(SecretCredentials(rest, NotionKeys.secret)));
 
   switch (args.firstOrNull) {
     case null:
@@ -57,7 +55,6 @@ Future<void> main(List<String> args) async {
       TucsonServer(
         stdioChannel(input: stdin, output: stdout),
         calendar: calendar,
-        notion: notion,
         db: db,
         // stdout is the MCP channel; telemetry prints to stderr.
         telemetry: Telemetry(source: 'tucson-mcp', db: db),
@@ -66,15 +63,7 @@ Future<void> main(List<String> args) async {
       await _loginCalendar(credentials);
       exit(0);
     case 'login-notion':
-      final i = args.indexOf('--root');
-      await _loginNotion(credentials, notion, root: i < 0 || i + 1 >= args.length ? null : args[i + 1]);
-      exit(0);
-    case 'notion-root':
-      if (args.length < 2) _fail('usage: tucson_mcp notion-root WORKSPACE [PAGE_ID]');
-      final ws = await notion.workspace(args[1]);
-      ws.root = args.length > 2 ? args[2] : null;
-      await notion.save(ws);
-      stderr.writeln(ws.root == null ? '${ws.name} is read-only.' : '${ws.name} write root: ${ws.root}.');
+      await _loginNotion(notion);
       exit(0);
     case 'sync-calendar':
       final db = Firestore(rest);
@@ -162,11 +151,7 @@ Future<void> main(List<String> args) async {
         if (all.isEmpty) throw NotConnected(NotionApi.notConnected);
         for (final ws in all) {
           final hits = await notion.search('', limit: 100, only: ws);
-          final root = ws.root == null
-              ? 'read-only'
-              : await notion.page(ws, ws.root!).then((p) => 'write root "${pageTitle(p)}"',
-                  onError: (Object e) => 'write root NOT reachable: $e');
-          stderr.writeln('Notion ${ws.name}: ${hits.length} pages/databases visible; $root.');
+          stderr.writeln('Notion ${ws.name}: ${hits.length} pages/databases visible.');
         }
       } catch (e) {
         ok = false;
@@ -174,7 +159,7 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, notion-root, check, sync-calendar, schedule-sessions, reminders, set-context-blocks (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, schedule-sessions, reminders, set-context-blocks (none = serve).');
   }
 }
 
@@ -222,9 +207,9 @@ const _notionRedirect = 'http://localhost:$_notionPort/notion/callback';
 /// by this tool.
 String _envSecret(String key) => envValue(key) ?? _fail('$key is not set (environment or Vral_Altos/.env).');
 
-Future<void> _loginNotion(Credentials credentials, NotionApi notion, {String? root}) async {
+Future<void> _loginNotion(NotionApi notion) async {
   final secret = _envSecret('NOTION_CONNECTOR_SECRET');
-  final client = {CredentialKeys.notionClientId: _notionClientId, CredentialKeys.notionClientSecret: secret};
+  final client = {NotionKeys.clientId: _notionClientId, NotionKeys.clientSecret: secret};
 
   // localhost may resolve to either loopback address: listen on both.
   final servers = [
@@ -240,7 +225,7 @@ Future<void> _loginNotion(Credentials credentials, NotionApi notion, {String? ro
     'state': state,
   });
   stderr.writeln('Opening Notion consent in the browser. Pick the workspace and the pages TUCSON may see '
-      '(include the TUCSON root and your strategy pages). If it does not open, visit:\n$url');
+      '(every page any agent may need; each agent is then limited to its scope). If it does not open, visit:\n$url');
   if (Platform.isMacOS) await Process.run('open', [url.toString()]);
 
   final code = Completer<String>();
@@ -281,7 +266,7 @@ Future<void> _loginNotion(Credentials credentials, NotionApi notion, {String? ro
   final t = await notion.tokenRequest(
       {'grant_type': 'authorization_code', 'code': authCode, 'redirect_uri': _notionRedirect},
       client: client);
-  await credentials.update((v) => v.addAll(client));
+  await notion.credentials.update((v) => v.addAll(client));
   final ws = NotionWorkspace(
     id: t['workspace_id'] as String,
     name: t['workspace_name'] as String? ?? t['workspace_id'] as String,
@@ -291,18 +276,8 @@ Future<void> _loginNotion(Credentials credentials, NotionApi notion, {String? ro
         ? null
         : DateTime.now().add(Duration(seconds: (t['expires_in'] as num).toInt() - 60)),
   );
-  final previous = (await notion.workspaces(fresh: true)).where((w) => w.id == ws.id).firstOrNull;
-  ws.root = root ?? previous?.root;
-  if (ws.root == null) {
-    try {
-      await notion.page(ws, defaultNotionRoot);
-      ws.root = defaultNotionRoot;
-    } on ApiException {
-      // The TUCSON root is not in (or not shared with) this workspace.
-    }
-  }
   await notion.save(ws);
   final seen = (await notion.search('', limit: 100, only: ws)).length;
-  stderr.writeln('Connected Notion workspace "${ws.name}": $seen pages/databases visible; '
-      '${ws.root == null ? 'read-only (no write root)' : 'write root ${ws.root}'}. Stored in Secret Manager.');
+  stderr.writeln('Connected Notion workspace "${ws.name}": $seen pages/databases visible. Stored in Secret '
+      'Manager; each agent reaches only its Notion scope (Genie → agent → MCP → Notion scope).');
 }

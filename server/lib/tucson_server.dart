@@ -15,7 +15,6 @@ import 'package:service_mesh/service_mesh.dart';
 
 import 'src/calendar_api.dart';
 import 'src/calendar_mirror.dart';
-import 'src/notion_api.dart';
 import 'src/plan.dart';
 import 'src/schedule.dart';
 import 'src/sessions.dart';
@@ -23,7 +22,6 @@ import 'src/sessions.dart';
 export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
-export 'src/notion_api.dart';
 export 'src/plan.dart';
 export 'src/reminders.dart';
 export 'src/schedule.dart';
@@ -33,7 +31,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   TucsonServer(
     super.channel, {
     required this.calendar,
-    required this.notion,
     required this.db,
     this.telemetry,
     DateTime Function()? clock,
@@ -47,7 +44,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
        super.fromStreamChannel(
          implementation: Implementation(name: 'tucson', version: '0.1.0'),
          instructions:
-             "The operator's Google Calendar and Notion, for TUCSON. Calendar "
+             "The operator's Google Calendar, for TUCSON (Notion is on va-mesh's notion_* tools). Calendar "
              'writes go through calendar_propose (validated, stored, nothing '
              'written) then calendar_commit only after the operator approves. '
              'Every commit is a version: calendar_versions and calendar_rollback. '
@@ -149,42 +146,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       _tool('tucson_preferences', 'Learned scheduling rules (not retired unless asked).', {
         'includeRetired': Schema.bool(),
       }, readOnly: true): _preferences,
-      _tool('notion_workspaces',
-          'The Notion workspaces that granted TUCSON\'s connection, and each one\'s write root (none = read-only).',
-          {}, readOnly: true): _notionWorkspaces,
-      _tool('notion_search',
-          'Searches the Notion pages and databases TUCSON can see, in every connected workspace unless one is named.', {
-        'query': Schema.string(description: 'Text to match in titles; empty lists everything visible.'),
-        'workspace': Schema.string(description: 'Workspace name or id (optional).'),
-        'type': Schema.string(description: 'page | database (optional).'),
-        'limit': Schema.int(description: 'Default 20.'),
-      }, readOnly: true): _notionSearch,
-      _tool('notion_read',
-          'A page (properties and content as text, with child pages listed) or a database (its schema).', {
-        'id': Schema.string(description: 'Page or database id.'),
-      }, required: ['id'], readOnly: true): _notionRead,
-      _tool('notion_query_database', 'Rows of a Notion database, properties as plain values.', {
-        'databaseId': Schema.string(),
-        'filter': Schema.object(description: 'Notion API filter object (optional).'),
-        'sorts': Schema.list(items: Schema.object(), description: 'Notion API sorts (optional).'),
-        'limit': Schema.int(description: 'Default 100.'),
-      }, required: ['databaseId'], readOnly: true): _notionQuery,
-      _tool('notion_create_page',
-          'Creates a page under a page or database beneath its workspace\'s write root (refused elsewhere).', {
-        'parentId': Schema.string(),
-        'title': Schema.string(),
-        'content': Schema.string(description: 'Text; # headings, - bullets, [ ] to-dos.'),
-        'properties': Schema.object(description: 'Extra Notion API properties for a database row.'),
-      }, required: ['parentId', 'title']): _notionCreate,
-      _tool('notion_append', 'Appends text to a page beneath its workspace\'s write root (refused elsewhere).', {
-        'pageId': Schema.string(),
-        'content': Schema.string(description: 'Text; # headings, - bullets, [ ] to-dos.'),
-      }, required: ['pageId', 'content']): _notionAppend,
-      _tool('notion_update_properties',
-          'Updates properties of a page beneath its workspace\'s write root (refused elsewhere). Notion API property values.', {
-        'pageId': Schema.string(),
-        'properties': Schema.object(),
-      }, required: ['pageId', 'properties']): _notionUpdate,
       _tool('plan_overview',
           "The operator's plan from the TUCSON app, interpreted: every open node (goal, project, milestone, feature, "
           'task, subtask, session, event, decision, note) with its times and flags — offPlan (only behind a rejected '
@@ -432,7 +393,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   }
 
   final CalendarApi calendar;
-  final NotionApi notion;
   final Firestore db;
   final Schedule schedule;
   final PlanStore plan;
@@ -706,153 +666,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     final approval = a['commit'] == true ? await _approval(a) : null;
     final run = sessions.run(from: from, to: from.add(Duration(days: days)), approval: approval, trigger: '${a['trigger'] ?? ''}');
     return approval == null ? run : _thenMirror(run);
-  }
-
-  // ---- Notion
-
-  Future<Object?> _notionWorkspaces(Map<String, Object?> a) async {
-    final all = await notion.workspaces();
-    if (all.isEmpty) throw NotConnected(NotionApi.notConnected);
-    return [for (final w in all) {'id': w.id, 'name': w.name, 'writeRoot': w.root}];
-  }
-
-  Future<Object?> _notionSearch(Map<String, Object?> a) async {
-    final only = a['workspace'] is String ? await notion.workspace(a['workspace'] as String) : null;
-    return [
-      for (final r in await notion.search(a['query'] as String? ?? '',
-          type: a['type'] as String?, limit: _int(a, 'limit', 20, 100), only: only))
-        {
-          'id': r.hit['id'],
-          'type': r.hit['object'],
-          'title': pageTitle(r.hit),
-          'workspace': r.ws.name,
-          'url': r.hit['url'],
-          'lastEdited': r.hit['last_edited_time'],
-        },
-    ];
-  }
-
-  Future<Object?> _notionRead(Map<String, Object?> a) async {
-    final id = _str(a, 'id');
-    final ws = await notion.locate(id);
-    Map<String, dynamic> page;
-    try {
-      page = await notion.page(ws, id);
-    } on ApiException catch (e) {
-      if (e.status != 400 && e.status != 404) rethrow;
-      final db = await notion.database(ws, id);
-      return {
-        'type': 'database',
-        'id': db['id'],
-        'title': pageTitle(db),
-        'workspace': ws.name,
-        'url': db['url'],
-        'properties': {
-          for (final e in ((db['properties'] as Map?) ?? const {}).entries) e.key: (e.value as Map)['type'],
-        },
-      };
-    }
-    final lines = <String>[];
-    Future<void> walk(String blockId, String indent, int depth) async {
-      for (final b in await notion.children(ws, blockId)) {
-        lines.add('$indent${blockLine(b)}');
-        // A table's rows are its children: always read them, however deep.
-        final deeper = depth < 2 || b['type'] == 'table';
-        if (b['has_children'] == true && deeper && b['type'] != 'child_page' && b['type'] != 'child_database') {
-          await walk(b['id'] as String, '$indent  ', depth + 1);
-        }
-        if (lines.length > 1500) return;
-      }
-    }
-    await walk(id, '', 0);
-    return {
-      'type': 'page',
-      'id': page['id'],
-      'title': pageTitle(page),
-      'workspace': ws.name,
-      'url': page['url'],
-      'lastEdited': page['last_edited_time'],
-      'properties': {
-        for (final e in ((page['properties'] as Map?) ?? const {}).entries)
-          e.key: propertyValue((e.value as Map).cast<String, dynamic>()),
-      },
-      'content': lines.join('\n'),
-      'writable': await notion.underRoot(ws, id),
-    };
-  }
-
-  Future<Object?> _notionQuery(Map<String, Object?> a) async {
-    final id = _str(a, 'databaseId');
-    final ws = await notion.locate(id);
-    return [
-      for (final r in await notion.queryDatabase(ws, id,
-          filter: a['filter'], sorts: a['sorts'], limit: _int(a, 'limit', 100, 1000)))
-        {
-          'id': r['id'],
-          'url': r['url'],
-          'lastEdited': r['last_edited_time'],
-          for (final e in ((r['properties'] as Map?) ?? const {}).entries)
-            e.key as String: propertyValue((e.value as Map).cast<String, dynamic>()),
-        },
-    ];
-  }
-
-  /// The workspace holding [id], when [id] is beneath its write root.
-  Future<NotionWorkspace> _writable(String id) async {
-    final ws = await notion.locate(id);
-    if (!await notion.underRoot(ws, id)) {
-      throw ScheduleError(ws.root == null
-          ? 'Refused: workspace ${ws.name} is read-only for TUCSON (no write root).'
-          : 'Refused: $id is not beneath the write root of ${ws.name}. TUCSON writes only there.');
-    }
-    return ws;
-  }
-
-  Future<Object?> _notionCreate(Map<String, Object?> a) async {
-    final parentId = _str(a, 'parentId');
-    final ws = await _writable(parentId);
-    final title = [
-      {'type': 'text', 'text': {'content': _str(a, 'title')}},
-    ];
-    final extra = (a['properties'] as Map?)?.cast<String, dynamic>() ?? const {};
-    Map<String, dynamic> body;
-    try {
-      final db = await notion.database(ws, parentId);
-      final titleProp = ((db['properties'] as Map).entries
-          .firstWhere((e) => (e.value as Map)['type'] == 'title')).key as String;
-      body = {
-        'parent': {'database_id': parentId},
-        'properties': {...extra, titleProp: {'title': title}},
-      };
-    } on ApiException {
-      body = {
-        'parent': {'page_id': parentId},
-        'properties': {'title': {'title': title}},
-      };
-    }
-    final content = a['content'] as String?;
-    if (content != null) body['children'] = textToBlocks(content).take(100).toList();
-    final page = await notion.createPage(ws, body);
-    return {'id': page['id'], 'url': page['url'], 'workspace': ws.name};
-  }
-
-  Future<Object?> _notionAppend(Map<String, Object?> a) async {
-    final id = _str(a, 'pageId');
-    final ws = await _writable(id);
-    final blocks = textToBlocks(_str(a, 'content'));
-    for (var i = 0; i < blocks.length; i += 100) {
-      await notion.appendChildren(ws, id, blocks.sublist(i, i + 100 > blocks.length ? blocks.length : i + 100));
-    }
-    return {'appended': blocks.length};
-  }
-
-  Future<Object?> _notionUpdate(Map<String, Object?> a) async {
-    final id = _str(a, 'pageId');
-    final props = a['properties'];
-    if (props is! Map) throw const FormatException('properties must be an object');
-    final ws = await _writable(id);
-    final page = await notion.updatePage(ws, id, props.cast<String, dynamic>());
-    return {'id': page['id'], 'lastEdited': page['last_edited_time']};
   }
 
   static CallToolResult _json(Object? value) => CallToolResult(content: [

@@ -35,7 +35,6 @@ void main() {
     TucsonServer(
       pipe.foreign,
       calendar: CalendarApi(credentials, apiBase: apis.calendarBase, tokenEndpoint: apis.tokenEndpoint),
-      notion: NotionApi(credentials, apiBase: apis.notionBase),
       db: db,
       environment: env,
     );
@@ -56,16 +55,7 @@ void main() {
       CredentialKeys.calendarClientId: 'client',
       CredentialKeys.calendarClientSecret: 'shh',
       CredentialKeys.calendarRefreshToken: 'refresh-1',
-      CredentialKeys.notionClientId: 'notion-client',
-      CredentialKeys.notionClientSecret: 'notion-secret',
-      CredentialKeys.notionWorkspaces: jsonEncode({
-        'wsA': NotionWorkspace(id: 'wsA', name: 'Mission Control', accessToken: 'acc-wsA-0',
-            refreshToken: 'ref-wsA-0', root: root).toJson(),
-        'wsB': NotionWorkspace(id: 'wsB', name: 'Uni', accessToken: 'acc-wsB-0', refreshToken: 'ref-wsB-0').toJson(),
-      }),
     });
-    apis.notionTokens.addAll({'acc-wsA-0': 'wsA', 'acc-wsB-0': 'wsB'});
-    apis.notionRefresh.addAll({'ref-wsA-0': 'wsA', 'ref-wsB-0': 'wsB'});
   });
 
   tearDown(() async {
@@ -323,109 +313,6 @@ void main() {
       await fails('tucson_log_override', {
         'situation': 's', 'proposed': 'p', 'actual': 'a', 'rationale': 'r', 'rationaleSource': 'guess',
       });
-    });
-  });
-
-  group('notion', () {
-    setUp(() {
-      apis.addNotionPage(root, 'TUCSON');
-      apis.addNotionPage('aaaa', 'Sauron Blueprint', parentPage: root);
-      apis.addNotionDatabase('dbdb', 'Session Log', parentPage: root);
-      apis.addNotionPage('ssss', 'Standing Order', parentPage: 'outside');
-      apis.addNotionPage('outside', 'Mission Control');
-      apis.notionChildren['ssss'] = [
-        {'id': 'b1', 'type': 'heading_2', 'heading_2': {'rich_text': [{'plain_text': 'Standing Order'}]}},
-        {'id': 'b2', 'type': 'numbered_list_item', 'numbered_list_item': {'rich_text': [{'plain_text': 'Letterpress'}]}},
-      ];
-    });
-
-    test('reads shared pages with content and writability', () async {
-      final hits = (await ok('notion_search', {'query': 'standing'}))['list'] as List;
-      expect(hits.single['title'], 'Standing Order');
-      final page = await ok('notion_read', {'id': 'ssss'});
-      expect(page['content'], '## Standing Order\n1. Letterpress');
-      expect(page['writable'], isFalse);
-      final dbInfo = await ok('notion_read', {'id': 'dbdb'});
-      expect(dbInfo['type'], 'database');
-    });
-
-    test('reads table rows, even in a table nested deep in toggles', () async {
-      Map<String, dynamic> text(String t) => {'plain_text': t};
-      Map<String, dynamic> row(String id, String a, String b) => {
-            'id': id,
-            'type': 'table_row',
-            'table_row': {
-              'cells': [
-                [text(a)],
-                [text(b)],
-              ],
-            },
-          };
-      apis.notionChildren['ssss'] = [
-        {'id': 't1', 'type': 'toggle', 'has_children': true, 'toggle': {'rich_text': [text('Orders')]}},
-      ];
-      apis.notionChildren['t1'] = [
-        {'id': 't2', 'type': 'toggle', 'has_children': true, 'toggle': {'rich_text': [text('Current')]}},
-      ];
-      apis.notionChildren['t2'] = [
-        {'id': 'tb', 'type': 'table', 'has_children': true, 'table': {'table_width': 2}},
-      ];
-      apis.notionChildren['tb'] = [row('r1', 'Rank', 'Project'), row('r2', '1', 'Letterpress')];
-      final page = await ok('notion_read', {'id': 'ssss'});
-      expect(page['content'], 'Orders\n  Current\n    [table]\n      | Rank | Project |\n      | 1 | Letterpress |');
-    });
-
-    test('writes beneath the root; refuses everywhere else', () async {
-      final created = await ok('notion_create_page', {
-        'parentId': 'dbdb', 'title': '06/11 session', 'content': '# Summary\n- moved gym',
-      });
-      expect(apis.notion[created['id']]!['properties']['Name'], isNotNull);
-      final rows = (await ok('notion_query_database', {'databaseId': 'dbdb'}))['list'] as List;
-      expect(rows.single['Name'], '06/11 session');
-      await ok('notion_append', {'pageId': 'aaaa', 'content': 'note'});
-      expect(apis.notionChildren['aaaa'], hasLength(1));
-
-      final refused = await fails('notion_append', {'pageId': 'ssss', 'content': 'x'});
-      expect(refused['error'], contains('Refused'));
-      expect(apis.notionChildren['ssss'], hasLength(2));
-      await fails('notion_create_page', {'parentId': 'outside', 'title': 'x'});
-      await fails('notion_update_properties', {'pageId': 'ssss', 'properties': {}});
-    });
-
-    test('spans workspaces; a workspace without a write root is read-only', () async {
-      apis.addNotionPage('uuuu', 'Uni timetable', ws: 'wsB');
-      final ws = (await ok('notion_workspaces'))['list'] as List;
-      expect({for (final w in ws) w['name']: w['writeRoot']}, {'Mission Control': root, 'Uni': null});
-      final hits = (await ok('notion_search', {'query': ''}))['list'] as List;
-      expect(hits.map((h) => h['workspace']).toSet(), {'Mission Control', 'Uni'});
-      final onlyUni = (await ok('notion_search', {'query': '', 'workspace': 'uni'}))['list'] as List;
-      expect(onlyUni.single['title'], 'Uni timetable');
-      final page = await ok('notion_read', {'id': 'uuuu'});
-      expect(page['workspace'], 'Uni');
-      final refused = await fails('notion_append', {'pageId': 'uuuu', 'content': 'x'});
-      expect(refused['error'], contains('read-only'));
-    });
-
-    test('an expired token is refreshed once, and the rotated refresh token is stored', () async {
-      apis.notionTokens.remove('acc-wsA-0'); // Notion expired it.
-      await ok('notion_read', {'id': 'aaaa'});
-      expect(apis.notionRefreshes, 1);
-      final stored = (jsonDecode(secret.values[CredentialKeys.notionWorkspaces]!) as Map)['wsA'] as Map;
-      expect(stored['refreshToken'], 'ref-wsA-1');
-      expect(stored['accessToken'], 'acc-wsA-1');
-      // Concurrent calls after another expiry still redeem only once.
-      apis.notionTokens.remove('acc-wsA-1');
-      await Future.wait([for (var i = 0; i < 3; i++) ok('notion_read', {'id': 'aaaa'})]);
-      expect(apis.notionRefreshes, 2);
-      expect(apis.notionRevoked, isFalse);
-    });
-
-    test('says plainly when Notion is not connected', () async {
-      await server.shutdown();
-      await connect({});
-      final r = await fails('notion_search', {'query': 'x'});
-      expect(r['error'], contains('Notion is not connected'));
-      expect((await fails('notion_workspaces'))['error'], contains('login-notion'));
     });
   });
 

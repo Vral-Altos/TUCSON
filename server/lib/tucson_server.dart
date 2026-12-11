@@ -16,6 +16,7 @@ import 'package:service_mesh/service_mesh.dart';
 import 'src/calendar_api.dart';
 import 'src/calendar_mirror.dart';
 import 'src/plan.dart';
+import 'src/reminder_store.dart';
 import 'src/schedule.dart';
 import 'src/sessions.dart';
 
@@ -23,6 +24,7 @@ export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
 export 'src/plan.dart';
+export 'src/reminder_store.dart';
 export 'src/reminders.dart';
 export 'src/schedule.dart';
 export 'src/sessions.dart';
@@ -359,6 +361,24 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'approval': Schema.string(description: "The operator's approving words, quoted; omit under Full Permissions."),
             'trigger': Schema.string(description: 'What prompted it (e.g. "after shift", "USO updated").'),
           }): _scheduleSessions,
+      _tool('tucson_reminder_settings',
+          "The operator's push-reminder settings: per calendar TUCSON's default reminders (null: none set) and "
+          "whether its Google default reminders count, the Session and deadline defaults, and the presets. An event "
+          'is reminded only by its own reminders, its Google reminders, or these defaults.',
+          {}, readOnly: true): (_) => _reminderSettings(),
+      _tool('tucson_set_reminder_settings',
+          'Changes the reminder settings (only what is given; only on the operator\'s say-so). Reminders in the '
+          'short forms of plan_update_node.reminders.',
+          {
+            'calendars': Schema.object(description: 'Calendar id → TUCSON default reminders (a list; [] = none; null = unset).'),
+            'useGoogleDefault': Schema.object(description: "Calendar id → true to count that calendar's Google default reminders."),
+            'sessions': Schema.list(items: Schema.string(), description: 'Default for unplaced Sessions.'),
+            'deadlines': Schema.list(items: Schema.string(), description: 'Default for anything due (e.g. 1d@09:00 due, 0d@09:00 due).'),
+            'presets': Schema.list(
+              items: Schema.object(properties: {'name': Schema.string(), 'reminders': Schema.list(items: Schema.string())}),
+              description: 'Replaces the presets.',
+            ),
+          }): _setReminderSettings,
       _tool('tucson_context_blocks',
           "The operator's context blocks (doctrine §4–5 as data): name, energy tier, local window, rota days "
           '(shift | off1 | off2), the shift marker, the day-1 start, the buffer and which calendar each area\'s '
@@ -401,6 +421,65 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final Telemetry? telemetry;
   final DateTime Function() _clock;
 
+  Future<Map<String, Object?>> _reminderSettings() async {
+    final store = ReminderStore(db);
+    final (s, status) = await (store.settings(), db.get(CalendarMirror.statusPath)).wait;
+    List<String> shorts(List<Reminder> l) => [for (final r in l) r.short];
+    return {
+      'calendars': [
+        for (final c in (status?.data['calendarList'] as List? ?? const []))
+          if (c is Map)
+            {
+              'id': c['id'],
+              'name': c['name'],
+              'tucsonDefault': s.calendars[c['id']] == null ? null : shorts(s.calendars[c['id']]!),
+              'googleDefault': [for (final m in s.googleCalendarDefaults[c['id']] ?? const <int>[]) Reminder(minutes: m).short],
+              'useGoogleDefault': s.googleDefaults.contains(c['id']),
+            },
+      ],
+      'sessions': shorts(s.sessions),
+      'deadlines': shorts(s.deadlines),
+      'presets': [for (final p in s.presets) {'name': p.name, 'reminders': shorts(p.reminders)}],
+    };
+  }
+
+  Future<Map<String, Object?>> _setReminderSettings(Map<String, Object?> a) async {
+    final store = ReminderStore(db);
+    var s = await store.settings();
+    List<Reminder> list(Object? v, String what) =>
+        v is List ? Reminder.parseList(v) : throw FormatException('$what: a list of reminders');
+    if (a['calendars'] case final Map m) {
+      final cals = {...s.calendars};
+      for (final e in m.entries) {
+        if (e.value == null) {
+          cals.remove('${e.key}');
+        } else {
+          cals['${e.key}'] = list(e.value, 'calendars.${e.key}');
+        }
+      }
+      s = s.copyWith(calendars: cals);
+    }
+    if (a['useGoogleDefault'] case final Map m) {
+      final on = {...s.googleDefaults};
+      for (final e in m.entries) {
+        e.value == true ? on.add('${e.key}') : on.remove('${e.key}');
+      }
+      s = s.copyWith(googleDefaults: on);
+    }
+    if (a.containsKey('sessions')) s = s.copyWith(sessions: list(a['sessions'], 'sessions'));
+    if (a.containsKey('deadlines')) s = s.copyWith(deadlines: list(a['deadlines'], 'deadlines'));
+    if (a['presets'] case final List ps) {
+      s = s.copyWith(presets: [
+        for (final p in ps)
+          if (p is Map && p['name'] is String && (p['name'] as String).trim().isNotEmpty)
+            ReminderPreset(name: (p['name'] as String).trim(), reminders: list(p['reminders'] ?? const [], 'presets.reminders')),
+      ]);
+    }
+    await store.save(s);
+    final moved = await store.restampIfChanged(s, _clock().toUtc());
+    return {...await _reminderSettings(), 'nodesRestamped': moved};
+  }
+
   /// The planning fields (USO and Sessions) any node can carry.
   static Map<String, Schema> get _planningFields => {
     'area': Schema.string(description: 'Non-project work: admin | personal | recreational | … (project work is its project\'s).'),
@@ -419,6 +498,13 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       },
     ),
     'scheduledEventId': Schema.string(description: "A Session placed on the calendar: its Event node's id."),
+    'reminders': Schema.list(
+      items: Schema.string(),
+      description: "Push reminders (TUCSON's own; replaces the node's list; [] = none, clear: [reminders] = the "
+          'defaults again). Short forms: 15m, 2h, 1d, 6w, 1h30m before the start; add " end" or " due" for another '
+          'anchor (10m end, 1d due); start / end = at it; 1d@09:00 = the day before at 09:00 (0d@ on the day; '
+          'SGT); 2026-12-20T14:00 = at that time (SGT); a message after ": " (1d@20:00: pack). At most 20.',
+    ),
   };
 
   static Tool _tool(String name, String description, Map<String, Schema> properties,

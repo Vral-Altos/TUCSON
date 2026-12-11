@@ -39,13 +39,13 @@ void main() {
     c.dispose();
   });
 
-  testWidgets('settings: the reminders, their lead time, and a test button', (tester) async {
+  testWidgets('settings: what notifies, the reminder defaults, and a test button', (tester) async {
     final db = FakeFirebaseFirestore();
     writePref('va-push-token-tucson', null);
     final client = PushClient(app: 'tucson', db: db, uid: 'u1', firebaseConfig: const {'projectId': 'p'}, vapidKey: '', js: _Js());
     late WidgetRef widgetRef;
     await tester.pumpWidget(ProviderScope(
-      overrides: [pushClientProvider.overrideWithValue(client)],
+      overrides: [pushClientProvider.overrideWithValue(client), firestoreProvider.overrideWithValue(db), uidProvider.overrideWithValue('u1')],
       child: MaterialApp(home: Consumer(builder: (context, ref, _) {
         widgetRef = ref;
         return Scaffold(body: TextButton(onPressed: () => showTucsonSettings(context), child: const Text('open')));
@@ -58,9 +58,18 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
-    for (final label in ['Events and Sessions', 'Remind before they start', 'Standing Order changes by TUCSON', 'Send test notification']) {
+    for (final label in ['Events and Sessions with reminders', 'Deadline reminders', 'Standing Order changes by TUCSON', 'Send test notification', 'Day before at 09:00 (due)']) {
       expect(find.textContaining(label), findsWidgets, reason: label);
     }
+    expect(find.textContaining('Remind before they start'), findsNothing);
+    // Sessions default: none → +15m.
+    await tester.ensureVisible(find.byKey(const ValueKey('sessions-quick-15')));
+    await tester.tap(find.byKey(const ValueKey('sessions-quick-15')));
+    await tester.pumpAndSettle();
+    final prefs = (await db.doc('users/u1/notifyPrefs/tucson').get()).data()!;
+    expect(prefs['sessionReminders'], [{'anchor': 'start', 'minutes': 15}]);
+    expect(prefs['deadlineReminders'], hasLength(2)); // today's default kept
+    expect(prefs.containsKey('eventLeadMin'), isFalse);
     expect((await db.collection('users/u1/pushTokens').get()).docs.single.data(), containsPair('app', 'tucson'));
   });
 }

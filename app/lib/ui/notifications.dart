@@ -1,15 +1,16 @@
-import 'package:chat_mesh/chat_mesh.dart' show NotificationSettings, NotifyMinutes, NotifyToggle;
+import 'package:chat_mesh/chat_mesh.dart' show NotificationSettings, NotifyToggle;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/providers.dart';
+import 'reminders.dart';
 
 /// What TUCSON reminds of (server/lib/src/reminders.dart), per device's
-/// owner: `users/{uid}/notifyPrefs/tucson`.
+/// owner: `users/{uid}/notifyPrefs/tucson`. Which items and when: their
+/// reminders ([ReminderSettingsPanel], DECISIONS.md 11/12/26).
 const tucsonNotifyOptions = [
-  NotifyToggle('events', 'Events and Sessions'),
-  NotifyMinutes('eventLeadMin', 'Remind before they start', choices: [0, 5, 10, 15, 30, 60], fallback: 10),
-  NotifyToggle('deadlines', 'Deadlines (09:00, the day before and on the day)'),
+  NotifyToggle('events', 'Events and Sessions with reminders'),
+  NotifyToggle('deadlines', 'Deadline reminders'),
   NotifyToggle('standingOrder', 'Standing Order changes by TUCSON'),
 ];
 
@@ -19,8 +20,17 @@ void showTucsonSettings(BuildContext context) => showDialog<void>(
   builder: (context) => AlertDialog(
     title: const Text('Settings'),
     content: const SizedBox(
-      width: 420,
-      child: SingleChildScrollView(child: NotificationSettings(appName: 'TUCSON', options: tucsonNotifyOptions)),
+      width: 460,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            NotificationSettings(appName: 'TUCSON', options: tucsonNotifyOptions),
+            Divider(height: 24),
+            ReminderSettingsPanel(),
+          ],
+        ),
+      ),
     ),
     actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
   ),

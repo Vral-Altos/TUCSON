@@ -104,11 +104,15 @@ class FakeApis {
   /// Calendar id → its colour in the calendar list (default `#9fe1e7`).
   final calendarColors = <String, String>{};
 
+  /// Calendar id → its default popup reminders (minutes) in the calendar list.
+  final calendarDefaultReminders = <String, List<int>>{};
+
   (int, Object?) _calendar(String method, String path, Map<String, String> q, Map<String, dynamic>? body) {
     if (path == '/users/me/calendarList') {
       return (200, {
         'items': [
-          for (final id in calendars.keys) {'id': id, 'summary': id, 'timeZone': 'Asia/Singapore', 'accessRole': 'owner', 'primary': id == 'primary', 'selected': !hidden.contains(id), 'backgroundColor': calendarColors[id] ?? '#9fe1e7'},
+          for (final id in calendars.keys) {'id': id, 'summary': id, 'timeZone': 'Asia/Singapore', 'accessRole': 'owner', 'primary': id == 'primary', 'selected': !hidden.contains(id), 'backgroundColor': calendarColors[id] ?? '#9fe1e7',
+            'defaultReminders': [for (final m in calendarDefaultReminders[id] ?? const <int>[]) {'method': 'popup', 'minutes': m}]},
         ],
       });
     }

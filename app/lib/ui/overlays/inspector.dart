@@ -6,6 +6,7 @@ import 'package:plan_core/plan_core.dart';
 import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
 import '../format.dart';
+import '../reminders.dart';
 import '../theme.dart';
 import 'floating.dart';
 import 'chat.dart' show tucsonFolder;
@@ -313,6 +314,10 @@ class _NodePanel extends ConsumerWidget {
             save(node.copyWith(dueAt: due), 'Due');
           },
         ),
+        if (node.kind == NodeKind.event || node.kind == NodeKind.session || node.startAt != null || node.dueAt != null || node.reminders != null) ...[
+          _label('Reminders'),
+          NodeReminders(node: node, readOnly: readOnly),
+        ],
         if (!readOnly && !fromCalendar) ...[
           const SizedBox(height: 10),
           _AskTucson(node: node),

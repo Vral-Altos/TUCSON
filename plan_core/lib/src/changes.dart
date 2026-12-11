@@ -91,7 +91,8 @@ class AgentChange {
   ];
 }
 
-/// Two documents' fields are the same (ignoring `updatedAt`).
+/// Two documents' fields are the same (ignoring `updatedAt` and the derived
+/// `remindAt`).
 bool sameFields(Map<String, Object?>? a, Map<String, Object?>? b) {
   if (a == null || b == null) return a == null && b == null;
   Object? norm(Object? v) => switch (v) {
@@ -101,7 +102,7 @@ bool sameFields(Map<String, Object?>? a, Map<String, Object?>? b) {
     List l => [for (final x in l) norm(x)],
     _ => v,
   };
-  final keys = {...a.keys, ...b.keys}..remove('updatedAt');
+  final keys = {...a.keys, ...b.keys}..remove('updatedAt')..remove('remindAt');
   for (final k in keys) {
     if ('${norm(a[k])}' != '${norm(b[k])}') return false;
   }

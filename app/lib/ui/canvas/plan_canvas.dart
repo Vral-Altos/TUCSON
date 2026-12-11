@@ -1582,8 +1582,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   // ───────────────────────────── build ─────────────────────────────
 
-  Widget _card(PlanNode node, NodeBox box, PlanAnalysis a) {
-    final flags = NodeFlags.of(node.id, a);
+  Widget _card(PlanNode node, NodeBox box, PlanAnalysis a, ReminderSettings reminders, DateTime now) {
+    final flags = NodeFlags.of(node.id, a, reminds: reminders.remindAt(node, now) != null);
     final key = (node, flags, box.shape, box.rect.size);
     final cached = _cards[node.id];
     if (cached != null && cached.$1 == key) return cached.$2;
@@ -1599,6 +1599,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final data = ref.watch(planProvider);
     final analysis = ref.watch(analysisProvider);
     final now = ref.watch(nowProvider);
+    final reminders = ref.watch(reminderSettingsProvider);
     final selection = ref.watch(selectionProvider);
     if (_clearOverridesOnData) {
       // The written data is here: drop the drag overrides.
@@ -1627,7 +1628,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final shown = nodesOnCanvas.where(near);
     final paintOrder = [...shown.where((id) => !dragging.contains(id)), ...shown.where(dragging.contains)];
     final children = [
-      for (final id in paintOrder) _card(_nodeOverrides[id] ?? data.nodes[id]!, l.boxes[id]!, analysis),
+      for (final id in paintOrder) _card(_nodeOverrides[id] ?? data.nodes[id]!, l.boxes[id]!, analysis, reminders, now),
     ];
     final links = data.liveLinks.toList();
 

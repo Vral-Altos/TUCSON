@@ -17,20 +17,23 @@ class NodeFlags {
     this.overdue = false,
     this.slipped = false,
     this.openDecision = false,
+    this.reminds = false,
     this.progress,
   });
 
-  factory NodeFlags.of(String id, PlanAnalysis a) => NodeFlags(
+  /// [reminds]: a push reminder is still to come (DECISIONS.md 11/12/26).
+  factory NodeFlags.of(String id, PlanAnalysis a, {bool reminds = false}) => NodeFlags(
     offPath: a.offPath.contains(id),
     contingent: a.contingent.contains(id),
     blocked: a.isBlocked(id),
     overdue: a.overdue.contains(id),
     slipped: a.slipped.contains(id),
     openDecision: a.openDecisions.contains(id),
+    reminds: reminds,
     progress: a.progress[id],
   );
 
-  final bool offPath, contingent, blocked, overdue, slipped, openDecision;
+  final bool offPath, contingent, blocked, overdue, slipped, openDecision, reminds;
   final ({int done, int total})? progress;
 
   @override
@@ -42,10 +45,11 @@ class NodeFlags {
       other.overdue == overdue &&
       other.slipped == slipped &&
       other.openDecision == openDecision &&
+      other.reminds == reminds &&
       other.progress == progress;
 
   @override
-  int get hashCode => Object.hash(offPath, contingent, blocked, overdue, slipped, openDecision, progress);
+  int get hashCode => Object.hash(offPath, contingent, blocked, overdue, slipped, openDecision, reminds, progress);
 }
 
 /// A node as drawn on a canvas: a card (Flow, or untimed on the timescale),
@@ -136,6 +140,7 @@ class NodeCard extends StatelessWidget {
                           style: _title(big ? 15 : 13, weight: big ? FontWeight.w700 : FontWeight.w600),
                         ),
                       ),
+                      if (flags.reminds) _bell(hue),
                       if (node.priority > 0) _priority(),
                     ],
                   ),
@@ -182,6 +187,12 @@ class NodeCard extends StatelessWidget {
     if (node.isFromCalendar) return Icon(Icons.calendar_month_rounded, size: size, color: hue);
     return Icon(kindIcon(node.kind), size: size, color: hue);
   }
+
+  /// A push reminder is still to come.
+  Widget _bell(Color hue) => Padding(
+    padding: const EdgeInsets.only(left: 4),
+    child: Icon(Icons.notifications_active_outlined, key: const ValueKey('node-bell'), size: 12, color: hue.withValues(alpha: 0.9)),
+  );
 
   Widget _priority() => Padding(
     padding: const EdgeInsets.only(left: 6),
@@ -248,6 +259,7 @@ class NodeCard extends StatelessWidget {
                           overflow: w < 64 ? TextOverflow.fade : TextOverflow.ellipsis,
                           style: _title(12)),
                     ),
+                    if (flags.reminds && w >= 64) _bell(hue),
                   ]),
                   if (w >= 72 && size.height >= 36) ...[
                     const SizedBox(height: 2),

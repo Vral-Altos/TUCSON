@@ -558,6 +558,51 @@ void main() {
       await ok('plan_update_node', {'id': bid, 'notes': 'fine to edit'});
     });
 
+    test('the calendar mirror: Google reminders, calendar defaults, a series\' TUCSON reminders, remindAt; TUCSON\'s own kept', () async {
+      final now = DateTime.now().toUtc();
+      String at(int h) => now.add(Duration(hours: h)).toIso8601String();
+      apis.calendarDefaultReminders['primary'] = [30];
+      final popup = apis.addEvent('Dentist', at(10), at(11));
+      popup['reminders'] = {'useDefault': false, 'overrides': [{'method': 'popup', 'minutes': 60}, {'method': 'email', 'minutes': 1440}]};
+      final dflt = apis.addEvent('Standup', at(20), at(21));
+      dflt['reminders'] = {'useDefault': true};
+      final weekly = apis.addEvent('Gym', at(30), at(31));
+      weekly['recurringEventId'] = 'gymseries';
+      await ok('calendar_sync');
+      String id(Map e) => calendarNodeId('primary', e['id'] as String);
+      Future<Map<String, Object?>> node(Map e) async => (await db.get('${PlanCollections.nodes}/${id(e)}'))!.data;
+      var n = await node(popup);
+      expect(n['googleReminders'], [60]); // popups only
+      expect(n['googleDefault'], isNull);
+      expect(n['remindAt'], DateTime.parse(at(10)).subtract(const Duration(minutes: 60)));
+      n = await node(dflt);
+      expect((n['googleDefault'], n['remindAt']), (true, null)); // Google defaults off by default
+      expect((((await db.get(CalendarMirror.statusPath))!.data['calendarList'] as List).first as Map)['defaultReminders'], [30]);
+      expect((await node(weekly))['seriesId'], 'gymseries');
+
+      // The operator counts primary's Google defaults; TUCSON reminders on the series.
+      await fails('tucson_set_reminder_settings', {'useGoogleDefault': {'primary': true}}); // no TUCSON user yet
+      await db.set('users/u1/notifyPrefs/tucson', {'enabled': true});
+      await ok('tucson_set_reminder_settings', {'useGoogleDefault': {'primary': true}});
+      await ok('plan_update_node', {'id': id(weekly), 'reminders': ['2h', '10m end']});
+      n = await node(weekly);
+      expect(n['remindAt'], DateTime.parse(at(30)).subtract(const Duration(hours: 2))); // stamped by the MCP write
+      final next = apis.addEvent('Gym', at(30 + 168), at(31 + 168));
+      next['recurringEventId'] = 'gymseries';
+      apis.calendars['primary']![dflt['id']]!['summary'] = 'Standup (moved)';
+      await ok('calendar_sync');
+      n = await node(next);
+      expect(Reminder.listOf(n['reminders']).map((r) => r.short), ['2h', '10m end']); // a new occurrence takes the series'
+      expect(n['remindAt'], DateTime.parse(at(30 + 168)).subtract(const Duration(hours: 2)));
+      n = await node(dflt);
+      expect(n['remindAt'], DateTime.parse(at(20)).subtract(const Duration(minutes: 30))); // its calendar's Google default
+      expect(Reminder.listOf((await node(weekly))['reminders']).map((r) => r.short), ['2h', '10m end']); // kept by the mirror
+
+      final settings = await ok('tucson_reminder_settings');
+      expect(((settings['calendars'] as List).first as Map)['useGoogleDefault'], true);
+      expect(settings['deadlines'], ['1d@09:00 due', '0d@09:00 due']);
+    });
+
     test('the calendar mirror: an event made in the app (or moved to another calendar) comes back as the same node; calendars are listed', () async {
       final now = DateTime.now().toUtc();
       String at(int h) => now.add(Duration(hours: h)).toIso8601String();

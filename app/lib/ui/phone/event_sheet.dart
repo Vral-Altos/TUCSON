@@ -6,6 +6,7 @@ import '../../data/google_calendar.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
+import '../reminders.dart';
 import 'phone_edit.dart';
 
 /// An Event on a phone, as a low panel under the canvas so the Event and
@@ -366,6 +367,13 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
                 ),
               ),
             ]),
+            if (n != null) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 4),
+                child: Text('REMINDERS', style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: VaColors.faint)),
+              ),
+              NodeReminders(node: n),
+            ],
             if (recurring)
               Text('Repeats: changes apply to this event; its calendar is changed in Google Calendar.',
                   style: TextStyle(fontSize: 12, color: VaColors.muted)),

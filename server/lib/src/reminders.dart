@@ -1,26 +1,32 @@
 import 'package:plan_core/plan_core.dart';
 import 'package:service_mesh/service_mesh.dart';
 
-/// TUCSON's push reminders (DECISIONS.md 04/12/26, "Web push"), run by the
-/// cloud runner (`tucson_mcp reminders`) on each 30-minute sweep and at each
-/// tick it asked for: every run sends what is due and asks [tick] for a run
-/// at each reminder's minute in the next [horizon] (a Cloud Task calling the
-/// runner's `/tick`), so nothing runs every minute:
+import 'reminder_store.dart';
+
+/// TUCSON's push reminders (DECISIONS.md 04/12/26 "Web push", 11/12/26
+/// "Opt-in reminders"), run by the cloud runner (`tucson_mcp reminders`) on
+/// each 30-minute sweep and at each tick it asked for: every run sends what
+/// is due and asks [tick] for a run at each reminder's minute in the next
+/// [horizon] (a Cloud Task calling the runner's `/tick`), so nothing runs
+/// every minute.
 ///
-/// - **Events and Sessions**: [defaultLeadMin] minutes before they start
-///   (the operator's `eventLeadMin` in `users/{uid}/notifyPrefs/tucson`).
-///   A Session placed on the calendar is reminded through its event.
-/// - **Deadlines**: at 09:00 SGT on the due day and the day before.
+/// - **Events, Sessions, deadlines**: only the reminders a node has
+///   ([ReminderSettings.fires]: its own, Google Calendar's, and the
+///   operator's defaults). Every writer (the app, the MCP server, the
+///   mirror) keeps the next one on the node as `remindAt`, so a run reads
+///   only what is due or about to be; after sending, the run moves
+///   `remindAt` on. When the settings change, every node is re-stamped.
 /// - **Standing Order**: when TUCSON's own edits (`tucson_plan_changes`)
 ///   change its order.
 ///
-/// Each reminder is sent once: a marker per (user, item, occurrence) in
-/// [sentCollection], created only if absent; a moved event is a new
-/// occurrence. Nothing is read beyond the device list while no TUCSON
-/// device is registered. An event made or moved after the sweep before its
-/// reminder is reminded at the next sweep if it has not started by then.
+/// Each reminder is sent once: a marker per (user, node, time) in
+/// [sentCollection], created only if absent; one node is one occurrence of
+/// a recurring event, and a moved event's reminders have new times. A
+/// reminder found late (made after the sweep before it) is still sent up to
+/// [ReminderFire.lateLimit] after its time, unless what it leads up to has
+/// started.
 class Reminders {
-  Reminders(this.db, this.push, {this.tick, DateTime Function()? clock, this.offset = const Duration(hours: 8)})
+  Reminders(this.db, this.push, {this.tick, DateTime Function()? clock, this.offset = operatorUtcOffset})
     : _clock = clock ?? DateTime.now;
 
   final Firestore db;
@@ -39,32 +45,47 @@ class Reminders {
 
   static const sentCollection = 'tucson_reminders_sent';
   static const statePath = 'tucson_plan_sync/reminders';
-  static const defaultLeadMin = 10;
 
-  /// A start already passed by this much still counts (lead 0, a late tick).
+  /// Due within this is sent now (a tick runs at the start of its minute).
   static const grace = Duration(minutes: 1);
-
-  /// Deadline reminders go out from 09:00 to 09:30 SGT.
-  static const deadlineHour = 9;
 
   Future<String> run() async {
     final now = _clock().toUtc();
     final users = await push.devices('tucson');
     if (users.isEmpty) return 'reminders: no devices';
+    final store = ReminderStore(db);
+    final settings = await store.settings();
+    final restamped = await store.restampIfChanged(settings, now);
+    final prefs = {
+      for (final uid in users.keys) uid: (await db.get('users/$uid/notifyPrefs/tucson'))?.data ?? const <String, Object?>{},
+    };
     var sent = 0;
     final ticks = <DateTime>{};
-    for (final uid in users.keys) {
-      final prefs = (await db.get('users/$uid/notifyPrefs/tucson'))?.data ?? const {};
-      if (prefs['enabled'] == false) continue;
-      if (prefs['events'] != false) {
-        sent += await _starts(uid, now, _lead(prefs));
-        if (tick != null) ticks.addAll(await _startTicks(now, _lead(prefs)));
+    final moves = <String, DateTime?>{};
+    final docs = await db.query(PlanCollections.nodes, ranges: [(ReminderSettings.remindAtField, '<=', now.add(horizon))]);
+    for (final d in docs) {
+      final n = PlanNode.fromFields(d.id, d.data);
+      final fires = settings.fires(n);
+      final due = [for (final f in fires) if (!f.at.isAfter(now.add(grace)) && f.liveAt(now)) f];
+      for (final uid in users.keys) {
+        final p = prefs[uid]!;
+        if (p['enabled'] == false || due.isEmpty) continue;
+        final claimed = <ReminderFire>[];
+        for (final f in due) {
+          if (p[f.isDeadline(n) ? 'deadlines' : 'events'] == false) continue;
+          if (await _claim('${uid}_${n.id}_at_${f.at.millisecondsSinceEpoch}', {'uid': uid, 'nodeId': n.id, 'fireAt': f.at, 'source': f.source.name})) {
+            claimed.add(f);
+          }
+        }
+        // Several due at once (found late): one notification, the latest.
+        if (claimed.isNotEmpty) sent += await push.deliver(note(n, claimed.last, now), uid: uid, presence: false);
       }
-      if (prefs['deadlines'] != false) {
-        sent += await _deadlines(uid, now);
-        ticks.addAll(_deadlineTicks(now));
-      }
+      final next = settings.nextAfter(n, now.add(grace));
+      final stored = d.data[ReminderSettings.remindAtField];
+      if (stored is! DateTime || next == null || !stored.isAtSameMomentAs(next)) moves[n.id] = next;
+      if (tick != null && next != null && !next.isAfter(now.add(horizon))) ticks.add(_minute(next));
     }
+    await store.setRemindAt(moves);
     sent += await _standingOrder(now);
     if (_wall(now).hour == 3) await _prune(now);
     var asked = 0;
@@ -74,48 +95,38 @@ class Reminders {
         asked++;
       }
     }
-    return 'reminders: sent $sent${asked > 0 ? ', $asked tick(s) asked' : ''}';
-  }
-
-  /// The minutes in (now, now + [horizon]] at which an event or Session's
-  /// reminder falls due.
-  Future<Iterable<DateTime>> _startTicks(DateTime now, int leadMin) async {
-    final lead = Duration(minutes: leadMin);
-    final docs = await db.query(PlanCollections.nodes,
-        ranges: [('startAt', '>', now.add(lead)), ('startAt', '<=', now.add(lead).add(horizon))]);
-    return [
-      for (final d in docs)
-        if (PlanNode.fromFields(d.id, d.data) case final n
-            when (n.kind == NodeKind.event || (n.kind == NodeKind.session && n.scheduledEventId == null)) &&
-                !n.status.isClosed && !_allDay(n))
-          _minute(n.startAt!.toUtc().subtract(lead)),
-    ];
-  }
-
-  /// 09:00 SGT when it falls in (now, now + [horizon]].
-  List<DateTime> _deadlineTicks(DateTime now) {
-    final wall = _wall(now);
-    var at = DateTime.utc(wall.year, wall.month, wall.day, deadlineHour).subtract(offset);
-    if (!at.isAfter(now)) at = at.add(const Duration(days: 1));
-    return at.isAfter(now.add(horizon)) ? const [] : [at];
+    return 'reminders: sent $sent${asked > 0 ? ', $asked tick(s) asked' : ''}${restamped > 0 ? ', $restamped re-stamped' : ''}';
   }
 
   /// [t] at the start of its minute (a reminder at 14:20:30 runs at 14:20).
   static DateTime _minute(DateTime t) => DateTime.fromMillisecondsSinceEpoch(t.millisecondsSinceEpoch ~/ 60000 * 60000, isUtc: true);
 
-  static int _lead(Map<String, Object?> prefs) {
-    final v = prefs['eventLeadMin'];
-    return v is int && v >= 0 && v <= 1440 ? v : defaultLeadMin;
-  }
-
   DateTime _wall(DateTime utc) => utc.add(offset);
 
-  String _date(DateTime wall) =>
-      '${wall.year.toString().padLeft(4, '0')}-${wall.month.toString().padLeft(2, '0')}-${wall.day.toString().padLeft(2, '0')}';
+  static String _pad(int v) => v.toString().padLeft(2, '0');
 
   String _time(DateTime utc) {
     final w = _wall(utc);
-    return '${w.hour.toString().padLeft(2, '0')}:${w.minute.toString().padLeft(2, '0')}';
+    return '${_pad(w.hour)}:${_pad(w.minute)}';
+  }
+
+  static const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  /// `Today`, `Tomorrow`, `Wed 17 Dec`.
+  String _day(DateTime utc, DateTime now) {
+    final w = _wall(utc), n = _wall(now);
+    final days = DateTime.utc(w.year, w.month, w.day).difference(DateTime.utc(n.year, n.month, n.day)).inDays;
+    return switch (days) { 0 => 'Today', 1 => 'Tomorrow', -1 => 'Yesterday', _ => '${_weekdays[w.weekday - 1]} ${w.day} ${_months[w.month - 1]}' };
+  }
+
+  /// `In 10 min`, `Starts now`, `Tomorrow 09:30`.
+  String _when(DateTime t, DateTime now, {String verb = 'Starts'}) {
+    final mins = (t.difference(now).inSeconds / 60).round();
+    if (mins <= 0) return '$verb now';
+    if (mins <= 90) return verb == 'Starts' ? 'In $mins min' : '$verb in $mins min';
+    final day = _day(t, now);
+    return '${verb == 'Starts' ? '' : '$verb '}$day ${_time(t)}'.trim();
   }
 
   bool _allDay(PlanNode n) {
@@ -123,6 +134,42 @@ class Reminders {
     final s = _wall(n.startAt!.toUtc()), e = _wall(n.endAt!.toUtc());
     bool midnight(DateTime t) => t.hour == 0 && t.minute == 0;
     return midnight(s) && midnight(e) && e.difference(s).inHours % 24 == 0;
+  }
+
+  /// The notification for [f] on [n] at [now].
+  PushNote note(PlanNode n, ReminderFire f, DateTime now) {
+    final msg = f.reminder.message;
+    if (f.isDeadline(n) && n.dueAt != null) {
+      final due = n.dueAt!.toUtc();
+      final day = _day(due, now);
+      final dueWall = _wall(due);
+      final atTime = dueWall.hour == 0 && dueWall.minute == 0 ? '' : ' at ${_time(due)}';
+      final head = switch (day) { 'Today' => 'Due today', 'Tomorrow' => 'Due tomorrow', 'Yesterday' => 'Overdue', _ => 'Due $day' };
+      return PushNote(
+        app: 'tucson', kind: 'deadlines',
+        title: '$head: ${n.title}',
+        body: [?msg, '${n.kind.label}${atTime.isEmpty ? '' : ', due$atTime'}', if (n.notes.trim().isNotEmpty) PushSender.firstLine(n.notes)].join(' · '),
+        url: nodeUrl(n.id), tag: 'node-${n.id}',
+      );
+    }
+    final start = n.startAt?.toUtc();
+    final String? when;
+    if (start == null) {
+      when = n.notes.trim().isEmpty ? n.kind.label : '${n.kind.label} · ${PushSender.firstLine(n.notes)}';
+    } else if (f.reminder.anchor == ReminderAnchor.end && !f.reminder.isAbsolute && n.endAt != null) {
+      when = _when(n.endAt!.toUtc(), now, verb: 'Ends');
+    } else {
+      when = _when(start, now);
+    }
+    final span = start == null || _allDay(n)
+        ? (start == null ? null : 'All day')
+        : n.endAt == null ? _time(start) : '${_time(start)}–${_time(n.endAt!.toUtc())}';
+    return PushNote(
+      app: 'tucson', kind: 'events',
+      title: n.title.trim().isEmpty ? (n.kind == NodeKind.session ? 'Session' : n.kind.label) : n.title,
+      body: [?msg, when, ?span, if (n.kind == NodeKind.session) 'Session'].join(' · '),
+      url: nodeUrl(n.id), tag: 'node-${n.id}',
+    );
   }
 
   /// Claims the marker [id]; false when it was already sent.
@@ -138,72 +185,6 @@ class Reminders {
   }
 
   static String nodeUrl(String id) => '/?n=${Uri.encodeQueryComponent(id)}';
-
-  Future<int> _starts(String uid, DateTime now, int leadMin) async {
-    final lead = Duration(minutes: leadMin);
-    // Anything about to start within the lead time and not yet reminded:
-    // also events made, or a lead lengthened, after their reminder time.
-    final from = now.subtract(grace);
-    final docs = await db.query(PlanCollections.nodes,
-        ranges: [('startAt', '>=', from), ('startAt', '<=', now.add(lead).add(const Duration(minutes: 1)))]);
-    var sent = 0;
-    for (final d in docs) {
-      final n = PlanNode.fromFields(d.id, d.data);
-      if (n.kind != NodeKind.event && n.kind != NodeKind.session) continue;
-      if (n.status.isClosed || n.startAt == null || _allDay(n)) continue;
-      // A placed Session is reminded through its calendar event.
-      if (n.kind == NodeKind.session && n.scheduledEventId != null) continue;
-      final start = n.startAt!.toUtc();
-      if (!await _claim('${uid}_${n.id}_start_${start.millisecondsSinceEpoch}', {'uid': uid, 'nodeId': n.id, 'kind': 'start'})) continue;
-      final mins = (start.difference(now).inSeconds / 60).round();
-      final when = mins <= 0 ? 'Starts now' : 'In $mins min';
-      final span = n.endAt == null ? _time(start) : '${_time(start)}–${_time(n.endAt!.toUtc())}';
-      sent += await push.deliver(
-        PushNote(
-          app: 'tucson', kind: 'events',
-          title: n.title.trim().isEmpty ? (n.kind == NodeKind.session ? 'Session' : 'Event') : n.title,
-          body: '$when · $span${n.kind == NodeKind.session ? ' · Session' : ''}',
-          url: nodeUrl(n.id), tag: 'node-${n.id}',
-        ),
-        uid: uid,
-        presence: false,
-      );
-    }
-    return sent;
-  }
-
-  Future<int> _deadlines(String uid, DateTime now) async {
-    final wall = _wall(now);
-    if (wall.hour != deadlineHour || wall.minute >= 30) return 0;
-    final today = DateTime.utc(wall.year, wall.month, wall.day).subtract(offset);
-    final docs = await db.query(PlanCollections.nodes,
-        ranges: [('dueAt', '>=', today), ('dueAt', '<', today.add(const Duration(days: 2)))]);
-    var sent = 0;
-    final todayKey = _date(wall);
-    for (final d in docs) {
-      final n = PlanNode.fromFields(d.id, d.data);
-      if (n.status.isClosed || n.dueAt == null) continue;
-      final due = n.dueAt!.toUtc();
-      final isToday = due.isBefore(today.add(const Duration(days: 1)));
-      final which = isToday ? 'today' : 'eve';
-      if (!await _claim('${uid}_${n.id}_due_${due.millisecondsSinceEpoch}_$which', {'uid': uid, 'nodeId': n.id, 'kind': 'due-$which', 'day': todayKey})) {
-        continue;
-      }
-      final dueWall = _wall(due);
-      final atTime = dueWall.hour == 0 && dueWall.minute == 0 ? '' : ' at ${_time(due)}';
-      sent += await push.deliver(
-        PushNote(
-          app: 'tucson', kind: 'deadlines',
-          title: isToday ? 'Due today: ${n.title}' : 'Due tomorrow: ${n.title}',
-          body: '${n.kind.label}${atTime.isEmpty ? '' : ', due$atTime'}${n.notes.trim().isEmpty ? '' : ' · ${PushSender.firstLine(n.notes)}'}',
-          url: nodeUrl(n.id), tag: 'node-${n.id}',
-        ),
-        uid: uid,
-        presence: false,
-      );
-    }
-    return sent;
-  }
 
   /// The Standing Order's order as one string: pinboard, then each
   /// project's tasks, then each area's, then recurring work.

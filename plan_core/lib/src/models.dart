@@ -1,5 +1,7 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import 'reminders.dart';
+
 part 'models.freezed.dart';
 
 /// Firestore collections of the plan (platform database). The app writes them
@@ -200,6 +202,22 @@ abstract class PlanNode with _$PlanNode {
 
     /// A Session placed on the calendar: its Event node's id.
     String? scheduledEventId,
+
+    // ── Push reminders (DECISIONS.md 11/12/26) ──
+
+    /// TUCSON's reminders for this node: null = the defaults that apply
+    /// ([ReminderSettings.defaultsFor]); empty = none.
+    List<Reminder>? reminders,
+
+    /// A mirrored event's own popup reminders in Google Calendar (minutes
+    /// before its start); the calendar owns them.
+    List<int>? googleReminders,
+
+    /// A mirrored event that uses its calendar's default reminders in Google.
+    @Default(false) bool googleDefault,
+
+    /// A mirrored instance of a recurring event: the series' event id.
+    String? seriesId,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanNode;
@@ -238,6 +256,10 @@ abstract class PlanNode with _$PlanNode {
     'objectives': ?objectives,
     if (context != null && !context!.isEmpty) 'context': context!.toFields(),
     'scheduledEventId': ?scheduledEventId,
+    if (reminders != null) 'reminders': Reminder.fieldsOf(reminders!),
+    'googleReminders': ?googleReminders,
+    if (googleDefault) 'googleDefault': true,
+    'seriesId': ?seriesId,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -265,6 +287,10 @@ abstract class PlanNode with _$PlanNode {
     objectives: f['objectives'] as String?,
     context: f['context'] is Map ? WorkContext.fromFields((f['context'] as Map).cast<String, Object?>()) : null,
     scheduledEventId: f['scheduledEventId'] as String?,
+    reminders: f['reminders'] is List ? Reminder.listOf(f['reminders']) : null,
+    googleReminders: f['googleReminders'] is List ? [for (final m in f['googleReminders'] as List) if (m is num) m.toInt()] : null,
+    googleDefault: f['googleDefault'] == true,
+    seriesId: f['seriesId'] as String?,
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );

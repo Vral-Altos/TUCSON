@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:plan_core/plan_core.dart';
 import 'package:service_mesh/service_mesh.dart' hide Placement;
 
+import 'reminder_store.dart';
+
 /// The operator's plan (the TUCSON app's canvases) for the agent: the same
 /// models, analysis and edits as the app (`plan_core`), read and written in
 /// the platform Firestore with IAM. TUCSON edits it on its own judgement;
@@ -48,6 +50,8 @@ class PlanStore {
     if (change.writes.length > 400) {
       throw FormatException('too much in one change (${change.writes.length} writes); split it');
     }
+    // The next reminder of each node written (DECISIONS.md 11/12/26).
+    change = (await ReminderStore(db).settings()).stamp(change, _clock());
     final id = newId();
     final entry = AgentChange(id: id, summary: summary, reason: reason, at: _clock().toUtc(), change: change);
     await db.commit([
@@ -84,6 +88,8 @@ class PlanStore {
     'objectives': ?n.objectives,
     if (n.context != null && !n.context!.isEmpty) 'context': n.context!.toFields(),
     'scheduledEventId': ?n.scheduledEventId,
+    if (n.reminders != null) 'reminders': [for (final r in n.reminders!) r.short],
+    if (n.googleReminders != null) 'googleReminders': [for (final m in n.googleReminders!) Reminder(minutes: m).short],
     if (notes && n.notes.isNotEmpty) 'notes': n.notes.length > 600 ? '${n.notes.substring(0, 600)}…' : n.notes,
     'flags': [
       if (a.offPath.contains(n.id)) 'offPlan',
@@ -248,6 +254,7 @@ class PlanStore {
       n = n.copyWith(estMinutes: v.toInt());
     }
     if (a['objectives'] case final String v) n = n.copyWith(objectives: v.trim().isEmpty ? null : v.trim());
+    if (a['reminders'] case final List v) n = n.copyWith(reminders: Reminder.parseList(v));
     if (a['context'] case final Map v) {
       final c = WorkContext.fromFields(v.cast<String, Object?>());
       if (c.energyTier != null && (c.energyTier! < 1 || c.energyTier! > 4)) throw const FormatException('context.energyTier is 1-4');
@@ -463,7 +470,8 @@ class PlanStore {
         'objectives' => n.copyWith(objectives: null),
         'context' => n.copyWith(context: null),
         'scheduledEventId' => n.copyWith(scheduledEventId: null),
-        _ => throw const FormatException('clear takes startAt, endAt, dueAt, area, sequence, recurrence, estMinutes, objectives, context, scheduledEventId'),
+        'reminders' => n.copyWith(reminders: null),
+        _ => throw const FormatException('clear takes startAt, endAt, dueAt, area, sequence, recurrence, estMinutes, objectives, context, scheduledEventId, reminders'),
       };
     }
     if (n.kind.isPoint) n = n.copyWith(endAt: null);

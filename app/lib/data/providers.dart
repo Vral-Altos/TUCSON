@@ -50,6 +50,36 @@ final calendarSyncProvider = StreamProvider<Map<String, Object?>?>((ref) {
   return repo == null ? Stream.value(null) : repo.watchCalendarSync();
 });
 
+/// The signed-in user's TUCSON preferences (`users/{uid}/notifyPrefs/tucson`;
+/// null: none yet, or not signed in).
+final tucsonPrefsProvider = StreamProvider<Map<String, Object?>?>((ref) {
+  final db = ref.watch(firestoreProvider);
+  final uid = ref.watch(uidProvider);
+  if (db == null || uid == null) return Stream.value(null);
+  return db.doc(tucsonPrefsPath(uid)).snapshots().map((d) => d.data() == null ? null : PlanRepository.plain(d.data()!));
+});
+
+/// The signed-in user's id (null: signed out).
+final uidProvider = Provider<String?>((ref) => ref.watch(authStateProvider).value?.uid);
+
+String tucsonPrefsPath(String uid) => 'users/$uid/notifyPrefs/tucson';
+
+/// The operator's reminder settings (DECISIONS.md 11/12/26): his defaults
+/// and presets, and each calendar's Google defaults from the mirror.
+final reminderSettingsProvider = Provider<ReminderSettings>(
+  (ref) => ReminderSettings.from(ref.watch(tucsonPrefsProvider).value, ref.watch(calendarSyncProvider).value),
+);
+
+/// Saves reminder settings (merged into the preference document); false
+/// when not signed in.
+Future<bool> saveReminderSettings(WidgetRef ref, ReminderSettings s) async {
+  final db = ref.read(firestoreProvider);
+  final uid = ref.read(uidProvider);
+  if (db == null || uid == null) return false;
+  await db.doc(tucsonPrefsPath(uid)).set({...s.toPrefs(), 'updatedAt': FieldValue.serverTimestamp()}, SetOptions(merge: true));
+  return true;
+}
+
 /// The chat (meshes/chat_mesh) on the platform database, as TUCSON: put
 /// in every ProviderScope that shows the chat panel (main, tests).
 final tucsonChatOverrides = [
@@ -252,7 +282,8 @@ class HistoryNotifier extends Notifier<HistoryState> {
           rethrow;
         }
       }
-      await repo.apply(c);
+      // Each node written carries its next reminder (`remindAt`) for the sender.
+      await repo.apply(ref.read(reminderSettingsProvider).stamp(c, ref.read(nowProvider)));
       return null;
     } catch (e) {
       state = HistoryState(undo: state.undo, redo: state.redo, error: e);

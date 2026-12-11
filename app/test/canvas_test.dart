@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -20,7 +21,7 @@ import 'package:ui_mesh/ui_mesh.dart';
 import 'support/fake_calendar.dart';
 
 Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
-    {Size size = const Size(1400, 900), Future<void> Function(FakeFirebaseFirestore db)? seed, FakeCalendar? calendar}) async {
+    {Size size = const Size(1400, 900), Future<void> Function(FakeFirebaseFirestore db)? seed, FakeCalendar? calendar, String? uid}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -31,6 +32,7 @@ Future<FakeFirebaseFirestore> pumpWorkspace(WidgetTester tester,
       firestoreProvider.overrideWithValue(db),
       ...tucsonChatOverrides,
       if (calendar != null) calendarClientProvider.overrideWithValue(calendar.client()),
+      if (uid != null) uidProvider.overrideWithValue(uid),
     ],
     child: const TucsonApp(home: Workspace()),
   ));
@@ -619,11 +621,76 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('reminders: an event has none until added; quick and custom ones are stored with remindAt; the bell; defaults and "none"', (tester) async {
+    final start = DateTime(2027, 3, 10, 14), end = DateTime(2027, 3, 10, 15);
+    final db = await pumpWorkspace(tester, uid: 'u1', seed: (db) async {
+      await oneNode(PlanNode(id: 'e1', kind: NodeKind.event, title: 'Board call', startAt: start, endAt: end))(db);
+      await db.doc('users/u1/notifyPrefs/tucson').set({'sessionReminders': [{'anchor': 'start', 'minutes': 30}]});
+    });
+    Future<Map<String, Object?>> node(String id) async => (await db.collection(PlanCollections.nodes).doc(id).get()).data()!;
+    expect(find.byKey(const ValueKey('node-bell')), findsNothing);
+    await selectCentre(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('node-reminders')));
+    expect(find.text('No notification coming.'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('node-rem-quick-10')));
+    await settle(tester);
+    var n = await node('e1');
+    expect(n['reminders'], [{'anchor': 'start', 'minutes': 10}]);
+    expect((n['remindAt'] as Timestamp).toDate(), start.subtract(const Duration(minutes: 10)));
+    expect(find.byKey(const ValueKey('node-bell')), findsOneWidget);
+    expect(find.textContaining('Next: '), findsOneWidget);
+    // Custom: 6 weeks before the start, with a message.
+    await tester.ensureVisible(find.byKey(const ValueKey('node-rem-custom')));
+    await tester.tap(find.byKey(const ValueKey('node-rem-custom')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('rem-builder-amount')), '6');
+    await tester.tap(find.byKey(const ValueKey('rem-builder-unit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('weeks').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('rem-builder-message')), 'book flights');
+    await tester.tap(find.byKey(const ValueKey('rem-builder-done')));
+    await tester.pumpAndSettle();
+    n = await node('e1');
+    expect(n['reminders'], [{'anchor': 'start', 'minutes': 10}, {'anchor': 'start', 'minutes': 6 * 7 * 1440, 'message': 'book flights'}]);
+    expect((n['remindAt'] as Timestamp).toDate(), start.subtract(const Duration(days: 42)));
+    // Remove both: none left, no bell, remindAt cleared.
+    await tester.tap(find.descendant(of: find.byKey(const ValueKey('node-rem-chip-1')), matching: find.byIcon(Icons.clear)).first);
+    await settle(tester);
+    await tester.tap(find.descendant(of: find.byKey(const ValueKey('node-rem-chip-0')), matching: find.byIcon(Icons.clear)).first);
+    await settle(tester);
+    n = await node('e1');
+    expect(n['reminders'], isEmpty);
+    expect(n['remindAt'], isNull);
+    expect(find.byKey(const ValueKey('node-bell')), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('reminders: an unplaced Session takes the Session default; "None for this" opts out', (tester) async {
+    final db = await pumpWorkspace(tester, uid: 'u1', seed: (db) async {
+      await oneNode(PlanNode(id: 's1', kind: NodeKind.session, title: 'Deep work', startAt: DateTime(2027, 3, 10, 9), endAt: DateTime(2027, 3, 10, 11)))(db);
+      await db.doc('users/u1/notifyPrefs/tucson').set({'sessionReminders': [{'anchor': 'start', 'minutes': 30}]});
+    });
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const ValueKey('node-bell')), findsOneWidget);
+    await selectCentre(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('node-reminders')));
+    expect(find.textContaining('30 min before · Session default'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('node-rem-none')));
+    await settle(tester);
+    final n = (await db.collection(PlanCollections.nodes).doc('s1').get()).data()!;
+    expect(n['reminders'], isEmpty);
+    expect(n['remindAt'], isNull);
+    expect(find.byKey(const ValueKey('node-bell')), findsNothing);
+    await unmount(tester);
+  });
+
   testWidgets('Propose to Calendar asks TUCSON in a new Console conversation', (tester) async {
     final db = await pumpWorkspace(tester, seed: oneNode(PlanNode(
       id: 'n1', kind: NodeKind.task, title: 'Deep work', startAt: DateTime(2026, 11, 19, 14), endAt: DateTime(2026, 11, 19, 16),
     )));
     await selectCentre(tester);
+    await tester.ensureVisible(find.text('Propose to Calendar'));
     await tester.tap(find.text('Propose to Calendar'));
     await settle(tester);
     final threads = await docs(db, 'threads');

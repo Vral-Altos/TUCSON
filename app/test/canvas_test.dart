@@ -419,6 +419,28 @@ void main() {
       await unmount(tester);
     });
 
+    testWidgets('the sheet shows Reminders as one line; tapping it opens the editor, a quick chip saves', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      await tester.tap(find.text('Standup'));
+      await wait(tester);
+      final row = find.byKey(const ValueKey('sheet-reminders'));
+      expect(row, findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text('None')), findsOneWidget);
+      expect(find.byKey(const ValueKey('node-reminders')), findsNothing);
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await wait(tester);
+      await tester.ensureVisible(find.byKey(const ValueKey('node-rem-quick-10')));
+      await tester.tap(find.byKey(const ValueKey('node-rem-quick-10')));
+      await wait(tester);
+      final n = (await docs(db, PlanCollections.nodes)).single;
+      expect(n['reminders'], hasLength(1));
+      expect(n['remindAt'], isNotNull);
+      expect(find.descendant(of: row, matching: find.textContaining('Next ')), findsOneWidget);
+      await unmount(tester);
+    });
+
     testWidgets('delete from the sheet, then Undo on the snackbar: back in both', (tester) async {
       final cal = calendar();
       final db = await phone(tester, cal);

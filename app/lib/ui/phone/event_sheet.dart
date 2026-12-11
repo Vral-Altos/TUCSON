@@ -39,6 +39,12 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
   late String calendarId;
   String? error, startError, endError;
   bool busy = false;
+  bool remindersOpen = false;
+
+  String _remindersSummary(PlanNode n) {
+    final next = ref.watch(reminderSettingsProvider).remindAt(n, ref.watch(nowProvider));
+    return next == null ? 'None' : 'Next ${formatDateTime(next.toLocal())}';
+  }
 
   PlanNode? get node => opened.nodeId == null ? null : ref.read(planProvider).nodes[opened.nodeId];
   bool get isNew => opened.isNew;
@@ -368,11 +374,27 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
               ),
             ]),
             if (n != null) ...[
-              Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 4),
-                child: Text('REMINDERS', style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: VaColors.faint)),
+              // One line on a phone (the sheet stays low); tap to open the full editor.
+              InkWell(
+                key: const ValueKey('sheet-reminders'),
+                onTap: () => setState(() => remindersOpen = !remindersOpen),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [
+                    Icon(Icons.notifications_none, size: 16, color: VaColors.muted),
+                    const SizedBox(width: 6),
+                    Text('Reminders', style: TextStyle(fontSize: 13, color: VaColors.muted)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(_remindersSummary(n),
+                          textAlign: TextAlign.right, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: VaColors.muted)),
+                    ),
+                    Icon(remindersOpen ? Icons.expand_less : Icons.expand_more, size: 18, color: VaColors.muted),
+                  ]),
+                ),
               ),
-              NodeReminders(node: n),
+              if (remindersOpen) NodeReminders(node: n),
             ],
             if (recurring)
               Text('Repeats: changes apply to this event; its calendar is changed in Google Calendar.',

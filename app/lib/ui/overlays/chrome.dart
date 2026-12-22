@@ -245,12 +245,12 @@ class StatusBar extends ConsumerWidget {
         const SizedBox(width: 4),
         Tooltip(
           message: 'Processing: to schedule, break down or decide (Q)',
-          child: link(
+          child: KeyedSubtree(key: processingDropKeys[1], child: link(
             key: const ValueKey('processing-button'),
-            switch (ref.watch(openProcessingProvider).length) { 0 => 'Processing', final n => 'Processing $n' },
-            ref.watch(openProcessingProvider).isEmpty ? VaColors.muted : VaColors.accentText,
+            switch (ref.watch(processingProvider).length) { 0 => 'Processing', final n => 'Processing $n' },
+            ref.watch(processingHoverProvider) ? VaColors.success : ref.watch(processingProvider).isEmpty ? VaColors.muted : VaColors.accentText,
             onProcessing,
-          ),
+          )),
         ),
         if (onSplit != null) ...[
           const SizedBox(width: 4),

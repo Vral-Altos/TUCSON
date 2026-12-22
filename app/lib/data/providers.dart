@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/widgets.dart' show GlobalKey, Offset, RenderBox;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:plan_core/plan_core.dart';
@@ -186,8 +187,18 @@ class HistoryNotifier extends Notifier<HistoryState> {
 
   /// Applies [change]; returns the error when it could not be written (a
   /// change that writes Google Calendar then leaves no history behind).
+  /// What the cascade does not allow is refused before anything is written.
   Future<Object?> apply(Change change) async {
     if (change.isEmpty) return null;
+    if (Cascade.refusal(ref.read(planProvider), change) case final why?) {
+      final e = CascadeError(why);
+      state = HistoryState(undo: state.undo, redo: state.redo, error: e);
+      return e;
+    }
+    return _apply(change);
+  }
+
+  Future<Object?> _apply(Change change) async {
     final before = state;
     final undo = [...state.undo, change];
     state = HistoryState(undo: undo.length > _limit ? undo.sublist(undo.length - _limit) : undo);
@@ -252,7 +263,7 @@ class HistoryNotifier extends Notifier<HistoryState> {
     if (drifted.isNotEmpty) {
       return 'Changed since TUCSON made it (${drifted.length} item${drifted.length == 1 ? '' : 's'}); not reverted.';
     }
-    await apply(Change('Revert TUCSON: ${c.summary}', [
+    await _apply(Change('Revert TUCSON: ${c.summary}', [
       for (final w in c.change.writes.reversed) DocWrite(w.collection, w.id, before: now[w.path], after: w.before),
     ]));
     await ref.read(repositoryProvider)?.markReverted(c.id);
@@ -354,8 +365,11 @@ class ActiveCanvasNotifier extends Notifier<String?> {
 final editingProvider = NotifierProvider<FlagNotifier, bool>(FlagNotifier.new);
 
 class FlagNotifier extends Notifier<bool> {
+  FlagNotifier([this.initial = false]);
+  final bool initial;
+
   @override
-  bool build() => false;
+  bool build() => initial;
 
   void set(bool v) {
     if (state != v) state = v;
@@ -370,10 +384,35 @@ final usoOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotif
 /// The Processing panel (Q): open or not, kept in this browser.
 final processingOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('processing', false));
 
-/// What is on the Processing list now, oldest first.
-final openProcessingProvider = Provider<List<ProcessingItem>>(
-  (ref) => ref.watch(planProvider).openProcessing(ref.watch(nowProvider)),
+/// What does not add up in the plan ([PlanAudit]), looked at again when the
+/// plan changes and every quarter of an hour.
+final auditProvider = Provider<List<PlanFinding>>((ref) {
+  final now = ref.watch(nowProvider.select((t) => DateTime(t.year, t.month, t.day, t.hour, t.minute ~/ 15 * 15)));
+  return PlanAudit.of(ref.watch(planProvider), now: now);
+});
+
+/// The Processing list as shown: what was put there, then what the audit asks.
+final processingProvider = Provider<List<ProcessingEntry>>(
+  (ref) => PlanProcessing.of(ref.watch(planProvider), now: ref.watch(nowProvider), findings: ref.watch(auditProvider)),
 );
+
+/// The nodes put on the list by hand or by TUCSON (not the audit's).
+final listedProvider = Provider<Set<String>>(
+  (ref) => {for (final i in ref.watch(planProvider).openProcessing(ref.watch(nowProvider))) if (i.by != 'audit') i.nodeId},
+);
+
+/// Where a card dropped from the canvas goes to Processing: the open panel, or
+/// its button (their keys), and whether one is being held over them.
+final processingDropKeys = [GlobalKey(debugLabel: 'processing-panel-drop'), GlobalKey(debugLabel: 'processing-button-drop')];
+final processingHoverProvider = NotifierProvider<FlagNotifier, bool>(FlagNotifier.new);
+
+/// A notification asked for the Processing list (the workspace opens it).
+final processingLinkProvider = NotifierProvider<FlagNotifier, bool>(FlagNotifier.new);
+
+bool overProcessing(Offset global) => processingDropKeys.any((k) {
+  final box = k.currentContext?.findRenderObject();
+  return box is RenderBox && box.attached && (box.localToGlobal(Offset.zero) & box.size).contains(global);
+});
 
 /// The Unified Standing Order, generated from the plan (`plan_core` [Uso]).
 final usoProvider = Provider<Uso>((ref) => Uso.of(ref.watch(planProvider), now: ref.watch(nowProvider), analysis: ref.watch(analysisProvider)));

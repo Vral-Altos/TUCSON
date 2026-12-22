@@ -32,6 +32,7 @@ Future<void> main() async {
         }),
         openSettingsProvider.overrideWithValue(showTucsonSettings),
         if (_linkedNode() case final n?) linkedNodeProvider.overrideWithValue(n),
+        if (kIsWeb && Uri.base.queryParameters['panel'] == 'processing') processingLinkProvider.overrideWith(() => FlagNotifier(true)),
       ],
       child: const TucsonApp(),
     ),

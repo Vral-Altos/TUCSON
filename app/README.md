@@ -163,10 +163,21 @@ recurring one, this event only), the times go, and the object waits on the
 kept and named: read-only calendars, events someone else organises. An
 unscheduled Event given a time returns to its calendar.
 
-**Processing** (**Q**, status bar; the tray on a phone): what still needs a
-time, breaking down or a decision, with the reason. **Q** with something
-selected (or right-click → *To Processing*) puts it there; ✓ takes it off
-(`tucson_plan_processing/{node id}`).
+**Processing** (**Q**, status bar with the count; the tray on a phone): what
+still needs a time, a parent, breaking down or a decision, by reason. It holds
+what he or TUCSON put there (`tucson_plan_processing/{node id}`) and what the
+audit finds now (`plan_core` `PlanAudit`: nothing above or below it, the wrong
+level, an Event that reads like work, milestones that don't add up).
+**Q** with something selected, right-click → *To Processing*, or a card dropped
+on the panel puts it there. A row's suggestion is one tap; drag a row onto the
+timescale to schedule it; ⋮ has *Move under…*, *Make it a Session/Task…*, *It
+really is an event* (remembered for its name or series), *Hand it to TUCSON*
+and snooze; ✓ takes it off, and for a finding means "fine as it is"
+(`tucson_plan_answers`).
+
+**The cascade**: goal → project → milestone → (feature) → task → (subtask) →
+session; events, decisions and notes stand alone. A new link or kind that
+skips a level is refused with the reason (`plan_core` `Cascade`).
 
 **Resize** by the grips of a hovered or selected node: a card's corners and
 edges set its size on that canvas (8 px steps, ⌘ for free; a taller card

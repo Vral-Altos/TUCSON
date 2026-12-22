@@ -237,6 +237,15 @@ class EventEdits {
     return CalendarChange('Calendar: ${to.name}', [_write(node, after)], [MoveStep(from, node.eventId!, to.id)]);
   }
 
+  /// Gives [nodeId] (without a time) the time [start]–[end], from the
+  /// Processing list: an Event, Task or Session goes in Google Calendar, where
+  /// it was before, else the calendar used last.
+  Change schedule(String nodeId, DateTime start, DateTime? end, {CalendarInfo? fallback}) {
+    final n = data.nodes[nodeId]!;
+    final timed = n.copyWith(startAt: start, endAt: n.kind.isPoint ? null : end, calendarId: n.kind.canHoldEvent ? n.calendarId ?? fallback?.id : n.calendarId);
+    return rescheduled(edits.updateNodes([timed], label: 'Schedule'));
+  }
+
   /// [change], with a new Google event for each thing in it that was taken off
   /// the schedule and has a time again: back in the calendar it came from.
   Change rescheduled(Change change) {

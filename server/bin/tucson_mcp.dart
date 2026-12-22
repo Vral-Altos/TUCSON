@@ -30,8 +30,12 @@ import 'package:tucson_server/tucson_server.dart';
 ///   tucson_mcp reconcile [--apply] [--all]
 ///       Lists the plan's duplicates, or merges them; --all: also those of
 ///       more than two weeks ago.
+///   tucson_mcp reminders
+///       Push reminders (each sweep, and the ticks it schedules).
+///   tucson_mcp processing-digest
+///       Pushes TUCSON's open questions about the plan, at most once a day and
+///       only at a free moment (each sweep).
 ///   tucson_mcp schedule-sessions [--daily] [--days N]
-///   tucson_mcp reminders   (push reminders; each sweep, and ticks it schedules)
 ///       Schedules unscheduled Sessions for the next N days (default 7) and
 ///       commits under the operator's standing approval (a confirmed
 ///       preference to schedule Sessions daily; without one it only
@@ -149,6 +153,15 @@ Future<void> main(List<String> args) async {
         stderr.writeln('Reminders failed: $e');
         exit(1);
       }
+    case 'processing-digest':
+      final db = Firestore(rest);
+      try {
+        stderr.writeln(await ProcessingDigest(db, PushSender(db: db, send: PushSender.fcm(rest))).run());
+        exit(0);
+      } catch (e) {
+        stderr.writeln('Processing digest failed: $e');
+        exit(1);
+      }
     case 'set-context-blocks':
       if (args.length < 2) _fail('usage: tucson_mcp set-context-blocks FILE');
       final db = Firestore(rest);
@@ -183,7 +196,7 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, reminders, set-context-blocks, backup (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, reminders, processing-digest, set-context-blocks, backup (none = serve).');
   }
 }
 

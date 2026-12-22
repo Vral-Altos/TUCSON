@@ -1,7 +1,12 @@
+import 'package:chat_mesh/chat_mesh.dart' show chatRepositoryProvider;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:plan_core/plan_core.dart';
 
 import '../data/providers.dart';
+import 'format.dart';
+import 'overlays/chat.dart' show tucsonFolder;
+import 'overlays/parent_picker.dart';
 
 /// A snackbar whose Undo undoes the change just made. It goes when the
 /// history moves on, so its button can never undo something else.
@@ -48,4 +53,118 @@ Future<Object?> unscheduleNodes(BuildContext context, WidgetRef ref, Set<String>
   final what = done.length == 1 ? '"${data.nodes[done.first]?.title}"' : '${done.length} items';
   showUndo(messenger, container, ['Unscheduled $what: now in Processing.', ...kept].join(' '), seconds: kept.isEmpty ? 6 : 10);
   return null;
+}
+
+/// Asks what [ids] (all of one kind) hang from, and hangs them there.
+Future<void> chooseParent(BuildContext context, WidgetRef ref, Set<String> ids) async {
+  final data = ref.read(planProvider);
+  final first = data.nodes[ids.firstOrNull];
+  if (first == null) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final picked = await pickParent(context, data, first.kind, ids);
+  if (picked?.id == null) return;
+  final edits = container.read(editsProvider);
+  if (await container.read(historyProvider.notifier).apply(edits.setParent(ids, picked!.id!)) != null) return;
+  showUndo(messenger, container, 'Under "${data.nodes[picked.id]?.title}".');
+}
+
+/// Makes [ids] a [kind]; one that needs a parent and has none that fits asks
+/// for it first ([parentId]: known already).
+Future<void> convertNodes(BuildContext context, WidgetRef ref, Set<String> ids, NodeKind kind, {String? parentId}) async {
+  final data = ref.read(planProvider);
+  final container = ProviderScope.containerOf(context, listen: false);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  bool fits(String id) => data.liveLinks.any((l) => l.to == id && l.kind == LinkKind.breakdown && Cascade.fits(data.nodes[l.from]!.kind, kind));
+  if (parentId == null && ids.any((id) => data.nodes[id] != null && Cascade.needsParent(data.nodes[id]!.copyWith(kind: kind)) && !fits(id))) {
+    final picked = await pickParent(context, data, kind, ids, optional: true);
+    if (picked == null) return;
+    parentId = picked.id;
+  }
+  if (await container.read(historyProvider.notifier).apply(container.read(editsProvider).convert(ids, kind, parentId: parentId)) != null) return;
+  final what = ids.length == 1 ? '"${data.nodes[ids.first]?.title}"' : '${ids.length} items';
+  showUndo(messenger, container, '$what: now ${kind == NodeKind.event ? 'an' : 'a'} ${kind.label}${parentId == null ? '' : ' of "${data.nodes[parentId]?.title}"'}.');
+}
+
+/// Starts a conversation with TUCSON and opens it. False when it could not
+/// be sent.
+Future<bool> askTucson(BuildContext context, WidgetRef ref, {required String title, required String text, String sent = 'Sent to TUCSON.'}) async {
+  final repo = ref.read(chatRepositoryProvider);
+  if (repo == null) return false;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  try {
+    final thread = await repo.startThread(agent: 'tucson', folder: tucsonFolder, folderSet: true, title: title, text: text);
+    container.read(chatThreadProvider.notifier).open(thread);
+    container.read(chatOpenProvider.notifier).set(true);
+    messenger?.showSnackBar(SnackBar(content: Text(sent)));
+    return true;
+  } catch (e) {
+    messenger?.showSnackBar(SnackBar(content: Text('Not sent: $e')));
+    return false;
+  }
+}
+
+/// Has TUCSON break [entry] down (or re-plan, estimate, find a time); the row
+/// goes for a day, and comes back if it is still so then.
+Future<void> askAboutEntry(BuildContext context, WidgetRef ref, ProcessingEntry entry) async {
+  final data = ref.read(planProvider);
+  final container = ProviderScope.containerOf(context, listen: false);
+  final nodes = [for (final id in entry.nodeIds) '- $id: ${data.nodes[id]!.kind.name} "${data.nodes[id]!.title}"'];
+  final sent = await askTucson(context, ref,
+    title: 'Process: ${data.nodes[entry.nodeIds.first]!.title}',
+    text: 'From the Processing list: ${entry.reason.label}${entry.detail.isEmpty ? '' : ' (${entry.detail})'}.\n'
+        '${nodes.join('\n')}\n'
+        '${entry.suggestion == null ? 'Work out what it needs (break it down, a parent, estimates, a time)' : 'Do this: ${entry.suggestion!.text}'}. '
+        'Keep to the cascade, make the edits yourself, then say in a few lines what you did.',
+  );
+  if (!sent) return;
+  final now = DateTime.now();
+  container.read(historyProvider.notifier).apply(container.read(editsProvider).snooze(entry, now.add(const Duration(days: 1))));
+}
+
+/// Does what [entry] suggests, as one undo step.
+Future<void> acceptSuggestion(BuildContext context, WidgetRef ref, ProcessingEntry entry) async {
+  final s = entry.suggestion;
+  if (s == null) return askAboutEntry(context, ref, entry);
+  final data = ref.read(planProvider), edits = ref.read(editsProvider), history = ref.read(historyProvider.notifier);
+  final ids = entry.nodeIds.toSet();
+  final container = ProviderScope.containerOf(context, listen: false);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  String? param(String k) => s.params[k] is String ? s.params[k] as String : null;
+  DateTime? when(String k) => switch (s.params[k]) { final DateTime t => t, final String t => DateTime.tryParse(t)?.toLocal(), _ => null };
+  Change closing(Change c) => entry.item == null
+      ? c
+      : Change.join(c.label, [c, edits.updateProcessing([entry.item!.copyWith(doneAt: DateTime.now(), answer: s.text)])]);
+
+  Object? error;
+  switch (s.action) {
+    case 'parent' when data.nodes.containsKey(param('parentId')):
+      error = await history.apply(edits.setParent(ids, param('parentId')!));
+    case 'convert':
+      return convertNodes(context, ref, ids, NodeKind.parse(param('kind')), parentId: data.nodes.containsKey(param('parentId')) ? param('parentId') : null);
+    case 'unlink':
+      error = await history.apply(closing(edits.standAlone(ids)));
+    case 'done' || 'drop':
+      final status = s.action == 'done' ? NodeStatus.done : NodeStatus.dropped;
+      error = await history.apply(closing(edits.updateNodes([for (final id in ids) data.nodes[id]!.copyWith(status: status)], label: s.text)));
+    case 'merge' when data.nodes.containsKey(param('keepId')) && data.nodes.containsKey(param('dropId')):
+      error = await history.applyFrom(() => ref.read(eventEditsProvider).merge(param('keepId')!, param('dropId')!));
+    case 'schedule' when when('startAt') != null:
+      final change = ref.read(eventEditsProvider).schedule(ids.first, when('startAt')!, when('endAt'), fallback: LastCalendar.of(ref.read(calendarsProvider)));
+      error = await history.apply(change);
+    default:
+      return askAboutEntry(context, ref, entry);
+  }
+  if (error == null) showUndo(messenger, container, s.action == 'schedule' ? '${s.text} (${formatDateTime(when('startAt')!)}).' : '${s.text}: done.');
+}
+
+/// The two things [entry] compares are not the same: never asked again.
+void answerDifferent(WidgetRef ref, ProcessingEntry entry) {
+  final other = entry.suggestion?.params['otherId'];
+  final edits = ref.read(editsProvider);
+  ref.read(historyProvider.notifier).apply(Change.join('Different things', [
+    if (other is String) edits.remember(PlanAnswer(key: PlanAnswer.differentKey(entry.nodeIds.first, other), answer: 'Different things')),
+    edits.settle(entry, answer: 'Different things'),
+  ]));
 }

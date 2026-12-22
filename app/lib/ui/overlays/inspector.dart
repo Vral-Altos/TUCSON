@@ -1,4 +1,3 @@
-import 'package:chat_mesh/chat_mesh.dart' show chatRepositoryProvider;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
@@ -10,7 +9,6 @@ import '../format.dart';
 import '../reminders.dart';
 import '../theme.dart';
 import 'floating.dart';
-import 'chat.dart' show tucsonFolder;
 
 /// The details of the one selected node or link, beside the canvas. Every
 /// field saves on Enter or when it loses focus; Esc in a field restores it.
@@ -216,7 +214,7 @@ class _NodePanel extends ConsumerWidget {
             PopupMenuButton<NodeKind>(
               enabled: !readOnly,
               tooltip: 'Kind',
-              onSelected: (k) => save(node.copyWith(kind: k, endAt: k.isPoint ? null : node.endAt), 'Kind'),
+              onSelected: (k) => convertNodes(context, ref, {node.id}, k),
               itemBuilder: (_) => [
                 for (final k in NodeKind.values)
                   if (!fromCalendar || k.canHoldEvent)
@@ -914,30 +912,9 @@ class _AskTucsonState extends ConsumerState<_AskTucson> {
   }
 
   Future<void> _send() async {
-    final repo = ref.read(chatRepositoryProvider);
-    if (repo == null) return;
     setState(() => _busy = true);
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    try {
-      final thread = await repo.startThread(
-        agent: 'tucson',
-        folder: tucsonFolder,
-        folderSet: true,
-        title: 'Calendar: ${widget.node.title}',
-        text: requestFor(widget.node),
-      );
-      // Follow the conversation in the chat; approve the proposal in the Console.
-      ref.read(chatThreadProvider.notifier).open(thread);
-      ref.read(chatOpenProvider.notifier).set(true);
-      messenger?.showSnackBar(SnackBar(
-        content: const Text('Sent to TUCSON. Its proposal arrives in the Console for your approval.'),
-        action: SnackBarAction(label: 'Open Console', onPressed: () => openUrl('https://console.vraltos.dev/')),
-      ));
-    } catch (e) {
-      messenger?.showSnackBar(SnackBar(content: Text('Not sent: $e')));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    await askTucson(context, ref, title: 'Calendar: ${widget.node.title}', text: requestFor(widget.node));
+    if (mounted) setState(() => _busy = false);
   }
 
   @override

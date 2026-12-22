@@ -56,6 +56,13 @@ in `state/profile.md`). This repo holds:
   are matched by calendar and event id (so events made or moved in the app
   stay the same node); the status document lists the calendars for the
   app's pickers (`calendarList`).
+- **Cascade and Processing** (`plan_core` `Cascade`, `PlanAudit`,
+  `PlanProcessing`): new writes keep to goal → project → milestone →
+  (feature) → task → (subtask) → session; what does not add up is listed with
+  a suggestion (`processing_list`, `processing_add`, `processing_answer`).
+  `tucson_mcp processing-digest` (each sweep) pushes the open questions at
+  most once a day, 09:00–22:00, not in or near an event, a shift or a peak
+  block.
 - **Reconciler** (`plan_core` `Reconciler`, `server/lib/src/reconcile.dart`;
   `calendar_reconcile`, `tucson_mcp reconcile [--apply] [--all]`): finds the
   same thing twice (by id, then by name, time and project), makes it one, and

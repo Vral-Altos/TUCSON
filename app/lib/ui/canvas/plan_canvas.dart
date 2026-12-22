@@ -527,6 +527,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       start = e.time!.$1;
       end = kind.isPoint ? null : (q.duration != null ? start.add(q.duration!) : e.time!.$2);
     }
+    // A level too far down (or an Event in the breakdown): say so, and leave
+    // the editor as it is.
+    if (e.linkFromKind case final from? when inferLinkKind(from, kind) == LinkKind.breakdown) {
+      if (Cascade.refuse(from, kind) case final why?) return _tell(why);
+    }
     final size = cardSize(kind);
     final double x, y;
     if (isTimescale) {
@@ -627,16 +632,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _startCreate(Offset(box.left, y), kindHint: node.kind, linkFrom: parent, linkFromKind: parentKind);
   }
 
-  NodeKind _childKind(NodeKind k) => switch (k) {
-    NodeKind.goal => NodeKind.project,
-    NodeKind.project => NodeKind.milestone,
-    NodeKind.milestone => NodeKind.feature,
-    NodeKind.feature => NodeKind.task,
-    NodeKind.task => NodeKind.subtask,
-    NodeKind.subtask => NodeKind.subtask,
-    NodeKind.decision => NodeKind.task,
-    _ => NodeKind.task,
-  };
+  NodeKind _childKind(NodeKind k) => Cascade.childrenOf(k).firstOrNull ?? NodeKind.task;
 
   void _ensureVisible(Rect world) {
     final s = view.rectToScreen(world);
@@ -1078,7 +1074,80 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     }
   }
 
+  Offset _globalOf(Offset local) => (context.findRenderObject()! as RenderBox).localToGlobal(local);
+
+  /// Dropped on the Processing list: off the schedule and onto the list; the
+  /// cards stay where they were.
+  void _toProcessing(_MoveDrag drag) {
+    ref.read(processingHoverProvider.notifier).set(false);
+    _setOverrides(const {}, const {}, sizes: true);
+    final ids = drag.boxes.keys.where(_data.nodes.containsKey).toSet();
+    final timed = {for (final id in ids) if (_data.nodes[id]!.isTimed) id};
+    if (timed.isNotEmpty) _unschedule(timed);
+    if (timed.length < ids.length) _process(ids.difference(timed));
+  }
+
+  // ── A row of the Processing list held over the timescale ──
+
+  (DateTime, DateTime?) _incomingTimes(PlanNode n, Offset local) {
+    final start = TimeScale.snap(view.timeAtWorld(view.toWorld(local)), view.time.snapStep);
+    return (start, n.kind.isPoint ? null : start.add(Duration(minutes: n.estMinutes ?? 60)));
+  }
+
+  void _incomingMove(DragTargetDetails<String> d) {
+    final n = _data.nodes[d.data];
+    if (n == null) return;
+    final local = (context.findRenderObject()! as RenderBox).globalToLocal(d.offset);
+    final (start, end) = _incomingTimes(n, local);
+    rulerMark.value = RulerMark(start, end);
+    final e = end ?? start.add(const Duration(minutes: 15));
+    if (isVertical) {
+      final r = verticalRegions(view.size.width);
+      interaction.value = InteractionState(rangeDraft: Rect.fromLTRB(r.shortLeft, view.timePos(start), r.shortRight, view.timePos(e)));
+    } else {
+      final lane = _laneY(view.toWorld(local).dy);
+      interaction.value = InteractionState(rangeDraft: Rect.fromLTRB(view.time.xOf(start), lane, view.time.xOf(e), lane + barHeight));
+    }
+  }
+
+  void _incomingEnd() {
+    rulerMark.value = null;
+    interaction.value = const InteractionState();
+  }
+
+  void _incomingDrop(DragTargetDetails<String> d) {
+    _incomingEnd();
+    final n = _data.nodes[d.data];
+    if (n == null) return;
+    final local = (context.findRenderObject()! as RenderBox).globalToLocal(d.offset);
+    if (!isTimescale) {
+      final size = cardSize(n.kind), world = view.toWorld(local);
+      _apply(ref.read(editsProvider).move(placements: [
+        Placement(canvasId: widget.canvas.id, nodeId: n.id, x: world.dx - size.width / 2, y: world.dy - size.height / 2),
+      ], label: 'Place'));
+    } else if (n.isTimed) {
+      return _tell('"${n.title}" is on the schedule already');
+    } else {
+      final (start, end) = _incomingTimes(n, local);
+      final calendars = ref.read(calendarsProvider);
+      var change = ref.read(eventEditsProvider).schedule(n.id, start, end, fallback: LastCalendar.of(calendars));
+      if (!isVertical) {
+        final place = ref.read(editsProvider).move(placements: [
+          Placement(canvasId: widget.canvas.id, nodeId: n.id, x: start.millisecondsSinceEpoch.toDouble(), y: _laneY(view.toWorld(local).dy)),
+        ]);
+        change = change is CalendarChange
+            ? CalendarChange(change.label, [...change.writes, ...place.writes], change.steps)
+            : change.merge(place);
+      }
+      _apply(change);
+    }
+    ref.read(selectionProvider.notifier).nodes({n.id});
+    focus.requestFocus();
+  }
+
   void _dragMove(_MoveDrag drag, Offset world, Offset screen) {
+    final over = overProcessing(_globalOf(screen));
+    ref.read(processingHoverProvider.notifier).set(over && drag.moved);
     final delta = world - drag.startWorld;
     if (!drag.moved) {
       if ((delta * view.scale).distance < 3) return;
@@ -1183,7 +1252,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       case null || _PanDrag():
         break;
       case _MoveDrag():
-        if (drag.moved) {
+        if (drag.moved && ref.read(processingHoverProvider)) {
+          _toProcessing(drag);
+        } else if (drag.moved) {
           _commitTimes(_nodeOverrides.isEmpty ? 'Move' : 'Reschedule', e.localPosition);
         } else if (drag.toggleOnClick != null) {
           ref.read(selectionProvider.notifier).toggleNode(drag.toggleOnClick!);
@@ -1201,8 +1272,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         interaction.value = const InteractionState();
         if (target != null) {
           final (change, linkId) = ref.read(editsProvider).createLink(drag.from, target);
-          _apply(change);
-          if (linkId != null) ref.read(selectionProvider.notifier).link(linkId);
+          final refused = Cascade.refusal(_data, change) != null;
+          _apply(change); // says why, when refused
+          if (linkId != null && !refused) ref.read(selectionProvider.notifier).link(linkId);
         } else if ((e.localPosition - drag.startScreen).distance > 24) {
           // Dropped on empty canvas: create the next node right there.
           _startCreate(world, linkFrom: drag.from, kindHint: _childKind(_data.nodes[drag.from]?.kind ?? NodeKind.task));
@@ -1532,7 +1604,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final ids = _selected.contains(hit.id) ? _selected : {hit.id};
       final n = _data.nodes[hit.id]!;
       title = ids.length > 1 ? '${ids.length} nodes' : n.kind.label;
-      final open = {for (final i in ref.read(openProcessingProvider)) i.nodeId};
+      final open = ref.read(listedProvider);
       items = [
         if (ids.length == 1) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
         if (ids.length == 1 && n.isFromCalendar && n.link != null)
@@ -1547,6 +1619,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           MenuItem('Unschedule', () => _unschedule(ids), icon: Icons.event_busy_outlined, shortcut: 'U'),
         if (ids.any((id) => !open.contains(id)))
           MenuItem('To Processing', () => _process(ids), icon: Icons.inbox_outlined, shortcut: 'Q'),
+        if (Cascade.parentsOf(n.kind).isNotEmpty && ids.every((id) => _data.nodes[id]?.kind == n.kind))
+          MenuItem('Move under…', () => chooseParent(context, ref, ids), icon: Icons.account_tree_outlined),
+        if (n.kind == NodeKind.event)
+          for (final k in const [NodeKind.session, NodeKind.task])
+            MenuItem('Make it a ${k.label}…', () => convertNodes(context, ref, ids, k), icon: kindIcon(k)),
         if (ids.length > 1) MenuItem('Link first → others', _linkSelection, icon: Icons.trending_flat_rounded, shortcut: 'L'),
         MenuItem('Duplicate', _duplicateSelection, icon: Icons.copy_rounded, shortcut: '⌘D'),
         MenuItem(ids.every((id) => _data.nodes[id]?.pin != null) ? 'Unpin from the Standing Order' : 'Pin to the Standing Order',
@@ -1782,6 +1859,14 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
                 top: _menu!.at.dy,
                 child: ContextMenu(items: _menu!.items, title: _menu!.title, onClose: () => setState(() => _dropMenu())),
               ),
+            // A row of the Processing list dropped here (presses go through).
+            DragTarget<String>(
+              hitTestBehavior: HitTestBehavior.translucent,
+              onMove: isTimescale ? _incomingMove : null,
+              onLeave: (_) => _incomingEnd(),
+              onAcceptWithDetails: _incomingDrop,
+              builder: (_, _, _) => const SizedBox.expand(),
+            ),
           ],
         ),
       );

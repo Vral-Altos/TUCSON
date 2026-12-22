@@ -26,6 +26,7 @@ export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
 export 'src/plan.dart';
+export 'src/processing_digest.dart';
 export 'src/reconcile.dart';
 export 'src/reminder_store.dart';
 export 'src/reminders.dart';
@@ -186,7 +187,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'start and priority. Each says if it is contingent.',
           {'limit': Schema.int(description: 'Default 20.')}, readOnly: true): (a) => plan.nextActions(limit: _int(a, 'limit', 20, 100)),
       _tool('plan_create_node',
-          'Adds a node to the plan. Goes on the named canvas (default: the first Flow canvas), next to its parent '
+          'Adds a node to the plan. It must hang from its level above (goal → project → milestone → feature (optional) → '
+          'task → subtask (optional) → session): give parentId; only a goal, an event, a decision, a note, and a task with '
+          'an area or a recurrence need none. Goes on the named canvas (default: the first Flow canvas), next to its parent '
           'when parentId is given (and linked from it: kind inferred — broader → narrower is a breakdown, out of a '
           'decision a branch, else a dependency — or linkKind), or at x/y.',
           {
@@ -210,10 +213,12 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       _tool('plan_update_node',
           'Changes a node: kind, title, status (planned, active, done, dropped), priority (0-3), notes, startAt / '
           'endAt / dueAt (ISO 8601 with offset), or clear: [startAt, endAt, dueAt]. A calendar event keeps the '
-          "calendar's title and times (move it with calendar_propose).",
+          "calendar's title and times (move it with calendar_propose). kind: an Event that is work becomes a task or "
+          'session and keeps its time and Google event. parentId: hangs it there instead.',
           {
             'id': Schema.string(),
             'kind': Schema.string(),
+            'parentId': Schema.string(description: 'Its new parent in the breakdown.'),
             'status': Schema.string(),
             'title': Schema.string(),
             'priority': Schema.int(),
@@ -339,6 +344,38 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         'nodeIds': Schema.list(items: Schema.string()),
         'reason': Schema.string(),
       }, required: ['canvas', 'nodeIds']): (a) => plan.unplace(_str(a, 'canvas'), _ids(a, 'nodeIds'), reason: '${a['reason'] ?? ''}'),
+      _tool('processing_list',
+          'What needs processing, as the operator sees it: what he unscheduled or put there, your questions, and what the '
+          'audit finds now (noParent, noChildren, wrongLevel, looksLikeWork: an Event that reads like work, '
+          'doesNotAddUp: estimates or dates that do not fit a milestone), each with a suggestion.',
+          {
+            'snoozed': Schema.bool(description: 'Also what is snoozed.'),
+            'limit': Schema.int(description: 'Default 100.'),
+          }, readOnly: true): (a) => plan.processing(snoozed: a['snoozed'] == true, limit: _int(a, 'limit', 100, 500)),
+      _tool('processing_add',
+          'Files nodes on the Processing list for the operator, with what you would do. This is where a question goes '
+          'when you are not sure; what you are sure of, do. Refused when he answered it already.',
+          {
+            'nodeIds': Schema.list(items: Schema.string()),
+            'reason': Schema.string(description: '${ProcessingReason.values.map((r) => r.name).join(' | ')}. Default added.'),
+            'detail': Schema.string(description: 'One line on why, for him.'),
+            'suggestion': Schema.object(description: 'One tap accepts it.', properties: {
+              'action': Schema.string(description: 'schedule | parent | convert | merge | drop | breakdown | unlink | done'),
+              'text': Schema.string(description: 'What he reads: "Put under Milestone …".'),
+              'params': Schema.object(description: 'parent: parentId. convert: kind, parentId. merge: keepId, dropId. schedule: startAt, endAt.'),
+            }),
+            'why': Schema.string(),
+          }, required: ['nodeIds']): (a) => plan.addProcessing(_ids(a, 'nodeIds'), a),
+      _tool('processing_answer',
+          'Takes nodes off the Processing list after the operator answered (or you dealt with it): done (dealt with, or '
+          'fine as it is), event (it really is an event: remembered for its name or series), snooze (until).',
+          {
+            'nodeIds': Schema.list(items: Schema.string()),
+            'answer': Schema.string(description: 'done | event | snooze'),
+            'note': Schema.string(description: 'His answer in words.'),
+            'until': Schema.string(description: 'For snooze: ISO 8601.'),
+            'reason': Schema.string(),
+          }, required: ['nodeIds', 'answer']): (a) => plan.answerProcessing(_ids(a, 'nodeIds'), a),
       _tool('plan_changes', 'Your recent edits to the plan, newest first (the operator sees and can revert them too).', {
         'limit': Schema.int(description: 'Default 20.'),
         'includeReverted': Schema.bool(),
@@ -543,6 +580,8 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     } on NotConnected catch (e) {
       result = _error({'error': e.message});
     } on ApiException catch (e) {
+      result = _error({'error': e.message});
+    } on CascadeError catch (e) {
       result = _error({'error': e.message});
     } on FormatException catch (e) {
       result = _error({'error': 'Bad input: ${e.message}'});

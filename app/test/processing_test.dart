@@ -1,0 +1,196 @@
+import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:plan_core/plan_core.dart';
+import 'package:tucson_app/data/prefs.dart';
+import 'package:tucson_app/data/providers.dart';
+import 'package:tucson_app/ui/app.dart';
+import 'package:tucson_app/ui/workspace.dart';
+
+import 'canvas_test.dart' show docs, pumpWorkspace, settle, unmount;
+import 'support/fake_calendar.dart';
+
+final now = DateTime.now();
+DateTime tomorrow(int h, [int m = 0]) => DateTime(now.year, now.month, now.day + 1, h, m);
+
+Future<void> put(FakeFirebaseFirestore db, String id, NodeKind kind, String title, {String? under, Map<String, Object?> more = const {}}) async {
+  final fields = PlanNode(id: id, kind: kind, title: title, createdAt: now, updatedAt: now).toFields();
+  await db.collection(PlanCollections.nodes).doc(id).set({...fields, ...more}.map((k, v) => MapEntry(k, v is DateTime ? Timestamp.fromDate(v) : v)));
+  if (under != null) {
+    await db.collection(PlanCollections.links).doc('$under-$id').set({
+      ...PlanLink(id: '', from: under, to: id, kind: LinkKind.breakdown, createdAt: now, updatedAt: now).toFields(),
+      'createdAt': Timestamp.fromDate(now), 'updatedAt': Timestamp.fromDate(now),
+    });
+  }
+}
+
+/// A goal with a project, a milestone and a task that add up, and a Schedule.
+Future<void> plan(FakeFirebaseFirestore db) async {
+  await db.collection(PlanCollections.canvases).doc('s').set({'name': 'Schedule', 'kind': 'timescale', 'order': 1, 'showAllTimed': true, 'vertical': false});
+  await put(db, 'g', NodeKind.goal, 'Goal');
+  await put(db, 'p', NodeKind.project, 'Atlas', under: 'g');
+  await put(db, 'm', NodeKind.milestone, 'Atlas launch', under: 'p');
+  await put(db, 't', NodeKind.task, 'Atlas landing page', under: 'm');
+}
+
+Future<void> open(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('processing-button')));
+  await settle(tester);
+}
+
+void main() {
+  setUp(() => Prefs.set('processing', 'false'));
+
+  testWidgets('an Event that is work: one tap makes it a Session of its Task, with its time', (tester) async {
+    final db = await pumpWorkspace(tester, seed: (db) async {
+      await plan(db);
+      await put(db, 'e', NodeKind.event, 'Atlas landing page', more: {'startAt': tomorrow(10), 'endAt': tomorrow(12)});
+    });
+    expect(find.text('Processing 1'), findsOneWidget);
+    await open(tester);
+    expect(find.textContaining('Event or work?'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('processing-accept-e')));
+    await settle(tester);
+    final e = (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['id'] == 'e');
+    expect(e['kind'], 'session');
+    expect((e['startAt'] as Timestamp).toDate(), tomorrow(10));
+    expect((await docs(db, PlanCollections.links)).any((l) => l['from'] == 't' && l['to'] == 'e'), isTrue);
+    expect(find.text('Processing'), findsWidgets);
+    expect(find.text('Processing 1'), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('"It really is an event" is remembered and not asked again', (tester) async {
+    final db = await pumpWorkspace(tester, seed: (db) async {
+      await plan(db);
+      await put(db, 'e', NodeKind.event, 'Atlas landing page', more: {'startAt': tomorrow(10), 'endAt': tomorrow(12)});
+      await put(db, 'e2', NodeKind.event, 'Atlas landing page', more: {'startAt': tomorrow(15), 'endAt': tomorrow(16)});
+    });
+    await open(tester);
+    await tester.tap(find.byKey(const ValueKey('processing-more-e')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('It really is an event'));
+    await tester.pumpAndSettle();
+    expect((await docs(db, PlanCollections.answers)).single['answer'], 'It really is an event');
+    expect(find.byKey(const ValueKey('processing-e')), findsNothing);
+    expect(find.byKey(const ValueKey('processing-e2')), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a Task without a parent: choose one, and undo', (tester) async {
+    final db = await pumpWorkspace(tester, seed: (db) async {
+      await plan(db);
+      await put(db, 'lone', NodeKind.task, 'Sort the archive');
+    });
+    await open(tester);
+    await tester.tap(find.byKey(const ValueKey('processing-more-lone')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move under…'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('parent-p')), findsNothing); // a project is a level too high
+    await tester.tap(find.byKey(const ValueKey('parent-m')));
+    await tester.pumpAndSettle();
+    expect((await docs(db, PlanCollections.links)).any((l) => l['from'] == 'm' && l['to'] == 'lone' && l['kind'] == 'breakdown'), isTrue);
+    expect(find.byKey(const ValueKey('processing-lone')), findsNothing);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    expect((await docs(db, PlanCollections.links)).any((l) => l['to'] == 'lone'), isFalse);
+    await unmount(tester);
+  });
+
+  testWidgets('a row dragged onto the timescale is scheduled there; its card dropped back on the list comes off', (tester) async {
+    final calendar = FakeCalendar();
+    final db = await pumpWorkspace(tester, calendar: calendar, seed: (db) async {
+      await plan(db);
+      await put(db, 's1', NodeKind.session, 'Write the copy', under: 't', more: {'estMinutes': 90});
+      await db.collection(PlanCollections.processing).doc('s1').set({
+        ...ProcessingItem(nodeId: 's1', reason: ProcessingReason.unscheduled, createdAt: now).toFields(), 'createdAt': Timestamp.fromDate(now),
+      });
+    });
+    await open(tester);
+    final g = await tester.startGesture(tester.getCenter(find.text('Write the copy').last), kind: PointerDeviceKind.mouse);
+    await g.moveBy(const Offset(30, 10));
+    await tester.pump();
+    await g.moveTo(const Offset(900, 450));
+    await tester.pump();
+    await g.up();
+    await settle(tester);
+    Future<Map<String, dynamic>> s1() async => (await docs(db, PlanCollections.nodes)).firstWhere((n) => n['id'] == 's1');
+    final at = await s1();
+    expect(at['startAt'], isNotNull);
+    expect((at['endAt'] as Timestamp).toDate().difference((at['startAt'] as Timestamp).toDate()), const Duration(minutes: 90));
+    expect(find.byKey(const ValueKey('processing-s1')), findsNothing);
+
+    expect(calendar.writes.single, startsWith('POST')); // and in Google Calendar
+
+    // Back: the card dropped on the panel.
+    final g2 = await tester.startGesture(tester.getCenter(find.text('Write the copy').first), kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 20));
+    await g2.moveBy(const Offset(-20, 0));
+    await tester.pump();
+    await g2.moveTo(tester.getCenter(find.byKey(processingDropKeys[0])));
+    await tester.pump();
+    await g2.up();
+    await settle(tester);
+    expect((await s1())['startAt'], isNull);
+    expect(calendar.writes.last, startsWith('DELETE'));
+    expect(find.byKey(const ValueKey('processing-s1')), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('snooze hides a row; ✓ on a finding means it is fine as it is', (tester) async {
+    final db = await pumpWorkspace(tester, seed: (db) async {
+      await plan(db);
+      await put(db, 'l1', NodeKind.task, 'Sort the archive');
+      await put(db, 'l2', NodeKind.task, 'Label the boxes');
+    });
+    await open(tester);
+    await tester.tap(find.byKey(const ValueKey('processing-more-l1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Snooze a week'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('processing-l1')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('processing-done-l2')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('processing-l2')), findsNothing);
+    expect((await docs(db, PlanCollections.answers)).single['key'], PlanProcessing.fineKey(ProcessingReason.noParent, 'l2'));
+    await unmount(tester);
+  });
+
+  testWidgets('a level that does not fit is refused, and the reason is shown', (tester) async {
+    await pumpWorkspace(tester, seed: plan);
+    final container = ProviderScope.containerOf(tester.element(find.byType(Workspace)));
+    final (change, _) = container.read(editsProvider).createLink('t', 'g', kind: LinkKind.breakdown);
+    final error = await container.read(historyProvider.notifier).apply(change);
+    expect(error, isA<CascadeError>());
+    await settle(tester);
+    expect(find.textContaining('A Goal is at the top'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a phone: the tray shows the count, a row can be accepted there', (tester) async {
+    final db = await pumpWorkspace(tester, size: const Size(390, 844), seed: (db) async {
+      await plan(db);
+      await put(db, 'e', NodeKind.event, 'Atlas landing page', more: {'startAt': tomorrow(10), 'endAt': tomorrow(12)});
+    });
+    await tester.tap(find.byKey(const ValueKey('phone-processing')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('processing-accept-e')));
+    await tester.pumpAndSettle();
+    expect((await docs(db, PlanCollections.nodes)).firstWhere((n) => n['id'] == 'e')['kind'], 'session');
+    await unmount(tester);
+  });
+
+  testWidgets('a notification opens the list', (tester) async {
+    await pumpWorkspace(tester, seed: plan);
+    ProviderScope.containerOf(tester.element(find.byType(TucsonApp))).read(processingLinkProvider.notifier).set(true);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('processing-panel')), findsOneWidget);
+    expect(HardwareKeyboard.instance.logicalKeysPressed, isEmpty);
+    await unmount(tester);
+  });
+}

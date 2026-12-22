@@ -3,6 +3,8 @@
 library;
 
 export 'src/analysis.dart';
+export 'src/audit.dart';
+export 'src/cascade.dart';
 export 'src/changes.dart';
 export 'src/edits.dart';
 export 'src/models.dart';

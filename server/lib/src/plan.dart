@@ -60,8 +60,13 @@ class PlanStore {
   /// With [base] (a plan from [load] the change was made from), nothing is
   /// written when a document it touches was edited since
   /// ([PreconditionFailed]).
-  Future<String?> apply(Change change, {required String summary, String reason = '', PlanData? base}) async {
+  /// With [on] (the plan it edits), what the cascade does not allow is refused
+  /// ([CascadeError]).
+  Future<String?> apply(Change change, {required String summary, String reason = '', PlanData? base, PlanData? on}) async {
     if (change.isEmpty) return null;
+    if (on != null) {
+      if (Cascade.refusal(on, change) case final why?) throw CascadeError(why);
+    }
     if (change.writes.length > 400) {
       throw FormatException('too much in one change (${change.writes.length} writes); split it');
     }
@@ -325,7 +330,7 @@ class PlanStore {
     }
     final change = pin ? _edits(data).pin(ids) : _edits(data).unpin(ids);
     if (change.isEmpty) return {'changeId': null, 'changed': 0};
-    final id = await apply(change, summary: '${pin ? 'Pinned' : 'Unpinned'} ${change.writes.length} on the USO', reason: reason);
+    final id = await apply(change, on: data, summary: '${pin ? 'Pinned' : 'Unpinned'} ${change.writes.length} on the USO', reason: reason);
     return {'changeId': id, 'changed': change.writes.length};
   }
 
@@ -341,7 +346,7 @@ class PlanStore {
     final e = _edits(data);
     final change = pinboard ? e.reorderPins(ids) : e.reorder(ids, label: 'Reorder USO');
     if (change.isEmpty) return {'changeId': null, 'changed': 0};
-    final id = await apply(change, summary: 'Reordered ${pinboard ? 'the Pinboard' : 'the USO'} (${ids.length})', reason: reason);
+    final id = await apply(change, on: data, summary: 'Reordered ${pinboard ? 'the Pinboard' : 'the USO'} (${ids.length})', reason: reason);
     return {'changeId': id, 'changed': change.writes.length};
   }
 
@@ -403,7 +408,7 @@ class PlanStore {
     }
     final change = Change('Frontload', writes);
     final titles = [for (final i in items) data.nodes['${i['taskId']}']!.title];
-    final changeId = await apply(change, summary: 'Frontloaded ${titles.map((t) => '"$t"').join(', ')}', reason: reason);
+    final changeId = await apply(change, on: data, summary: 'Frontloaded ${titles.map((t) => '"$t"').join(', ')}', reason: reason);
     return {'changeId': changeId, 'created': made, 'writes': writes.length};
   }
 
@@ -434,6 +439,7 @@ class PlanStore {
     );
     final node = _planning(base, a);
     _checkTimes(node);
+    if (parentId == null && Cascade.needsParent(node)) throw CascadeError(_needsParent(data, node));
     final writes = <DocWrite>[DocWrite(PlanCollections.nodes, node.id, after: node.toFields())];
     if (canvas != null) {
       final p = _place(data, canvas, node,
@@ -456,11 +462,20 @@ class PlanStore {
       writes.add(DocWrite(PlanCollections.links, link.id, after: link.toFields()));
     }
     final change = Change('Add ${kind.label.toLowerCase()}', writes);
-    final id = await apply(change, summary: 'Added ${kind.name} "$title"', reason: '${a['reason'] ?? ''}');
+    final id = await apply(change, on: data, summary: 'Added ${kind.name} "$title"', reason: '${a['reason'] ?? ''}');
     return {'changeId': id, 'nodeId': node.id, 'linkId': ?linkId, 'canvas': canvas?.name};
   }
 
-  /// Changes any field of a node. What is in Google Calendar keeps the
+  /// Which parent to give, with the open ones there are.
+  static String _needsParent(PlanData data, PlanNode n) {
+    final wanted = Cascade.parentsOf(n.kind);
+    final open = [for (final p in data.nodes.values) if (wanted.contains(p.kind) && !p.status.isClosed) p];
+    return '${Cascade.rule(n.kind)}: give its parentId'
+        '${n.kind == NodeKind.task ? ', or an area (admin, personal, recreational) for work outside projects' : ''}. '
+        '${open.isEmpty ? 'There is none yet: make it first' : 'Open ones: ${open.take(12).map((p) => '${p.kind.name} "${p.title}" (${p.id})').join(', ')}${open.length > 12 ? ', …' : ''}'}.';
+  }
+
+  /// Changes any field of a node, its kind and its parent too. What is in Google Calendar keeps the
   /// calendar's title and times (those change through calendar_propose); its
   /// kind may change between those that can be scheduled.
   Future<Map<String, Object?>> updateNode(String id, Map<String, Object?> a) async {
@@ -499,10 +514,25 @@ class PlanStore {
       if (!n.kind.canHoldEvent) throw FormatException('it is in Google Calendar: only an event, task, subtask or session can be');
     }
     _checkTimes(n);
-    final change = _edits(data).updateNodes([n]);
+    final parentId = a['parentId'] as String?;
+    if (parentId != null) {
+      final p = _nodeOf(data, parentId);
+      if (Cascade.refuse(p.kind, n.kind) case final why?) throw CascadeError(why);
+    }
+    // A new kind first (breakdown links it may not have go), then the rest.
+    final steps = <Change>[];
+    var next = data;
+    void step(Change c) {
+      steps.add(c);
+      next = next.after(c);
+    }
+
+    if (n.kind != node.kind) step(_edits(data).convert({id}, n.kind, parentId: parentId));
+    step(_edits(next).updateNodes([n]));
+    if (parentId != null && n.kind == node.kind) step(_edits(next).setParent({id}, parentId));
+    final change = Change.join('Edit', steps);
     if (change.isEmpty) throw const FormatException('nothing to change');
-    final changeId = await apply(change, summary: 'Edited "${n.title}"', reason: '${a['reason'] ?? ''}');
-    final next = PlanData(nodes: {...data.nodes, id: n}, links: data.links, canvases: data.canvases, placements: data.placements);
+    final changeId = await apply(change, on: data, summary: 'Edited "${n.title}"', reason: '${a['reason'] ?? ''}');
     return {'changeId': changeId, ..._node(n, next, PlanAnalysis.of(next, now: _clock()))};
   }
 
@@ -516,7 +546,7 @@ class PlanStore {
     }
     final change = _edits(data).deleteNodes(ids.toSet());
     final titles = [for (final id in ids) data.nodes[id]!.title];
-    final changeId = await apply(change, summary: 'Deleted ${titles.map((t) => '"$t"').join(', ')}', reason: reason);
+    final changeId = await apply(change, on: data, summary: 'Deleted ${titles.map((t) => '"$t"').join(', ')}', reason: reason);
     return {'changeId': changeId, 'deleted': titles, 'writes': change.writes.length};
   }
 
@@ -532,7 +562,7 @@ class PlanStore {
       final w = change.writes.single;
       change = Change(change.label, [DocWrite(w.collection, w.id, after: {...w.after!, 'condition': c})]);
     }
-    final changeId = await apply(change, summary: 'Linked "${from.title}" → "${to.title}"', reason: '${a['reason'] ?? ''}');
+    final changeId = await apply(change, on: data, summary: 'Linked "${from.title}" → "${to.title}"', reason: '${a['reason'] ?? ''}');
     return {'changeId': changeId, 'linkId': linkId, 'kind': change.writes.single.after!['kind']};
   }
 
@@ -557,7 +587,7 @@ class PlanStore {
     }
     final change = Change('Edit link', writes.values.toList());
     if (change.isEmpty) throw const FormatException('nothing to change');
-    final changeId = await apply(change, summary: 'Edited a link', reason: '${a['reason'] ?? ''}');
+    final changeId = await apply(change, on: data, summary: 'Edited a link', reason: '${a['reason'] ?? ''}');
     return {'changeId': changeId, 'writes': change.writes.length};
   }
 
@@ -567,7 +597,7 @@ class PlanStore {
       _linkOf(data, id);
     }
     final change = _edits(data).deleteLinks(ids.toSet());
-    return {'changeId': await apply(change, summary: 'Deleted ${ids.length} link(s)', reason: reason)};
+    return {'changeId': await apply(change, on: data, summary: 'Deleted ${ids.length} link(s)', reason: reason)};
   }
 
   /// Records which scenario happened. Taking a branch rejects its pending
@@ -580,7 +610,7 @@ class PlanStore {
     final before = PlanAnalysis.of(data, now: now);
     final change = _edits(data).resolve(linkId, outcome);
     final changed = [for (final w in change.writes) PlanLink.fromFields(w.id, w.after!)];
-    final changeId = await apply(change, summary: 'Branch "${link.condition}": ${outcome.name}', reason: reason);
+    final changeId = await apply(change, on: data, summary: 'Branch "${link.condition}": ${outcome.name}', reason: reason);
     final after = PlanAnalysis.of(
       PlanData(nodes: data.nodes, links: {...data.links, for (final l in changed) l.id: l}, canvases: data.canvases),
       now: now,
@@ -601,7 +631,7 @@ class PlanStore {
   Future<Map<String, Object?>> createCanvas(String name, CanvasKind kind, {String reason = ''}) async {
     final data = await load();
     final (change, id) = _edits(data).createCanvas(name, kind);
-    return {'changeId': await apply(change, summary: 'New ${kind.name} canvas "$name"', reason: reason), 'canvasId': id};
+    return {'changeId': await apply(change, on: data, summary: 'New ${kind.name} canvas "$name"', reason: reason), 'canvasId': id};
   }
 
   Future<Map<String, Object?>> updateCanvas(String ref, Map<String, Object?> a) async {
@@ -611,7 +641,7 @@ class PlanStore {
     if (a['showAllTimed'] case final bool b) c = c.copyWith(showAllTimed: b);
     final change = _edits(data).updateCanvas(c);
     if (change.isEmpty) throw const FormatException('nothing to change');
-    return {'changeId': await apply(change, summary: 'Edited canvas "${c.name}"', reason: '${a['reason'] ?? ''}')};
+    return {'changeId': await apply(change, on: data, summary: 'Edited canvas "${c.name}"', reason: '${a['reason'] ?? ''}')};
   }
 
   Future<Map<String, Object?>> deleteCanvas(String ref, {String reason = ''}) async {
@@ -619,7 +649,7 @@ class PlanStore {
     final c = _canvas(data, ref);
     if (data.canvases.length == 1) throw const FormatException('the last canvas stays');
     final change = _edits(data).deleteCanvas(c.id);
-    return {'changeId': await apply(change, summary: 'Deleted canvas "${c.name}"', reason: reason)};
+    return {'changeId': await apply(change, on: data, summary: 'Deleted canvas "${c.name}"', reason: reason)};
   }
 
   /// Puts nodes on a canvas (or moves them there). Without x/y each goes next
@@ -650,7 +680,7 @@ class PlanStore {
     }
     final change = Change('Place', writes);
     if (change.isEmpty) return {'changeId': null, 'placed': 0};
-    final changeId = await apply(change, summary: 'Placed ${writes.length} node(s) on "${canvas.name}"', reason: reason);
+    final changeId = await apply(change, on: data, summary: 'Placed ${writes.length} node(s) on "${canvas.name}"', reason: reason);
     return {'changeId': changeId, 'placed': writes.length};
   }
 
@@ -658,8 +688,97 @@ class PlanStore {
     final data = await load();
     final canvas = _canvas(data, canvasRef);
     final change = _edits(data).unplace(canvas.id, nodeIds.toSet());
-    final changeId = await apply(change, summary: 'Removed ${change.writes.length} node(s) from "${canvas.name}"', reason: reason);
+    final changeId = await apply(change, on: data, summary: 'Removed ${change.writes.length} node(s) from "${canvas.name}"', reason: reason);
     return {'changeId': changeId};
+  }
+
+  // ───────────────────────────── Processing ─────────────────────────────
+
+  /// The Processing list ([PlanProcessing]): what is stored, then what the
+  /// audit finds.
+  Future<Map<String, Object?>> processing({bool snoozed = false, int limit = 100}) async {
+    final data = await load();
+    final now = _clock();
+    final all = PlanProcessing.of(data, now: now);
+    Map<String, Object?> node(String id) {
+      final n = data.nodes[id]!;
+      return {'id': id, 'kind': n.kind.name, 'title': n.title, 'startAt': ?_iso(n.startAt)};
+    }
+
+    return {
+      'count': all.length,
+      'entries': [
+        for (final e in all.take(limit))
+          {
+            'reason': e.reason.name,
+            'nodes': [for (final id in e.nodeIds.take(30)) node(id)],
+            if (e.nodeIds.length > 30) 'moreNodes': e.nodeIds.length - 30,
+            'detail': e.detail,
+            'suggestion': ?e.suggestion?.toFields(),
+            'by': e.item?.by ?? 'audit',
+            'since': ?_iso(e.item?.createdAt),
+            'askedAt': ?_iso(e.item?.askedAt),
+          },
+      ],
+      if (snoozed)
+        'snoozed': [
+          for (final i in data.processing.values)
+            if (i.isSnoozed(now) && data.nodes.containsKey(i.nodeId)) {...node(i.nodeId), 'until': _iso(i.snoozedUntil)},
+        ],
+    };
+  }
+
+  /// Files [ids] on the Processing list with what TUCSON would do. What he
+  /// answered already is not asked again.
+  Future<Map<String, Object?>> addProcessing(List<String> ids, Map<String, Object?> a) async {
+    final data = await load();
+    final reason = _enum(ProcessingReason.values, a['reason'] ?? 'added', 'reason');
+    final suggestion = ProcessingSuggestion.parse(a['suggestion']);
+    if (a['suggestion'] != null && suggestion == null) throw const FormatException('suggestion: {action, text, params}');
+    if (suggestion != null && !_suggestions.contains(suggestion.action)) throw FormatException('suggestion.action must be one of ${_suggestions.join(', ')}');
+    for (final id in ids) {
+      final n = _nodeOf(data, id);
+      final said = data.answers[PlanProcessing.fineKey(reason, id)]?.answer ??
+          (reason == ProcessingReason.looksLikeWork ? data.answers[PlanAudit.eventKey(n)]?.answer : null) ??
+          switch (data.processing[id]) {
+            final i? when i.reason == reason && i.doneAt != null && i.by != 'operator' && reason != ProcessingReason.added => i.answer,
+            _ => null,
+          };
+      if (said != null) throw FormatException('the operator answered this about "${n.title}" already: $said');
+    }
+    final change = _edits(data).process(ids.toSet(), reason: reason, detail: '${a['detail'] ?? ''}', suggestion: suggestion, by: 'tucson');
+    return {'changeId': await apply(change, on: data, summary: 'To Processing: ${_titles(data, ids)}', reason: '${a['why'] ?? ''}')};
+  }
+
+  static const _suggestions = {'schedule', 'parent', 'convert', 'merge', 'drop', 'breakdown', 'unlink', 'done'};
+
+  static String _titles(PlanData data, List<String> ids) =>
+      '${ids.take(3).map((id) => '"${data.nodes[id]?.title}"').join(', ')}${ids.length > 3 ? ' and ${ids.length - 3} more' : ''}';
+
+  /// Answers what is asked about [ids]: `done` (dealt with, or fine as it
+  /// is), `event` (it really is an event; remembered for its name or series)
+  /// or `snooze` until a time.
+  Future<Map<String, Object?>> answerProcessing(List<String> ids, Map<String, Object?> a) async {
+    var data = await load();
+    final now = _clock();
+    final steps = <Change>[];
+    final left = ids.toSet();
+    final entries = [for (final e in PlanProcessing.of(data, now: now)) if (e.nodeIds.any(left.contains)) e];
+    if (entries.isEmpty) throw const FormatException('none of those is on the Processing list');
+    for (final e in entries) {
+      final own = ProcessingEntry(reason: e.reason, nodeIds: [for (final id in e.nodeIds) if (left.contains(id)) id],
+          detail: e.detail, suggestion: e.suggestion, item: e.item, finding: e.finding);
+      final edits = _edits(data);
+      final c = switch (a['answer']) {
+        'done' => edits.settle(own, answer: '${a['note'] ?? 'Done'}'),
+        'event' => edits.isEvent(own),
+        'snooze' => edits.snooze(own, _when(a, 'until') ?? (throw const FormatException('snooze needs until'))),
+        _ => throw const FormatException('answer: done | event | snooze'),
+      };
+      steps.add(c);
+      data = data.after(c);
+    }
+    return {'changeId': await apply(Change.join('Processing', steps), summary: 'Processing: ${a['answer']} ${_titles(data, ids)}', reason: '${a['reason'] ?? ''}')};
   }
 
   // ───────────────────────────── history ─────────────────────────────

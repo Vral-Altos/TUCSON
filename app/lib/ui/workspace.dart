@@ -226,9 +226,16 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     final data = ref.watch(planProvider);
     ref.listen(historyProvider.select((h) => h.error), (_, error) {
       if (error == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Not saved: $error')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error is CascadeError ? error.message : 'Not saved: $error')));
       ref.read(historyProvider.notifier).clearError();
     });
+
+    if (ref.watch(processingLinkProvider) && MediaQuery.sizeOf(context).width >= phoneBreakpoint) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ref.read(processingOpenProvider.notifier).set(true);
+        ref.read(processingLinkProvider.notifier).set(false);
+      });
+    }
 
     if (stream.hasError) {
       return Notice(icon: Icons.cloud_off_rounded, title: 'No connection to the plan', body: '${stream.error}');
@@ -315,6 +322,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     id: 'processing',
                     dock: (w, p) => Offset(left + (usoOpen ? 350 : 0), top),
                     child: ProcessingPanel(
+                      key: processingDropKeys[0],
                       onFocusNode: _focusNode,
                       onClose: () => ref.read(processingOpenProvider.notifier).set(false),
                       maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
@@ -585,6 +593,8 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
   void _processing(BuildContext context) => showModalBottomSheet<void>(
     context: context,
     backgroundColor: VaColors.panel,
+    isScrollControlled: true,
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
     builder: (sheet) => SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -592,7 +602,7 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
           padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
           child: Text('Processing', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text)),
         ),
-        ProcessingList(onFocusNode: (id) {
+        ProcessingList(draggable: false, onFocusNode: (id) {
           Navigator.of(sheet).pop();
           _tap(context, id);
         }),
@@ -639,6 +649,13 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
     final data = ref.watch(planProvider);
     final canvases = data.orderedCanvases;
     final timescale = canvas.kind == CanvasKind.timescale;
+    if (ref.watch(processingLinkProvider)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted || !ref.read(processingLinkProvider)) return;
+        ref.read(processingLinkProvider.notifier).set(false);
+        _processing(context);
+      });
+    }
     return Scaffold(
       body: SafeArea(
         child: Stack(
@@ -692,8 +709,8 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                     tooltip: 'Processing',
                     onPressed: () => _processing(context),
                     icon: Badge.count(
-                      count: ref.watch(openProcessingProvider).length,
-                      isLabelVisible: ref.watch(openProcessingProvider).isNotEmpty,
+                      count: ref.watch(processingProvider).length,
+                      isLabelVisible: ref.watch(processingProvider).isNotEmpty,
                       child: Icon(Icons.inbox_outlined, size: 20, color: VaColors.muted),
                     ),
                   ),
@@ -752,7 +769,7 @@ class _PhoneNodeActions extends ConsumerWidget {
     final id = ref.watch(selectionProvider).singleNode;
     final n = ref.watch(planProvider).nodes[id];
     if (n == null || n.status.isClosed) return const SizedBox.shrink();
-    final listed = ref.watch(openProcessingProvider).any((i) => i.nodeId == id);
+    final listed = ref.watch(listedProvider).contains(id);
     if (!n.isTimed && listed) return const SizedBox.shrink();
     return Align(
       alignment: Alignment.centerRight,

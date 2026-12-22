@@ -11,6 +11,7 @@ import 'reminders.dart';
 const tucsonNotifyOptions = [
   NotifyToggle('events', 'Events and Sessions with reminders'),
   NotifyToggle('deadlines', 'Deadline reminders'),
+  NotifyToggle('processing', 'Questions about the plan (one a day at most)'),
   NotifyToggle('standingOrder', 'Standing Order changes by TUCSON'),
 ];
 
@@ -37,8 +38,9 @@ void showTucsonSettings(BuildContext context) => showDialog<void>(
 );
 
 /// A notification tapped while TUCSON is open: `/?n=<node>` selects that
-/// node (a closed app opens the URL itself: [linkedNodeProvider]).
+/// node, `/?panel=processing` opens the Processing list (a closed app opens the URL itself: [linkedNodeProvider]).
 void openPushLink(WidgetRef ref, Uri url) {
+  if (url.queryParameters['panel'] == 'processing') ref.read(processingLinkProvider.notifier).set(true);
   final node = url.queryParameters['n'];
   if (node != null && node.isNotEmpty) ref.read(selectionProvider.notifier).nodes([node]);
 }

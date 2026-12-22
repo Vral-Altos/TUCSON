@@ -1,4 +1,6 @@
 import 'analysis.dart';
+import 'audit.dart';
+import 'cascade.dart';
 import 'changes.dart';
 import 'models.dart';
 import 'processing.dart';
@@ -195,7 +197,10 @@ class PlanEdits {
     for (final l in data.links.values) {
       if (l.from != dropId && l.to != dropId) continue;
       final moved = l.copyWith(from: l.from == dropId ? keepId : l.from, to: l.to == dropId ? keepId : l.to);
+      final from = data.nodes[moved.from]?.kind, to = data.nodes[moved.to]?.kind;
       final extra = moved.from == moved.to || (moved.to == keepId && l.kind == LinkKind.breakdown && hasParent) ||
+          // An Event stood under it, or hung where its other half may not.
+          (l.kind == LinkKind.breakdown && from != null && to != null && !Cascade.fits(from, to)) ||
           !ends.add((moved.from, moved.to, moved.kind));
       links.add(_link(l, extra ? null : moved));
     }
@@ -224,10 +229,110 @@ class PlanEdits {
   Change remember(PlanAnswer answer) {
     final before = data.answers[answer.key];
     return Change('Remember', [
-      if (before?.answer != answer.answer)
+      if (before?.answer != answer.answer || before?.at == null || _clock().difference(before!.at!) > const Duration(hours: 1))
         DocWrite(PlanCollections.answers, answer.id, before: before?.toFields(), after: answer.copyWith(at: _clock()).toFields()),
     ]);
   }
+
+  DocWrite _newLink(String from, String to, LinkKind kind) =>
+      _link(null, PlanLink(id: newId(PlanCollections.links), from: from, to: to, kind: kind, createdAt: _clock()));
+
+  /// Hangs [ids] from [parentId] in the breakdown instead of what they hang
+  /// from now. A Session that serves several Tasks keeps those.
+  Change setParent(Set<String> ids, String parentId, {String label = 'Set parent'}) => Change.join(label, [
+    Change(label, [
+      for (final id in ids)
+        if (data.nodes[id] case final n? when id != parentId) ..._parent(n, n.kind, parentId),
+    ]),
+    _settled(ids, 'Under "${data.nodes[parentId]?.title}"'),
+  ]);
+
+  List<DocWrite> _parent(PlanNode n, NodeKind kind, String parentId) {
+    final out = <DocWrite>[];
+    var there = false;
+    for (final l in data.links.values) {
+      if (l.to != n.id) continue;
+      if (l.from == parentId) {
+        there = true;
+        if (l.kind != LinkKind.breakdown) out.add(_link(l, l.copyWith(kind: LinkKind.breakdown)));
+      } else if (l.kind == LinkKind.breakdown) {
+        final from = data.nodes[l.from]?.kind;
+        if (kind != NodeKind.session || from == null || !Cascade.fits(from, kind)) out.add(_link(l, null));
+      }
+    }
+    if (!there) out.add(_newLink(parentId, n.id, LinkKind.breakdown));
+    return out;
+  }
+
+  /// Makes [ids] a [kind] (an Event a Task or Session, keeping its time and
+  /// Google event), under [parentId] when given. Breakdown links the new kind
+  /// may not have go.
+  Change convert(Set<String> ids, NodeKind kind, {String? parentId}) {
+    final label = 'Make it a ${kind.label}';
+    final nodes = [for (final id in ids) if (data.nodes[id] case final n? when id != parentId) n];
+    return Change.join(label, [
+      Change(label, [
+        for (final n in nodes)
+          if (n.kind != kind) _node(n, n.copyWith(kind: kind, endAt: kind.isPoint ? null : n.endAt)),
+        for (final n in nodes)
+          for (final l in data.links.values)
+            if (l.kind == LinkKind.breakdown && (l.from == n.id || l.to == n.id))
+              if (!_fits(l, ids, kind)) _link(l, null),
+        for (final n in nodes)
+          if (parentId != null) ..._parent(n, kind, parentId),
+      ]),
+      _settled(ids, 'Made a ${kind.label}'),
+    ]);
+  }
+
+  bool _fits(PlanLink l, Set<String> ids, NodeKind kind) {
+    final from = ids.contains(l.from) ? kind : data.nodes[l.from]?.kind, to = ids.contains(l.to) ? kind : data.nodes[l.to]?.kind;
+    return from == null || to == null || Cascade.fits(from, to);
+  }
+
+  /// Takes the breakdown links between [ids] and what they hang from away.
+  Change standAlone(Set<String> ids) => Change('Out of the breakdown', [
+    for (final l in data.links.values)
+      if (l.kind == LinkKind.breakdown && ids.contains(l.to)) _link(l, null),
+  ]);
+
+  /// What is asked about [ids] on the Processing list is answered.
+  Change _settled(Set<String> ids, String answer) => Change('Processed', [
+    for (final id in ids)
+      if (data.processing[id] case final i? when i.doneAt == null && i.reason != ProcessingReason.unscheduled)
+        _processing(i, i.copyWith(doneAt: _clock(), answer: answer)),
+  ]);
+
+  /// Off the Processing list: he dealt with [entry], or it is fine as it is.
+  /// What the audit found is remembered, so it is not asked again.
+  Change settle(ProcessingEntry entry, {String answer = 'Done'}) => Change.join('Processed', [
+    if (entry.finding != null)
+      for (final id in entry.nodeIds) remember(PlanAnswer(key: PlanProcessing.fineKey(entry.finding!.reason, id), answer: answer)),
+    if (entry.item != null) updateProcessing([entry.item!.copyWith(doneAt: _clock(), answer: answer)]),
+  ]);
+
+  /// Off the Processing list until [until].
+  Change snooze(ProcessingEntry entry, DateTime until) => _mark(entry, 'Snooze', (i) => i.copyWith(snoozedUntil: until));
+
+  /// TUCSON asked about [entry] now.
+  Change asked(ProcessingEntry entry) => _mark(entry, 'Asked', (i) => i.copyWith(askedAt: _clock()));
+
+  Change _mark(ProcessingEntry entry, String label, ProcessingItem Function(ProcessingItem) f) => Change(label, [
+    for (final id in entry.nodeIds)
+      if (data.nodes[id] != null)
+        _processing(data.processing[id], f(entry.item?.nodeId == id
+            ? entry.item!
+            // What the audit found: kept only for the answer.
+            : ProcessingItem(nodeId: id, reason: entry.reason, detail: entry.detail, by: 'audit', createdAt: _clock()))),
+  ]);
+
+  /// It really is an event: remembered for its series, or its name.
+  Change isEvent(ProcessingEntry entry) => Change.join('It is an event', [
+    for (final id in entry.nodeIds.take(1))
+      if (data.nodes[id] case final n?) remember(PlanAnswer(key: entry.finding?.answerKey ?? PlanAudit.eventKey(n), answer: 'It really is an event')),
+    if (entry.reason == ProcessingReason.wrongLevel) standAlone(entry.nodeIds.toSet()),
+    if (entry.item != null && entry.item!.doneAt == null) settle(entry, answer: 'It really is an event'),
+  ]);
 
   /// Puts [ids] on the Processing list (again).
   Change process(Set<String> ids, {ProcessingReason reason = ProcessingReason.added, String detail = '', ProcessingSuggestion? suggestion, String by = 'operator'}) =>
@@ -344,7 +449,7 @@ class PlanEdits {
       if (data.links[id] != null) _link(data.links[id], null),
   ]);
 
-  /// Copies nodes (and the links among them) onto [canvasId], offset by
+  /// Copies nodes (the links among them, and what they hang from) onto [canvasId], offset by
   /// ([dx], [dy]) from their placements there. Returns the new ids.
   (Change, Set<String>) duplicate(Set<String> ids, String canvasId, {double dx = 32, double dy = 32}) {
     final now = _clock();
@@ -369,6 +474,9 @@ class PlanEdits {
     for (final l in data.links.values) {
       if (map.containsKey(l.from) && map.containsKey(l.to)) {
         writes.add(_link(null, l.copyWith(id: newId(PlanCollections.links), from: map[l.from]!, to: map[l.to]!, createdAt: now)));
+      } else if (map.containsKey(l.to) && l.kind == LinkKind.breakdown && data.nodes[l.from] != null && Cascade.fits(data.nodes[l.from]!.kind, data.nodes[l.to]!.kind)) {
+        // The copy belongs where the original does.
+        writes.add(_link(null, l.copyWith(id: newId(PlanCollections.links), to: map[l.to]!, createdAt: now)));
       }
     }
     return (Change('Duplicate', writes), map.values.toSet());

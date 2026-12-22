@@ -159,6 +159,33 @@ abstract final class SessionPlanner {
     return midnight(s) && midnight(e) && e.difference(s).inHours % 24 == 0;
   }
 
+  static bool _isShift(PlanNode n, ContextBlocks cfg) =>
+      n.isCalendarEvent && n.title.trim().toLowerCase().startsWith(cfg.shiftTitlePrefix.toLowerCase()) &&
+      (cfg.shiftCalendarId == null || n.calendarId == cfg.shiftCalendarId);
+
+  /// Every local day a shift covers.
+  static Iterable<String> _shiftDays(PlanNode n, Duration offset) sync* {
+    final end = (n.endAt ?? n.startAt!.add(const Duration(hours: 24))).toUtc().add(offset);
+    for (var d = n.startAt!.toUtc().add(offset); d.isBefore(end); d = d.add(const Duration(days: 1))) {
+      yield _date(d);
+    }
+  }
+
+  static String _dayType(Set<String> shiftDays, DateTime wallDay) {
+    if (shiftDays.contains(_date(wallDay))) return 'shift';
+    return shiftDays.contains(_date(wallDay.subtract(const Duration(days: 1)))) ? 'off1' : 'off2';
+  }
+
+  /// The energy tier of the context block [at] is in (null: none).
+  static int? tierAt(PlanData data, ContextBlocks cfg, DateTime at) {
+    final shifts = {
+      for (final n in data.nodes.values)
+        if (n.startAt != null && n.status != NodeStatus.dropped && _isShift(n, cfg)) ..._shiftDays(n, cfg.offset),
+    };
+    final wall = at.toUtc().add(cfg.offset), minutes = wall.hour * 60 + wall.minute, day = _dayType(shifts, wall);
+    return cfg.blocks.where((b) => b.days.contains(day) && b.start <= minutes && minutes < b.end).firstOrNull?.tier;
+  }
+
   /// A Session with a time is on the calendar already, however it got there.
   static SessionPlan plan(
     PlanData data,
@@ -182,25 +209,15 @@ abstract final class SessionPlanner {
       if (n.startAt == null || n.status == NodeStatus.dropped) continue;
       // Scheduled work and Events take up time, in Google Calendar or not.
       if (!n.isFromCalendar && (n.endAt == null || !n.kind.canHoldEvent)) continue;
-      final isShift = n.isCalendarEvent && n.title.trim().toLowerCase().startsWith(cfg.shiftTitlePrefix.toLowerCase()) &&
-          (cfg.shiftCalendarId == null || n.calendarId == cfg.shiftCalendarId);
-      if (isShift) {
-        // Every local day the shift covers.
-        final end = n.endAt ?? n.startAt!.add(const Duration(hours: 24));
-        for (var d = wall(n.startAt!); d.isBefore(wall(end)); d = d.add(const Duration(days: 1))) {
-          shiftDays.add(_date(d));
-        }
+      if (_isShift(n, cfg)) {
+        shiftDays.addAll(_shiftDays(n, offset));
         continue;
       }
       if (_allDay(n, offset)) continue; // holidays, reminders: not busy
       busy.add((n.startAt!.toUtc().subtract(buffer), (n.endAt ?? n.startAt!.add(const Duration(minutes: 30))).toUtc().add(buffer)));
     }
 
-    String dayType(DateTime wallDay) {
-      final d = _date(wallDay);
-      if (shiftDays.contains(d)) return 'shift';
-      return shiftDays.contains(_date(wallDay.subtract(const Duration(days: 1)))) ? 'off1' : 'off2';
-    }
+    String dayType(DateTime wallDay) => _dayType(shiftDays, wallDay);
 
     // Sessions in Standing Order order, each with its list (for sequence).
     final uso = Uso.of(data, now: now, horizon: to.difference(now).isNegative ? Duration.zero : to.difference(now));

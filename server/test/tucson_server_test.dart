@@ -324,7 +324,7 @@ void main() {
         db.set('$collection/$id', fields);
 
     setUp(() async {
-      for (final c in [PlanCollections.nodes, PlanCollections.links, PlanCollections.canvases, PlanCollections.placements]) {
+      for (final c in [PlanCollections.nodes, PlanCollections.links, PlanCollections.canvases, PlanCollections.placements, PlanCollections.processing, PlanCollections.answers]) {
         for (final d in await db.list(c)) {
           await db.delete(d.path);
         }
@@ -443,8 +443,10 @@ void main() {
       final node = (await db.get('${PlanCollections.nodes}/$nodeId'))!.data;
       expect((node['kind'], node['priority'], node['notes'], node['title']), ('subtask', 3, 'compare two quotes', 'Get travel insurance'));
 
-      final l = await ok('plan_create_link', {'from': 'g', 'to': nodeId, 'kind': 'breakdown'});
-      await ok('plan_update_link', {'id': l['linkId'], 'kind': 'dependency'});
+      // A goal does not break down into a subtask.
+      expect((await fails('plan_create_link', {'from': 'g', 'to': nodeId, 'kind': 'breakdown'}))['error'], 'A Subtask goes under a Task, not under a Goal.');
+      final l = await ok('plan_create_link', {'from': 'g', 'to': nodeId, 'kind': 'dependency'});
+      await fails('plan_update_link', {'id': l['linkId'], 'kind': 'breakdown'});
       expect((await db.get('${PlanCollections.links}/${l['linkId']}'))!.data['kind'], 'dependency');
       await fails('plan_create_link', {'from': 'g', 'to': nodeId}); // already linked
       await ok('plan_update_link', {'id': 'b1', 'outcome': 'taken'});
@@ -475,7 +477,7 @@ void main() {
       expect(await db.get('${PlanCollections.links}/d1'), isNull);
 
       final log = (await ok('plan_changes', {'limit': 50}))['list'] as List;
-      expect(log.length, 14);
+      expect(log.length, 13);
       expect(log.last['summary'], 'Added task "Get travel insurance"');
       expect(log.last['reason'], 'needed before flying');
       await fails('plan_create_node', {'title': 'x', 'kind': 'epic'});
@@ -484,7 +486,7 @@ void main() {
     });
 
     test('reverting an edit restores it exactly; edits made since block it unless forced', () async {
-      final made = await ok('plan_create_node', {'title': 'Sell the car', 'parentId': 'g'});
+      final made = await ok('plan_create_node', {'title': 'Sell the car', 'area': 'personal'});
       final id = made['nodeId'] as String;
       final del = await ok('plan_delete_nodes', {'ids': ['pack']});
       final r = await ok('plan_revert', {'changeId': del['changeId']});
@@ -650,6 +652,58 @@ void main() {
       final list = ((await db.get(CalendarMirror.statusPath))!.data['calendarList'] as List).cast<Map>();
       expect(list.map((c) => (c['id'], c['primary'], c['writable'])).toSet(), {('primary', true, true), ('work', false, true)});
       expect(list.first['color'], startsWith('#'));
+    });
+
+    test('the cascade: what TUCSON adds hangs from its level above; an Event becomes work in place', () async {
+      expect((await fails('plan_create_node', {'title': 'Pack boxes'}))['error'],
+          allOf(contains('A Task goes under a Milestone or a Feature'), contains('area'), contains('make it first')));
+      final p = await ok('plan_create_node', {'kind': 'project', 'title': 'Flat', 'parentId': 'g'});
+      final m = await ok('plan_create_node', {'kind': 'milestone', 'title': 'Moved in', 'parentId': p['nodeId']});
+      expect((await fails('plan_create_node', {'title': 'Pack boxes'}))['error'], contains('milestone "Moved in" (${m['nodeId']})'));
+      await fails('plan_create_node', {'title': 'Pack boxes', 'parentId': p['nodeId']}); // straight under a project
+      final t = await ok('plan_create_node', {'title': 'Pack boxes', 'parentId': m['nodeId']});
+      await ok('plan_create_node', {'title': 'If refused, appeal', 'parentId': 'visa'}); // a decision leads to it
+      await ok('plan_create_node', {'title': 'Water plants', 'recurrence': 'daily'});
+
+      // A weekly event that is work: this one, and the ones still to come.
+      final now = DateTime.now().toUtc();
+      Map<String, dynamic> weekly(int h) => apis.addEvent('Boxes', now.add(Duration(hours: h)).toIso8601String(), now.add(Duration(hours: h + 1)).toIso8601String())
+        ..['recurringEventId'] = 'boxes';
+      String id(Map e) => calendarNodeId('primary', e['id'] as String);
+      final one = weekly(5);
+      await ok('calendar_sync');
+      await fails('plan_update_node', {'id': id(one), 'kind': 'session', 'parentId': m['nodeId']}); // a Session under a Milestone
+      await ok('plan_update_node', {'id': id(one), 'kind': 'session', 'parentId': t['nodeId']});
+      final two = weekly(5 + 168);
+      await ok('calendar_sync');
+      for (final e in [one, two]) {
+        final n = (await db.get('${PlanCollections.nodes}/${id(e)}'))!.data;
+        expect((n['kind'], n['eventId']), ('session', e['id']));
+        final up = [for (final l in await db.list(PlanCollections.links)) if (l.data['to'] == id(e)) (l.data['from'], l.data['kind'])];
+        expect(up, [(t['nodeId'], 'breakdown')]);
+      }
+      expect((await ok('calendar_sync'))['created'], 0);
+    });
+
+    test('Processing: the audit and TUCSON\'s questions in one list; an answer is not asked again', () async {
+      final first = await ok('processing_list');
+      List<Map> entries(Map r) => (r['entries'] as List).cast<Map>();
+      Iterable<(Object?, Object?)> brief(Map r) => entries(r).map((e) => (e['reason'], ((e['nodes'] as List).first as Map)['id']));
+      expect(brief(first).toSet(), {('noParent', 'pack'), ('noParent', 'late'), ('wrongLevel', 'visa')});
+
+      await fails('processing_add', {'nodeIds': ['late'], 'reason': 'nope'});
+      await fails('processing_add', {'nodeIds': ['late'], 'suggestion': {'action': 'explode', 'text': 'x'}});
+      await ok('processing_add', {'nodeIds': ['late'], 'reason': 'doesNotAddUp', 'detail': 'due before the visa', 'suggestion': {'action': 'breakdown', 'text': 'Split it'}, 'why': 'late'});
+      final item = (await db.get('${PlanCollections.processing}/late'))!.data;
+      expect((item['by'], item['detail'], (item['suggestion'] as Map)['action']), ('tucson', 'due before the visa', 'breakdown'));
+
+      await ok('processing_answer', {'nodeIds': ['pack'], 'answer': 'done', 'note': 'It stands alone'});
+      await ok('processing_answer', {'nodeIds': ['visa'], 'answer': 'snooze', 'until': DateTime.now().add(const Duration(days: 2)).toUtc().toIso8601String()});
+      final l = await ok('processing_list', {'snoozed': true});
+      expect(brief(l).map((e) => e.$2), isNot(anyOf(contains('pack'), contains('visa'))));
+      expect(((l['snoozed'] as List).single as Map)['id'], 'visa');
+      expect((await fails('processing_add', {'nodeIds': ['pack'], 'reason': 'noParent'}))['error'], contains('It stands alone'));
+      await fails('processing_answer', {'nodeIds': ['pack'], 'answer': 'done'}); // not on it
     });
 
     test('reconcile: pairs become one, the second Google event goes; doubts are asked once; both undo; guests are never touched', () async {

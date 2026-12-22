@@ -186,6 +186,17 @@ class CalendarMirror {
       final had = series[n.seriesId!];
       if (had == null || (n.updatedAt ?? DateTime(0)).isAfter(had.updatedAt ?? DateTime(0))) series[n.seriesId!] = n;
     }
+    // A series he made work (Tasks, Sessions) stays that in what is still to
+    // come into range, under the same parent.
+    final workSeries = <String, PlanNode>{};
+    for (final n in existing.values) {
+      if (n.seriesId == null || n.kind == NodeKind.event || n.status == NodeStatus.dropped) continue;
+      final had = workSeries[n.seriesId!];
+      if (had == null || (n.startAt ?? DateTime(0)).isAfter(had.startAt ?? DateTime(0))) workSeries[n.seriesId!] = n;
+    }
+    final parentLinks = workSeries.isEmpty ? const <PlanLink>[] : [
+      for (final d in await db.query(PlanCollections.links, where: {'kind': LinkKind.breakdown.name})) PlanLink.fromFields(d.id, d.data),
+    ];
     final writes = <Map<String, Object?>>[];
     Map<String, Object?> when(String id, Map<String, Object?> write) => {
       ...write,
@@ -211,9 +222,11 @@ class CalendarMirror {
       final old = existing[id];
       if (old == null) {
         final fromSeries = series[j['recurringEventId']]?.reminders?.where((r) => !r.isAbsolute).toList();
+        final like = workSeries[j['recurringEventId']];
         final doc = {
           ...fields,
-          'kind': NodeKind.event.name,
+          'model': PlanNode.model,
+          'kind': (like?.kind ?? NodeKind.event).name,
           'notes': '',
           'status': NodeStatus.planned.name,
           'priority': 0,
@@ -227,6 +240,11 @@ class CalendarMirror {
           ReminderSettings.remindAtField: settings.remindAt(PlanNode.fromFields(id, doc), now),
         }));
         created++;
+        for (final l in parentLinks) {
+          if (l.to != like?.id) continue;
+          writes.add(db.updateWrite('${PlanCollections.links}/series_${l.from}_$id',
+              PlanLink(id: '', from: l.from, to: id, kind: LinkKind.breakdown, createdAt: now, updatedAt: now).toFields()));
+        }
         if (forOther[id] case final n?) {
           writes.add(db.updateWrite('${PlanCollections.processing}/$id', _madeFor(id, n, now).toFields()));
         }

@@ -5,6 +5,7 @@ import 'package:plan_core/plan_core.dart';
 
 import '../../data/platform/browser.dart';
 import '../../data/providers.dart';
+import '../actions.dart';
 import '../format.dart';
 import '../reminders.dart';
 import '../theme.dart';
@@ -189,7 +190,7 @@ class _NodePanel extends ConsumerWidget {
       if (fromCalendar) {
         history.applyFrom(() => ref.read(eventEditsProvider).update(node, n, label: label));
       } else {
-        history.apply(ref.read(editsProvider).updateNodes([n], label: label));
+        history.apply(ref.read(eventEditsProvider).rescheduled(ref.read(editsProvider).updateNodes([n], label: label)));
       }
     }
 
@@ -274,7 +275,7 @@ class _NodePanel extends ConsumerWidget {
           value: node.startAt,
           readOnly: readOnly,
           now: now,
-          onClear: fromCalendar ? null : () => save(node.copyWith(startAt: null, endAt: null), 'Unschedule'),
+          onClear: () => unscheduleNodes(context, ref, {node.id}),
           onCommit: (text) {
             final w = parseWhen(text, now: now, day: node.startAt ?? now);
             if (w == null) return;

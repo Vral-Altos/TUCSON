@@ -152,7 +152,21 @@ the selection; ⌘-drag draws a time block (a task); panning stays on scroll,
 trackpad and Space-drag. Flow canvases are unchanged (a drag selects).
 Dragging a bar moves it in time
 (snapped to a step that follows the zoom; ⌘ for free); its edges resize it;
-⌘ while dragging an untimed card drops it onto the timescale.
+⌘ while dragging an untimed card drops it onto the timescale. While something
+is made, moved or resized (mouse or touch, either orientation), its exact start
+and end stand in the timescale at its edges, live; the day too when it changes.
+
+**Unschedule** (**U**, right-click, the inspector's × by *When*, the phone
+sheet; several at once): a calendar event leaves Google Calendar (of a
+recurring one, this event only), the times go, and the object waits on the
+**Processing** list with its links and notes. One undo step. What can't go is
+kept and named: read-only calendars, events someone else organises. An
+unscheduled Event given a time returns to its calendar.
+
+**Processing** (**Q**, status bar; the tray on a phone): what still needs a
+time, breaking down or a decision, with the reason. **Q** with something
+selected (or right-click → *To Processing*) puts it there; ✓ takes it off
+(`tucson_plan_processing/{node id}`).
 
 **Resize** by the grips of a hovered or selected node: a card's corners and
 edges set its size on that canvas (8 px steps, ⌘ for free; a taller card

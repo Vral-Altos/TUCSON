@@ -15,6 +15,85 @@ PlanData plan(List<PlanNode> nodes, List<PlanLink> links) => PlanData(
 void main() {
   final now = DateTime(2026, 11, 18, 10); // a Wednesday
 
+  group('Processing', () {
+    final s = n('s', NodeKind.session, start: now, end: now.add(const Duration(hours: 1))).copyWith(scheduledEventId: 'ev', notes: 'keep');
+    final ev = n('ev', NodeKind.event, start: now, end: now.add(const Duration(hours: 1)))
+        .copyWith(source: NodeSources.calendar, calendarId: 'work', eventId: 'e');
+    PlanData data() => PlanData(
+      nodes: {'s': s, 'ev': ev, 'u': n('u', NodeKind.task)},
+      links: {'gl': l('gl', 's', 'ev', LinkKind.breakdown), 'd': l('d', 'u', 's', LinkKind.dependency)},
+      canvases: const {
+        'f': PlanCanvas(id: 'f', name: 'Plan', kind: CanvasKind.flow),
+        't': PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale),
+      },
+      placements: const {
+        'f__s': Placement(canvasId: 'f', nodeId: 's', x: 1, y: 1),
+        't__s': Placement(canvasId: 't', nodeId: 's', x: 1, y: 1),
+      },
+    );
+    PlanData after(PlanData d, Change c) {
+      final m = {
+        for (final x in d.nodes.values) '${PlanCollections.nodes}/${x.id}': x.toFields(),
+        for (final x in d.links.values) '${PlanCollections.links}/${x.id}': x.toFields(),
+        for (final x in d.placements.values) '${PlanCollections.placements}/${x.id}': x.toFields(),
+        for (final x in d.processing.values) '${PlanCollections.processing}/${x.nodeId}': x.toFields(),
+      };
+      for (final w in c.writes) {
+        w.after == null ? m.remove(w.path) : m[w.path] = w.after!;
+      }
+      Map<String, T> of<T>(String c, T Function(String, Map<String, Object?>) f) => {
+        for (final e in m.entries)
+          if (e.key.startsWith('$c/')) e.key.substring(c.length + 1): f(e.key.substring(c.length + 1), e.value),
+      };
+      return PlanData(
+        nodes: of(PlanCollections.nodes, PlanNode.fromFields),
+        links: of(PlanCollections.links, PlanLink.fromFields),
+        canvases: d.canvases,
+        placements: of(PlanCollections.placements, (_, f) => Placement.fromFields(f)),
+        processing: of(PlanCollections.processing, ProcessingItem.fromFields),
+      );
+    }
+
+    test('unschedule: the times go, the object stays with its notes, links and Flow card; its Google event is named', () {
+      final d = data();
+      final edits = PlanEdits(d, (_) => 'id', clock: () => now);
+      expect(edits.scheduledEvents({'s', 'u'}).map((x) => x.id), ['ev']);
+      final c = edits.unschedule({'s', 'u'});
+      final a = after(d, c);
+      final node = a.nodes['s']!;
+      expect((node.isTimed, node.scheduledEventId, node.calendarId, node.notes), (false, null, 'work', 'keep'));
+      expect(a.nodes.keys, {'s', 'u'}); // the Session's own Event node went
+      expect(a.links.keys, {'d'});
+      expect(a.placements.keys, {'f__s'});
+      expect(a.openProcessing(now).map((i) => (i.nodeId, i.reason)), [('s', ProcessingReason.unscheduled)]);
+      expect(after(a, c.inverse).nodes['s']!.copyWith(updatedAt: null), s);
+      expect(after(a, c.inverse).processing, isEmpty);
+    });
+
+    test('an item closes when its node has a time again, is done, snoozed, or closed; deleting the node takes it along', () {
+      final d = data();
+      final a = after(d, PlanEdits(d, (_) => 'id', clock: () => now).unschedule({'s'}));
+      final edits = PlanEdits(a, (_) => 'id', clock: () => now);
+      expect(after(a, edits.updateNodes([a.nodes['s']!.copyWith(startAt: now)])).openProcessing(now), isEmpty);
+      final item = a.processing['s']!;
+      expect(after(a, edits.updateProcessing([item.copyWith(doneAt: now)])).openProcessing(now), isEmpty);
+      final snoozed = after(a, edits.updateProcessing([item.copyWith(snoozedUntil: now.add(const Duration(days: 1)))]));
+      expect(snoozed.openProcessing(now), isEmpty);
+      expect(snoozed.openProcessing(now.add(const Duration(days: 2))), hasLength(1));
+      expect(after(a, edits.deleteNodes({'s'})).processing, isEmpty);
+      expect(after(a, edits.process({'u'}, detail: 'break it down')).openProcessing(now), hasLength(2));
+    });
+
+    test('round-trip, and unknown reasons are read', () {
+      final i = ProcessingItem(
+        nodeId: 'a', reason: ProcessingReason.noParent, detail: 'why', by: 'tucson', createdAt: now,
+        suggestion: const ProcessingSuggestion(action: 'parent', text: 'Under x', params: {'parentId': 'x'}),
+      );
+      expect(ProcessingItem.fromFields('a', i.toFields()), i);
+      expect(ProcessingItem.fromFields('a', {'reason': 'later'}).reason, ProcessingReason.added);
+    });
+  });
+
   group('models', () {
     test('round-trip through plain fields', () {
       final node = n('a', NodeKind.milestone, start: now, due: now, priority: 2).copyWith(notes: 'x');

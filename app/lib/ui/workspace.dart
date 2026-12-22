@@ -7,6 +7,7 @@ import '../data/platform/browser.dart';
 import '../data/providers.dart';
 import 'app.dart';
 import 'canvas/painters.dart';
+import 'actions.dart';
 import 'canvas/plan_canvas.dart';
 import 'format.dart';
 import 'overlays/chat.dart';
@@ -14,6 +15,7 @@ import 'overlays/chrome.dart';
 import 'overlays/floating.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
+import 'overlays/processing.dart';
 import 'overlays/uso.dart';
 import 'notifications.dart';
 import 'phone/event_sheet.dart';
@@ -161,6 +163,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       ref.read(usoOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
     }
+    if (e.character == 'q' || e.character == 'Q') {
+      ref.read(processingOpenProvider.notifier).toggle();
+      return KeyEventResult.handled;
+    }
     if (e.character == 'i' || e.character == 'I') {
       ref.read(inspectorOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
@@ -190,6 +196,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand('Next actions', Icons.bolt_rounded, () => setState(() => _palette = PaletteMode.next), shortcut: '⌘J'),
       PaletteCommand('Chat with TUCSON', Icons.forum_outlined, _openChat, shortcut: 'C'),
       PaletteCommand('Standing Order', Icons.format_list_numbered_rounded, () => ref.read(usoOpenProvider.notifier).toggle(), shortcut: 'O'),
+      PaletteCommand('Processing list', Icons.inbox_outlined, () => ref.read(processingOpenProvider.notifier).toggle(), shortcut: 'Q'),
       PaletteCommand("TUCSON's changes", Icons.auto_awesome_rounded, () => setState(() => _palette = PaletteMode.tucson)),
       PaletteCommand('New node here', Icons.add_rounded, () => _canvas?.quickCreate(), shortcut: 'N'),
       PaletteCommand('New Flow canvas', Icons.account_tree_outlined, () => _newCanvas(CanvasKind.flow)),
@@ -200,7 +207,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand(ref.read(splitProvider) == null ? 'Split view: two canvases' : 'Close the split', Icons.vertical_split_outlined, _toggleSplit, shortcut: '⌘\\'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
-      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'chat', 'inspector', 'palette'])),
+      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'processing', 'chat', 'inspector', 'palette'])),
       if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
     ];
   }
@@ -257,6 +264,9 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       final inspectorOpen = ref.watch(inspectorOpenProvider) && !ref.watch(editingProvider);
       final chatOpen = ref.watch(chatOpenProvider);
       final usoOpen = ref.watch(usoOpenProvider);
+      final processingOpen = ref.watch(processingOpenProvider);
+      // Beside a vertical timescale's hours, not over them.
+      final left = canvas.kind == CanvasKind.timescale && canvas.vertical ? VaTimeAxis.gutterWidth + 10 : 12.0;
       const chatWidth = 400.0;
       final top = canvas.kind == CanvasKind.timescale ? RulerPainter.height + 10 : 12.0;
       return Scaffold(
@@ -279,6 +289,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     onChat: chatOpen ? _closeChat : _openChat,
                     chatOpen: chatOpen,
                     onUso: () => ref.read(usoOpenProvider.notifier).toggle(),
+                    onProcessing: () => ref.read(processingOpenProvider.notifier).toggle(),
                     onSplit: _toggleSplit,
                     split: split != null,
                   ),
@@ -290,10 +301,22 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                 Positioned.fill(
                   child: FloatingPanel(
                     id: 'uso',
-                    dock: (w, p) => Offset(12, top),
+                    dock: (w, p) => Offset(left, top),
                     child: UsoPanel(
                       onFocusNode: _focusNode,
                       onClose: () => ref.read(usoOpenProvider.notifier).set(false),
+                      maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
+                    ),
+                  ),
+                ),
+              if (processingOpen)
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'processing',
+                    dock: (w, p) => Offset(left + (usoOpen ? 350 : 0), top),
+                    child: ProcessingPanel(
+                      onFocusNode: _focusNode,
+                      onClose: () => ref.read(processingOpenProvider.notifier).set(false),
                       maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
                     ),
                   ),
@@ -549,9 +572,31 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
         controller: scroll,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
-          child: Inspector(onFocusNode: (_) {}, readOnly: true, width: double.infinity),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _PhoneNodeActions(onDone: () => Navigator.of(context).pop()),
+            Inspector(onFocusNode: (_) {}, readOnly: true, width: double.infinity),
+          ]),
         ),
       ),
+    ),
+  );
+
+  /// The Processing list; a row opens its node.
+  void _processing(BuildContext context) => showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: VaColors.panel,
+    builder: (sheet) => SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+          child: Text('Processing', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text)),
+        ),
+        ProcessingList(onFocusNode: (id) {
+          Navigator.of(sheet).pop();
+          _tap(context, id);
+        }),
+      ]),
     ),
   );
 
@@ -643,6 +688,16 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                     label: const Text('Next'),
                   ),
                   IconButton(
+                    key: const ValueKey('phone-processing'),
+                    tooltip: 'Processing',
+                    onPressed: () => _processing(context),
+                    icon: Badge.count(
+                      count: ref.watch(openProcessingProvider).length,
+                      isLabelVisible: ref.watch(openProcessingProvider).isNotEmpty,
+                      child: Icon(Icons.inbox_outlined, size: 20, color: VaColors.muted),
+                    ),
+                  ),
+                  IconButton(
                     key: const ValueKey('phone-settings'),
                     tooltip: 'Notifications',
                     onPressed: () => showTucsonSettings(context),
@@ -681,6 +736,41 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What a phone can do with the selected node (the rest is read-only there).
+class _PhoneNodeActions extends ConsumerWidget {
+  const _PhoneNodeActions({required this.onDone});
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = ref.watch(selectionProvider).singleNode;
+    final n = ref.watch(planProvider).nodes[id];
+    if (n == null || n.status.isClosed) return const SizedBox.shrink();
+    final listed = ref.watch(openProcessingProvider).any((i) => i.nodeId == id);
+    if (!n.isTimed && listed) return const SizedBox.shrink();
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Material(
+        color: VaColors.panel,
+        borderRadius: BorderRadius.circular(10),
+        child: TextButton.icon(
+          key: ValueKey(n.isTimed ? 'phone-unschedule' : 'phone-process'),
+          onPressed: () {
+            if (n.isTimed) {
+              unscheduleNodes(context, ref, {n.id});
+            } else {
+              ref.read(historyProvider.notifier).apply(ref.read(editsProvider).process({n.id}));
+            }
+            onDone();
+          },
+          icon: Icon(n.isTimed ? Icons.event_busy_outlined : Icons.inbox_outlined, size: 18),
+          label: Text(n.isTimed ? 'Unschedule' : 'To Processing'),
         ),
       ),
     );

@@ -12,6 +12,7 @@ import '../../data/plan_repository.dart';
 import '../../data/platform/browser.dart';
 import '../../data/prefs.dart';
 import '../../data/providers.dart';
+import '../actions.dart';
 import '../format.dart';
 import '../phone/phone_edit.dart';
 import '../theme.dart';
@@ -65,7 +66,10 @@ sealed class _Drag {}
 class _PanDrag extends _Drag {}
 
 class _MoveDrag extends _Drag {
-  _MoveDrag(this.startWorld, this.ids, this.boxes);
+  _MoveDrag(this.startWorld, this.ids, this.boxes, this.grabbed);
+
+  /// The node under the pointer (its times show in the ruler).
+  final String grabbed;
   final Offset startWorld;
   final Set<String> ids;
 
@@ -144,7 +148,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   late CanvasView view;
   final layout = ValueNotifier(CanvasLayout.empty);
   final interaction = ValueNotifier(const InteractionState());
-  final rulerHighlight = ValueNotifier<(DateTime, DateTime?)?>(null);
+  final rulerMark = ValueNotifier<RulerMark?>(null);
   final selectedNodes = ValueNotifier<Set<String>>(const {});
   final focus = FocusNode(debugLabel: 'canvas');
 
@@ -400,6 +404,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   /// Phone: pans so the open Event sits in view above the sheet.
   void revealPhoneTarget(double bottomInset) {
+    if (_sheetInset != bottomInset) setState(() => _sheetInset = bottomInset);
     final w = phoneTarget();
     if (w == null) return;
     final r = view.rectToScreen(w);
@@ -763,20 +768,13 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _apply(ref.read(editsProvider).updateNodes(nodes, label: 'Priority'));
   }
 
-  void _unschedule(Set<String> ids) {
-    final edits = ref.read(editsProvider);
-    final nodes = <PlanNode>[];
-    final placements = <Placement>[];
-    for (final id in ids) {
-      final n = _data.nodes[id];
-      if (n == null || !n.isTimed || n.isFromCalendar) continue;
-      nodes.add(n.copyWith(startAt: null, endAt: null));
-      final b = layout.value.boxes[id];
-      if (isTimescale && b != null) {
-        placements.add(Placement(canvasId: widget.canvas.id, nodeId: id, x: n.startAt!.millisecondsSinceEpoch.toDouble(), y: b.rect.top));
-      }
-    }
-    _apply(edits.move(placements: placements, nodes: nodes, label: 'Unschedule'));
+  /// Off the schedule and onto the Processing list, whatever the kind;
+  /// Google events go too (⌘Z brings everything back).
+  void _unschedule(Set<String> ids) => unscheduleNodes(context, ref, ids);
+
+  void _process(Set<String> ids) {
+    _apply(ref.read(editsProvider).process(ids));
+    _tell(ids.length == 1 ? 'In Processing' : '${ids.length} in Processing');
   }
 
   void _deleteSelection() {
@@ -980,7 +978,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       if (ids.contains(hit.id)) {
         // ⌘ may be held through a drag (free move; a recurring event's own
         // instance only), so a selected node is toggled off only by a click.
-        _drag = _MoveDrag(world, ids, {for (final id in ids) id: layout.value.boxes[id]!})
+        _drag = _MoveDrag(world, ids, {for (final id in ids) id: layout.value.boxes[id]!}, hit.id)
           ..toggleOnClick = (_shift || _cmd) && wasSelected ? hit.id : null;
       }
       return;
@@ -1068,7 +1066,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     var b = TimeScale.snap(t0.isBefore(t1) ? t1 : t0, step);
     if (!b.isAfter(a)) b = a.add(step);
     drag.range = (a, b);
-    rulerHighlight.value = (a, b);
+    rulerMark.value = RulerMark(a, b);
     if (isVertical) {
       final r = verticalRegions(view.size.width);
       interaction.value = InteractionState(rangeDraft: Rect.fromLTRB(r.shortLeft, view.timePos(a), r.shortRight, view.timePos(b)));
@@ -1091,7 +1089,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final nodes = <String, PlanNode>{};
     final cid = widget.canvas.id;
     final snapOff = _cmd; // timed: ⌘ moves freely; untimed: ⌘ snaps onto the timescale
-    (DateTime, DateTime?)? highlight;
+    RulerMark? mark; // the grabbed block's times
     for (final MapEntry(key: id, value: box) in drag.boxes.entries) {
       final n = _data.nodes[id];
       if (n == null) continue;
@@ -1110,7 +1108,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         final moved = n.copyWith(startAt: start, endAt: n.endAt?.add(start.difference(n.startAt!)));
         if (start != n.startAt) nodes[id] = moved;
         if (!isVertical) placements[id] = Placement(canvasId: cid, nodeId: id, x: start.millisecondsSinceEpoch.toDouble(), y: y);
-        highlight ??= (moved.startAt!, moved.endAt);
+        if (mark == null || id == drag.grabbed) mark = RulerMark(moved.startAt!, moved.endAt, was: n.startAt);
       } else if (isVertical) {
         continue; // untimed nodes are not on the vertical timescale
       } else if (snapOff) {
@@ -1119,15 +1117,16 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         final timed = n.copyWith(startAt: start, endAt: n.kind.isPoint ? null : start.add(const Duration(hours: 1)));
         nodes[id] = timed;
         placements[id] = Placement(canvasId: cid, nodeId: id, x: start.millisecondsSinceEpoch.toDouble(), y: _laneY(box.rect.top + delta.dy + laneHeight / 2));
-        highlight ??= (timed.startAt!, timed.endAt);
+        if (mark == null || id == drag.grabbed) mark = RulerMark(timed.startAt!, timed.endAt);
       } else {
         final t = view.time.timeAt(box.rect.left + delta.dx);
         placements[id] = Placement(canvasId: cid, nodeId: id, x: t.millisecondsSinceEpoch.toDouble(), y: box.rect.top + delta.dy);
       }
     }
-    rulerHighlight.value = highlight;
-    final sizeChange = nodes.entries.any((e) => _data.nodes[e.key]?.isTimed != e.value.isTimed) ||
-        _nodeOverrides.entries.any((e) => _data.nodes[e.key]?.isTimed != e.value.isTimed);
+    rulerMark.value = mark;
+    // The cards are rebuilt when a (snapped) time changes: they state it too.
+    final before = _nodeOverrides;
+    final sizeChange = nodes.length != before.length || nodes.entries.any((e) => before[e.key]?.startAt != e.value.startAt);
     _setOverrides(placements, nodes, sizes: sizeChange);
     // Drags near an edge scroll the canvas.
     const margin = 36.0;
@@ -1155,7 +1154,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         final earliest = n.startAt!.add(minLen);
         next = n.copyWith(endAt: t.isBefore(earliest) ? earliest : t);
       }
-      rulerHighlight.value = (next.startAt!, next.endAt);
+      rulerMark.value = RulerMark(next.startAt!, next.endAt, was: n.startAt);
       _setOverrides(const {}, {drag.id: next}, sizes: true);
       return;
     }
@@ -1178,7 +1177,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _longPress = null;
     final drag = _drag;
     _drag = null;
-    rulerHighlight.value = null;
+    rulerMark.value = null;
     final world = view.toWorld(e.localPosition);
     switch (drag) {
       case null || _PanDrag():
@@ -1243,7 +1242,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         if (_data.nodes[n.id] case final old? when old.isFromCalendar && (old.startAt != n.startAt || old.endAt != n.endAt)) old: (n.startAt!, n.endAt),
     };
     if (calendar.isEmpty) {
-      _apply(plain);
+      _apply(ref.read(eventEditsProvider).rescheduled(plain));
       _releaseOverridesAfterWrite();
       return;
     }
@@ -1307,7 +1306,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _longPress = null;
     if (_calendarBusy) return;
     _drag = null;
-    rulerHighlight.value = null;
+    rulerMark.value = null;
     interaction.value = const InteractionState();
     _setOverrides(const {}, const {}, sizes: true);
   }
@@ -1492,6 +1491,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         toggleVertical();
       case 'u' when sel.nodes.isNotEmpty:
         _unschedule(sel.nodes);
+      case 'q' when sel.nodes.isNotEmpty:
+        _process(sel.nodes);
       case 'p' when sel.nodes.isNotEmpty:
         _togglePin(sel.nodes);
       case '0' || '1' || '2' || '3' when sel.nodes.isNotEmpty:
@@ -1531,6 +1532,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final ids = _selected.contains(hit.id) ? _selected : {hit.id};
       final n = _data.nodes[hit.id]!;
       title = ids.length > 1 ? '${ids.length} nodes' : n.kind.label;
+      final open = {for (final i in ref.read(openProcessingProvider)) i.nodeId};
       items = [
         if (ids.length == 1) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
         if (ids.length == 1 && n.isFromCalendar && n.link != null)
@@ -1543,6 +1545,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         MenuItem('Drop', () => _setStatus(ids, NodeStatus.dropped), icon: Icons.block_rounded, shortcut: 'X'),
         if (ids.any((id) => _data.nodes[id]?.isTimed ?? false))
           MenuItem('Unschedule', () => _unschedule(ids), icon: Icons.event_busy_outlined, shortcut: 'U'),
+        if (ids.any((id) => !open.contains(id)))
+          MenuItem('To Processing', () => _process(ids), icon: Icons.inbox_outlined, shortcut: 'Q'),
         if (ids.length > 1) MenuItem('Link first → others', _linkSelection, icon: Icons.trending_flat_rounded, shortcut: 'L'),
         MenuItem('Duplicate', _duplicateSelection, icon: Icons.copy_rounded, shortcut: '⌘D'),
         MenuItem(ids.every((id) => _data.nodes[id]?.pin != null) ? 'Unpin from the Standing Order' : 'Pin to the Standing Order',
@@ -1725,7 +1729,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               top: 0,
               bottom: 0,
               width: VaTimeAxis.gutterWidth,
-              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerHighlight))),
+              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerMark, bottomInset: widget.phoneEdit?.value != null ? _sheetInset : (widget.readOnly ? 0 : 56)))),
             )
           else if (isTimescale)
             Positioned(
@@ -1733,7 +1737,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               right: 0,
               top: 0,
               height: RulerPainter.height,
-              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerHighlight))),
+              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerMark))),
             ),
           if (data.nodes.isEmpty && !widget.readOnly) const _EmptyHint(),
         ],
@@ -1862,6 +1866,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   /// A long press on an Event on a phone, then a drag: its new times.
   ({String id, PlanNode node, Offset startWorld})? _phoneMove;
 
+  /// The height the phone's Event sheet covers.
+  double _sheetInset = 0;
+
   bool get _phoneEditable => widget.phoneEvents && isTimescale;
 
   void _phoneLongPressStart(LongPressStartDetails d) {
@@ -1899,7 +1906,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final start = TimeScale.snap(n.startAt!.add(Duration(milliseconds: (along / view.pxPerHour * 3600000).round())), view.time.snapStep);
     final moved = n.copyWith(startAt: start, endAt: n.endAt?.add(start.difference(n.startAt!)));
     final p = _data.placements[placementId(widget.canvas.id, n.id)];
-    rulerHighlight.value = (moved.startAt!, moved.endAt);
+    rulerMark.value = RulerMark(moved.startAt!, moved.endAt, was: n.startAt);
     _setOverrides({
       if (p != null && !isVertical) p.id: p.copyWith(x: start.millisecondsSinceEpoch.toDouble()),
     }, {if (start != n.startAt) n.id: moved}, sizes: true);
@@ -1908,7 +1915,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   void _phoneLongPressEnd(LongPressEndDetails d) {
     if (_phoneHandle != null) return _phoneHandleEnd();
-    rulerHighlight.value = null;
+    rulerMark.value = null;
     if (_drag case final _RangeDrag r) {
       _drag = null;
       interaction.value = const InteractionState();
@@ -2022,7 +2029,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       final earliest = from.add(step);
       end = t.isBefore(earliest) ? earliest : t;
     }
-    rulerHighlight.value = (start, end);
+    rulerMark.value = RulerMark(start, end, was: from);
     if (n != null) {
       final next = n.copyWith(startAt: start, endAt: end);
       final p = _data.placements[placementId(widget.canvas.id, n.id)];
@@ -2035,7 +2042,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
 
   void _phoneHandleEnd() {
     phoneHandle.value = null;
-    rulerHighlight.value = null;
+    rulerMark.value = null;
     final n = _handleNode;
     _handleNode = null;
     if (n == null) return; // a draft: the sheet has its times
@@ -2066,7 +2073,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
             if (_drag == null && _phoneMove == null) return; // a tap or a pan: nothing began
             _drag = null;
             _phoneMove = null;
-            rulerHighlight.value = null;
+            rulerMark.value = null;
             interaction.value = const InteractionState();
             _setOverrides(const {}, const {}, sizes: true);
           }

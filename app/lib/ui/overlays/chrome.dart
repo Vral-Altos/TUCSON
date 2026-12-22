@@ -187,11 +187,12 @@ class StatusBar extends ConsumerWidget {
     required this.onTucson,
     required this.onChat,
     required this.onUso,
+    required this.onProcessing,
     this.chatOpen = false,
     this.onSplit,
     this.split = false,
   });
-  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso;
+  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso, onProcessing;
   final bool chatOpen;
 
   /// ⌘\: two canvases side by side (or back to one).
@@ -213,7 +214,8 @@ class StatusBar extends ConsumerWidget {
                 ? (VaColors.faint, 'Updating…')
                 : (VaColors.success, 'Saved');
     final style = TextStyle(fontSize: 12, color: VaColors.muted);
-    Widget link(String label, Color color, VoidCallback onTap) => InkWell(
+    Widget link(String label, Color color, VoidCallback onTap, {Key? key}) => InkWell(
+      key: key,
       onTap: onTap,
       borderRadius: BorderRadius.circular(5),
       child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2), child: Text(label, style: style.copyWith(color: color, fontWeight: FontWeight.w600))),
@@ -240,6 +242,16 @@ class StatusBar extends ConsumerWidget {
         if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', VaColors.warning, onDecisions)],
         const SizedBox(width: 8),
         Tooltip(message: 'Standing Order (O)', child: link('Order', VaColors.muted, onUso)),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'Processing: to schedule, break down or decide (Q)',
+          child: link(
+            key: const ValueKey('processing-button'),
+            switch (ref.watch(openProcessingProvider).length) { 0 => 'Processing', final n => 'Processing $n' },
+            ref.watch(openProcessingProvider).isEmpty ? VaColors.muted : VaColors.accentText,
+            onProcessing,
+          ),
+        ),
         if (onSplit != null) ...[
           const SizedBox(width: 4),
           Tooltip(message: split ? 'Back to one canvas (⌘\\)' : 'Two canvases side by side (⌘\\)', child: link(split ? 'Unsplit' : 'Split', split ? VaColors.accentText : VaColors.muted, onSplit!)),
@@ -444,7 +456,8 @@ class HelpSheet extends StatelessWidget {
       ('D · A · X', 'Done · active · drop'),
       ('0–3', 'Priority'),
       ('L', 'Link first selected → the others'),
-      ('U', 'Unschedule'),
+      ('U', 'Unschedule: off the schedule (and Google Calendar), into Processing'),
+      ('Q', 'The selection to Processing; nothing selected: the Processing list'),
       ('Y · K (link)', 'Take branch · cycle link kind'),
       ('⌘D · ⌫', 'Duplicate · delete'),
       ('Arrows', 'Nudge (timescale: by the snap step)'),

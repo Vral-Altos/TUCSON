@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
+import '../actions.dart';
 import '../../data/providers.dart';
 import '../format.dart';
 import '../theme.dart';
@@ -123,11 +124,13 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
 
   Future<void> _revert(AgentChange c) async {
     final messenger = ScaffoldMessenger.maybeOf(context);
+    final container = ProviderScope.containerOf(context, listen: false);
     final why = await ref.read(historyProvider.notifier).revertAgentChange(c);
-    messenger?.showSnackBar(SnackBar(
-      content: Text(why ?? 'Reverted: ${c.summary}'),
-      action: why == null ? SnackBarAction(label: 'Undo', onPressed: () => ref.read(historyProvider.notifier).undo()) : null,
-    ));
+    if (why != null) {
+      messenger?.showSnackBar(SnackBar(content: Text(why)));
+    } else {
+      showUndo(messenger, container, 'Reverted: ${c.summary}');
+    }
   }
 
   void _run(_Item item) {

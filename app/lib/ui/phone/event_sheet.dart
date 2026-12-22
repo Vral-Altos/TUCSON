@@ -4,6 +4,7 @@ import 'package:plan_core/plan_core.dart';
 
 import '../../data/google_calendar.dart';
 import '../../data/providers.dart';
+import '../actions.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../reminders.dart';
@@ -234,6 +235,7 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
     if (n == null) return widget.onClose();
     setState(() => busy = true);
     final messenger = ScaffoldMessenger.of(context);
+    final container = ProviderScope.containerOf(context, listen: false);
     final history = ref.read(historyProvider.notifier);
     final e = await history.applyFrom(() => ref.read(eventEditsProvider).delete({n.id}));
     if (!mounted) return;
@@ -247,11 +249,26 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
     }
     ref.read(selectionProvider.notifier).clear();
     widget.onClose();
-    messenger.showSnackBar(SnackBar(
-      content: Text('Deleted "${n.title}"${n.isFromCalendar ? ' (also from Google Calendar)' : ''}'),
-      duration: const Duration(seconds: 6),
-      action: SnackBarAction(label: 'Undo', onPressed: history.undo),
-    ));
+    showUndo(messenger, container, 'Deleted "${n.title}"${n.isFromCalendar ? ' (also from Google Calendar)' : ''}');
+  }
+
+  /// Off the schedule and Google Calendar, into Processing.
+  Future<void> _unschedule() async {
+    final n = node;
+    if (n == null) return widget.onClose();
+    setState(() => busy = true);
+    final e = await unscheduleNodes(context, ref, {n.id});
+    if (!mounted) return;
+    if (e != null) {
+      ref.read(historyProvider.notifier).clearError(); // shown here, not twice
+      setState(() {
+        busy = false;
+        error = '$e';
+      });
+      return;
+    }
+    ref.read(selectionProvider.notifier).clear();
+    widget.onClose();
   }
 
   Widget _when(String label, bool isStart) {
@@ -404,16 +421,26 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
             const SizedBox(height: 6),
             Row(children: [
               if (!isNew)
-                TextButton.icon(
+                IconButton(
                   key: const ValueKey('event-delete'),
-                  style: TextButton.styleFrom(foregroundColor: VaColors.danger),
+                  tooltip: 'Delete',
                   onPressed: busy ? null : _delete,
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  label: const Text('Delete'),
+                  icon: Icon(Icons.delete_outline_rounded, size: 20, color: VaColors.danger),
                 ),
-              const Spacer(),
+              Expanded(
+                child: isNew
+                    ? const SizedBox()
+                    : Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          key: const ValueKey('event-unschedule'),
+                          onPressed: busy ? null : _unschedule,
+                          child: const Text('Unschedule', maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                      ),
+              ),
               TextButton(key: const ValueKey('event-cancel'), onPressed: busy ? null : widget.onClose, child: const Text('Cancel')),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
               FilledButton(
                 key: const ValueKey('event-save'),
                 onPressed: busy ? null : _save,

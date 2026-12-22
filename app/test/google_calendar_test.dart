@@ -293,6 +293,58 @@ void main() {
       expect(cal.events['primary']!['e1']!['status'], 'confirmed');
     });
 
+    test('unschedule: times and Google event go, the node waits in Processing with its links; undo restores both', () async {
+      final cal = FakeCalendar()..add('e1', t9, t9.add(const Duration(minutes: 30)));
+      final n = node('e1', t9, t9.add(const Duration(minutes: 30))).copyWith(notes: 'bring the form');
+      const l = PlanLink(id: 'l', from: 'gcal_e1', to: 'x', kind: LinkKind.dependency);
+      final data = PlanData(nodes: {n.id: n}, links: {l.id: l});
+      final r = await EventEdits(cal.client(), data, PlanEdits(data, (_) => 'id')).unschedule({n.id});
+      expect(r.kept, isEmpty);
+      final c = r.change as CalendarChange;
+      expect(c.steps.single, isA<DeleteStep>());
+      final after = PlanNode.fromFields(n.id, c.writes.firstWhere((w) => w.collection == PlanCollections.nodes).after!);
+      expect((after.isTimed, after.isFromCalendar, after.eventId, after.calendarId, after.notes), (false, false, null, 'primary', 'bring the form'));
+      expect(c.writes.where((w) => w.collection == PlanCollections.links), isEmpty);
+      expect(c.writes.singleWhere((w) => w.collection == PlanCollections.processing).after!['reason'], 'unscheduled');
+      await c.steps.single.run(cal.client());
+      expect(cal.events['primary']!['e1']!['status'], 'cancelled');
+      await c.inverse.steps.single.run(cal.client());
+      expect(cal.events['primary']!['e1']!['status'], 'confirmed');
+    });
+
+    test('unschedule: one instance of a series; what can\'t go is kept, with the reason; all refused: an error', () async {
+      final cal = FakeCalendar()
+        ..add('s_20261120T010000Z', t9, t9.add(const Duration(hours: 1)), extra: {'recurringEventId': 's', 'organizer': {'email': 'me', 'self': true}})
+        ..add('theirs', t9, t9.add(const Duration(hours: 1)), extra: {'organizer': {'email': 'boss@x', 'displayName': 'Boss'}})
+        ..add('hol', t9, t9.add(const Duration(hours: 1)), calendar: 'holidays');
+      final a = node('s_20261120T010000Z', t9, t9.add(const Duration(hours: 1)));
+      final b = node('theirs', t9, t9.add(const Duration(hours: 1)));
+      final h = node('hol', t9, t9.add(const Duration(hours: 1))).copyWith(calendarId: 'holidays');
+      final gone = node('gone', t9, t9.add(const Duration(hours: 1)));
+      final data = PlanData(nodes: {for (final n in [a, b, h, gone]) n.id: n});
+      final events = EventEdits(cal.client(), data, PlanEdits(data, (_) => 'id'),
+          calendars: const [CalendarInfo(id: 'primary', name: 'Me'), CalendarInfo(id: 'holidays', name: 'Holidays', writable: false)]);
+      final r = await events.unschedule({a.id, b.id, h.id, gone.id});
+      expect(r.ids, {a.id, gone.id});
+      expect((r.change as CalendarChange).steps.map((s) => (s as DeleteStep).eventId), ['s_20261120T010000Z']);
+      expect(r.kept, [contains('Holidays is read-only'), contains('Boss organises it')]);
+      await expectLater(events.unschedule({b.id}), throwsA(isA<CalendarWriteError>()));
+    });
+
+    test('an unscheduled Event given a time goes back to its calendar; a Task does not', () async {
+      const e = PlanNode(id: 'e', kind: NodeKind.event, title: 'Dentist', calendarId: 'primary');
+      const t = PlanNode(id: 't', kind: NodeKind.task, title: 'Write', calendarId: 'primary');
+      final data = PlanData(nodes: const {'e': e, 't': t});
+      final edits = PlanEdits(data, (_) => 'id');
+      final events = EventEdits(FakeCalendar().client(), data, edits, calendars: const [CalendarInfo(id: 'primary', name: 'Me', color: '#112233')]);
+      final c = await events.update(e, e.copyWith(startAt: t9, endAt: t9.add(const Duration(hours: 1)))) as CalendarChange;
+      final step = c.steps.single as InsertStep;
+      expect(step.event['summary'], 'Dentist');
+      final after = PlanNode.fromFields('e', c.writes.single.after!);
+      expect((after.isFromCalendar, after.eventId, after.color), (true, step.eventId, '#112233'));
+      expect(await events.update(t, t.copyWith(startAt: t9)), isNot(isA<CalendarChange>()));
+    });
+
     test('the calendars: the mirror\'s list, else the ones the plan\'s events come from; +token matches a name or a word of it', () {
       final listed = CalendarInfo.fromMirror({
         'calendarList': [

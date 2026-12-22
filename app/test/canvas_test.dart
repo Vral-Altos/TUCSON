@@ -10,6 +10,7 @@ import 'package:tucson_app/data/providers.dart';
 import 'package:tucson_app/ui/app.dart';
 import 'package:tucson_app/ui/canvas/node_card.dart';
 import 'package:tucson_app/data/prefs.dart';
+import 'package:tucson_app/ui/canvas/painters.dart';
 import 'package:tucson_app/ui/canvas/plan_canvas.dart';
 import 'package:tucson_app/ui/overlays/floating.dart';
 import 'package:tucson_app/ui/phone/phone_edit.dart';
@@ -454,6 +455,21 @@ void main() {
       await wait(tester);
       expect(cal.events['primary']!['1']!['status'], 'confirmed');
       expect((await docs(db, PlanCollections.nodes)).single['title'], 'Standup');
+      await unmount(tester);
+    });
+
+    testWidgets('Unschedule from the sheet: off the calendar, into Processing; it opens from the bar', (tester) async {
+      final cal = calendar();
+      final db = await phone(tester, cal);
+      await tester.tap(find.text('Standup'));
+      await wait(tester);
+      await tester.tap(find.byKey(const ValueKey('event-unschedule')));
+      await wait(tester);
+      expect(cal.events['primary']!['1']!['status'], 'cancelled');
+      expect((await docs(db, PlanCollections.nodes)).single['startAt'], isNull);
+      await tester.tap(find.byKey(const ValueKey('phone-processing')));
+      await wait(tester);
+      expect(find.byKey(const ValueKey('processing-gcal_x_1')), findsOneWidget);
       await unmount(tester);
     });
 
@@ -1055,6 +1071,88 @@ void main() {
       expect((await docs(db, PlanCollections.canvases)).single.containsKey('hiddenCalendars'), isFalse);
       expect(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)), findsWidgets);
       await unmount(tester);
+    });
+
+    RulerMark? mark(WidgetTester tester) => tester.widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((c) => c.painter).whereType<RulerPainter>().first.mark.value;
+
+    for (final vertical in [false, true]) {
+      testWidgets('while it moves, the ruler holds the exact new times (${vertical ? 'vertical' : 'horizontal'})', (tester) async {
+        final cal = FakeCalendar()..add('e1', start, start.add(const Duration(hours: 1)));
+        await pumpWorkspace(tester, seed: seed('e1', vertical: vertical), calendar: cal);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(mark(tester), isNull);
+        final r = cardRect(tester, 'Standup');
+        final by = vertical ? const Offset(0, 120) : const Offset(120, 0);
+        final g = await tester.startGesture(r.center, kind: PointerDeviceKind.mouse);
+        for (var i = 1; i <= 4; i++) {
+          await g.moveTo(r.center + by * (i / 4));
+          await tester.pump(const Duration(milliseconds: 16));
+          if (i == 2) expect(mark(tester)!.start, start.add(const Duration(hours: 1)));
+        }
+        expect((mark(tester)!.start, mark(tester)!.end), (start.add(const Duration(hours: 2)), start.add(const Duration(hours: 3))));
+        final card = tester.widget<NodeCard>(find.ancestor(of: find.text('Standup'), matching: find.byType(NodeCard)).first);
+        expect(card.node.startAt, start.add(const Duration(hours: 2))); // the card says the same
+        await g.up();
+        await waitForWrites(tester);
+        expect(mark(tester), isNull);
+        await unmount(tester);
+      });
+    }
+
+    testWidgets('U unschedules a calendar event: gone from Google, waiting in Processing; undo brings it back', (tester) async {
+      final cal = FakeCalendar()..add('e1', start, start.add(const Duration(hours: 1)));
+      final db = await pumpWorkspace(tester, seed: seed('e1'), calendar: cal);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tapAt(cardRect(tester, 'Standup').center);
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyU);
+      await waitForWrites(tester);
+      expect(cal.writes, ['DELETE e1']);
+      final n = (await docs(db, PlanCollections.nodes)).single;
+      expect((n['title'], n['startAt'], n['eventId']), ('Standup', null, null));
+      expect((await docs(db, PlanCollections.processing)).single['reason'], 'unscheduled');
+      expect(find.text('Processing 1'), findsOneWidget);
+      expect(find.textContaining('now in Processing'), findsOneWidget);
+      // The list names it and why.
+      await tester.tap(find.byKey(const ValueKey('processing-button')));
+      await settle(tester);
+      expect(find.byKey(const ValueKey('processing-panel')), findsOneWidget);
+      expect(find.byKey(const ValueKey('processing-gcal_e1')), findsOneWidget);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await waitForWrites(tester);
+      expect(cal.events['primary']!['e1']!['status'], 'confirmed');
+      expect(startOf((await docs(db, PlanCollections.nodes)).single), start);
+      expect(await docs(db, PlanCollections.processing), isEmpty);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('now in Processing'), findsNothing); // its Undo would undo something else now
+      await unmount(tester);
+    });
+
+    testWidgets('Q puts the selection in Processing without touching its times', (tester) async {
+      final db = await pumpWorkspace(tester, seed: seed('e1'), calendar: FakeCalendar());
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tapAt(cardRect(tester, 'Standup').center);
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
+      await waitForWrites(tester);
+      expect((await docs(db, PlanCollections.processing)).single['reason'], 'added');
+      expect(startOf((await docs(db, PlanCollections.nodes)).single), start);
+      await unmount(tester);
+    });
+
+    test('ruler labels: the day only when it changes; they never overlap or leave the ruler', () {
+      final d = DateTime(2026, 12, 22, 23);
+      expect(RulerMark(d, d.add(const Duration(minutes: 45))).labels, ((null, '23:00'), (null, '23:45')));
+      final over = RulerMark(d, d.add(const Duration(hours: 2)), was: d).labels;
+      expect((over.$1.$1, over.$2!.$1 != null, over.$2!.$2), (null, true, '01:00'));
+      expect(RulerMark(d.add(const Duration(days: 1)), null, was: d).labels.$1.$1, isNotNull);
+      for (final (a, b) in [(100.0, 104.0), (-500.0, 200.0), (300.0, 9000.0), (-90.0, -80.0), (390.0, 395.0)]) {
+        final (s, e) = RulerPainter.placeMarks(a - 40, 40, b, 40, 2, 398);
+        expect(s >= 2 && e + 40 <= 398 && s + 40 <= e, isTrue, reason: '$a–$b: $s, $e');
+      }
     });
 
     testWidgets('dragging a calendar event moves it in Google Calendar and in the plan; undo moves it back', (tester) async {

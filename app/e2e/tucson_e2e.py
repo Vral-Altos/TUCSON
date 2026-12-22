@@ -35,7 +35,7 @@ W, H = 1440, 900
 SGT = dt.timezone(dt.timedelta(hours=8))
 failures = []
 # The phone's Event sheet (390×844): where its fields and buttons are.
-SHEET = {'title': (195, 632), 'start': (318, 668), 'save': (345, 820), 'delete': (60, 820)}
+SHEET = {'title': (195, 632), 'start': (318, 668), 'save': (345, 820), 'delete': (40, 820)}
 SHEET_TOP_BAR = None
 
 # Google Calendar for the app's writes (built with CALENDAR_API_BASE pointing
@@ -554,6 +554,7 @@ with sync_playwright() as pw:
         page.mouse.move(ex + 20, lane_y)
         page.mouse.down()
         page.mouse.move(ex + 20 + 60, lane_y, steps=8)
+        page.screenshot(path=f'{OUT}/09b2_moving_{lane_y}.png')  # the new times in the ruler
         page.mouse.up()
         settle(page, 900)
         if CAL_WRITES:
@@ -571,6 +572,23 @@ with sync_playwright() as pw:
     check(CAL_WRITES == ['PATCH e2e1', 'PATCH e2e1'] and docs('tucson_plan_nodes')['gcal_e2e_1']['startAt'] == ev_start,
           '⌘Z puts the event back in Google Calendar too')
 
+    # U takes it off the schedule: gone from Google, waiting in Processing.
+    CAL_WRITES.clear()
+    page.keyboard.press('u')
+    settle(page, 1000)
+    ev, item = docs('tucson_plan_nodes')['gcal_e2e_1'], docs('tucson_plan_processing').get('gcal_e2e_1')
+    check(CAL_WRITES == ['DELETE e2e1'] and ev['startAt'] is None and ev.get('eventId') is None and item and item['reason'] == 'unscheduled',
+          f'U unschedules a calendar event: gone from Google, kept in Processing (writes {CAL_WRITES}, {item})')
+    page.keyboard.press('Escape')
+    page.keyboard.press('q')
+    settle(page, 500)
+    page.screenshot(path=f'{OUT}/09b3_processing.png')
+    page.keyboard.press('q')
+    page.keyboard.press('Meta+z')
+    settle(page, 1000)
+    check(CAL['e2e1']['status'] == 'confirmed' and docs('tucson_plan_nodes')['gcal_e2e_1']['startAt'] == ev_start
+          and not docs('tucson_plan_processing'), '⌘Z puts it back on the schedule and in Google Calendar')
+
     # ── The vertical timescale ──────────────────────────────────────────
     page.mouse.click(W / 2, 600)  # nothing selected; canvas focused
     page.keyboard.press('Escape')
@@ -587,6 +605,7 @@ with sync_playwright() as pw:
     page.mouse.move(300, vy)
     page.mouse.down()
     page.mouse.move(300, vy + 60, steps=10)
+    page.screenshot(path=f'{OUT}/09c2_vertical_moving.png')
     page.mouse.up()
     settle(page, 1200)
     check(docs('tucson_plan_nodes')['gcal_e2e_1']['startAt'] == ev_start + dt.timedelta(hours=1),

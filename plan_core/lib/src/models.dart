@@ -1,5 +1,6 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import 'processing.dart';
 import 'reminders.dart';
 
 part 'models.freezed.dart';
@@ -12,6 +13,9 @@ abstract final class PlanCollections {
   static const links = 'tucson_plan_links';
   static const canvases = 'tucson_plan_canvases';
   static const placements = 'tucson_plan_placements';
+
+  /// The Processing list ([ProcessingItem], by node id).
+  static const processing = 'tucson_plan_processing';
 
   /// TUCSON's own edits, kept for review and revert ([AgentChange]).
   static const changes = 'tucson_plan_changes';
@@ -165,6 +169,9 @@ abstract class PlanNode with _$PlanNode {
 
     /// [NodeSources.calendar] for a mirrored calendar event, else null.
     String? source,
+
+    /// Its calendar. Without an [eventId]: the calendar it goes to once it
+    /// has a time (an unscheduled event keeps its place there).
     String? calendarId,
     String? eventId,
 
@@ -503,10 +510,12 @@ class PlanData {
     Map<String, PlanLink>? links,
     Map<String, PlanCanvas>? canvases,
     Map<String, Placement>? placements,
+    Map<String, ProcessingItem>? processing,
   }) : nodes = nodes ?? const {},
        links = links ?? const {},
        canvases = canvases ?? const {},
-       placements = placements ?? const {};
+       placements = placements ?? const {},
+       processing = processing ?? const {};
 
   final Map<String, PlanNode> nodes;
   final Map<String, PlanLink> links;
@@ -514,6 +523,14 @@ class PlanData {
 
   /// Keyed by [placementId].
   final Map<String, Placement> placements;
+
+  /// The Processing list's items, by node id (dealt with and snoozed ones too).
+  final Map<String, ProcessingItem> processing;
+
+  /// The open items, oldest first.
+  List<ProcessingItem> openProcessing(DateTime now) =>
+      [for (final i in processing.values) if (i.isOpen(nodes[i.nodeId], now)) i]
+        ..sort((a, b) => (a.createdAt ?? now).compareTo(b.createdAt ?? now));
 
   List<PlanCanvas> get orderedCanvases =>
       canvases.values.toList()..sort((a, b) => a.order.compareTo(b.order));

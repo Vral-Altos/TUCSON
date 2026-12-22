@@ -103,21 +103,59 @@ class TimeGridPainter extends CustomPainter {
   bool shouldRepaint(TimeGridPainter old) => old.now != now || old.view != view;
 }
 
+/// What a drag is making or moving: its times now, and the time its block
+/// began before ([was]; null: a new one).
+@immutable
+class RulerMark {
+  const RulerMark(this.start, this.end, {this.was});
+  final DateTime start;
+  final DateTime? end;
+  final DateTime? was;
+
+  static bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+  static bool _midnight(DateTime t) => t.hour == 0 && t.minute == 0;
+
+  /// The two labels, as (day, time): the day only when it isn't the one
+  /// already on screen (the block's own day; for the end, the start's).
+  ((String?, String), (String?, String)?) get labels {
+    final s = start.toLocal(), e = end?.toLocal();
+    if (e != null && _midnight(s) && _midnight(e) && !_sameDay(s, e)) {
+      return ((null, formatDay(s)), (null, formatDay(e.subtract(const Duration(days: 1)))));
+    }
+    return (
+      (was != null && !_sameDay(was!.toLocal(), s) ? formatDay(s) : null, formatTime(s)),
+      e == null ? null : (_sameDay(s, e) ? null : formatDay(e), formatTime(e)),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) => other is RulerMark && other.start == start && other.end == end && other.was == was;
+
+  @override
+  int get hashCode => Object.hash(start, end, was);
+}
+
 /// The sticky time header (the shared [VaTimeAxis] ruler): day (or month)
 /// labels above, ticks below, the current day's label pinned at the left.
+/// While something is made, moved or resized, its exact start and end are
+/// written at its edges ([RulerMark]).
 class RulerPainter extends CustomPainter {
-  RulerPainter(this.view, this.now, this.highlight) : super(repaint: Listenable.merge([view, highlight]));
+  RulerPainter(this.view, this.now, this.mark, {this.bottomInset = 0}) : super(repaint: Listenable.merge([view, mark]));
   final CanvasView view;
   final DateTime now;
 
-  /// A time range to mark (what a drag will schedule).
-  final ValueNotifier<(DateTime, DateTime?)?> highlight;
+  /// What a drag will schedule.
+  final ValueNotifier<RulerMark?> mark;
+
+  /// Vertical: how much of the bottom is under something (tabs, the phone sheet).
+  final double bottomInset;
 
   static const height = VaTimeAxis.rulerHeight;
 
   @override
   void paint(Canvas canvas, Size size) {
     final scale = view.time;
+    final m = mark.value;
     if (view.vertical) {
       VaTimeAxis.paintGutter(
         canvas,
@@ -127,24 +165,97 @@ class RulerPainter extends CustomPainter {
         from: view.timeAtScreen(Offset.zero),
         to: view.timeAtScreen(Offset(0, size.height)),
         now: now,
-        highlight: highlight.value,
       );
+      if (m != null) _paintMarkVertical(canvas, size, m);
       return;
     }
+    double x(DateTime t) => view.toScreen(Offset(scale.xOf(t), 0)).dx;
     VaTimeAxis.paintRuler(
       canvas,
       size,
       scale: scale,
-      x: (t) => view.toScreen(Offset(scale.xOf(t), 0)).dx,
+      x: x,
       from: scale.timeAt(view.toWorld(Offset.zero).dx),
       to: scale.timeAt(view.toWorld(Offset(size.width, 0)).dx),
       now: now,
-      highlight: highlight.value,
     );
+    if (m != null) _paintMark(canvas, size, m, x);
+  }
+
+  static final _shade = Paint()..color = VaColors.accentText.withValues(alpha: 0.16);
+  static final _edge = Paint()..color = VaColors.accentText;
+
+  static List<TextPainter> _lines((String?, String) label) => [
+    if (label.$1 != null) _text.get(label.$1!, 11, VaColors.canvas, weight: FontWeight.w600),
+    _text.get(label.$2, 13, VaColors.canvas, weight: FontWeight.w700),
+  ];
+
+  void _paintMark(Canvas canvas, Size size, RulerMark m, double Function(DateTime) x) {
+    final a = x(m.start), b = m.end == null ? a : x(m.end!);
+    canvas.drawRect(Rect.fromLTRB(a, 0, math.max(b, a + 2), size.height), _shade);
+    canvas.drawRect(Rect.fromLTWH(a - 0.75, 0, 1.5, size.height), _edge);
+    if (m.end != null) canvas.drawRect(Rect.fromLTWH(b - 0.75, 0, 1.5, size.height), _edge);
+    final (start, end) = m.labels;
+    final s = _lines(start), e = end == null ? const <TextPainter>[] : _lines(end);
+    // Day and time on one line: the pill sits over the tick labels.
+    double width(List<TextPainter> l) => l.fold(0.0, (w, t) => w + t.width) + (l.length - 1) * 5 + 12;
+    final sw = width(s), ew = e.isEmpty ? 0.0 : width(e);
+    final (sx, ex) = placeMarks(a - sw, sw, b, ew, 2, size.width - 2);
+    void pill(List<TextPainter> lines, double left, double w) {
+      const h = 21.0;
+      final top = size.height - h - 1;
+      canvas.drawRRect(RRect.fromLTRBR(left, top, left + w, top + h, const Radius.circular(5)), _edge);
+      var dx = left + 6;
+      for (final t in lines) {
+        t.paint(canvas, Offset(dx, top + (h - t.height) / 2));
+        dx += t.width + 5;
+      }
+    }
+
+    pill(s, sx, sw);
+    if (e.isNotEmpty) pill(e, ex, ew);
+  }
+
+  void _paintMarkVertical(Canvas canvas, Size size, RulerMark m) {
+    final a = view.screenPosOf(m.start), b = m.end == null ? a : view.screenPosOf(m.end!);
+    canvas.drawRect(Rect.fromLTRB(0, a, size.width, math.max(b, a + 2)), _shade);
+    canvas.drawRect(Rect.fromLTWH(0, a - 0.75, size.width, 1.5), _edge);
+    if (m.end != null) canvas.drawRect(Rect.fromLTWH(0, b - 0.75, size.width, 1.5), _edge);
+    final (start, end) = m.labels;
+    final s = _lines(start), e = end == null ? const <TextPainter>[] : _lines(end);
+    double height(List<TextPainter> l) => l.fold(0.0, (h, t) => h + t.height) + 4;
+    final sh = height(s), eh = e.isEmpty ? 0.0 : height(e);
+    final (sy, ey) = placeMarks(a - sh, sh, b, eh, 2, size.height - bottomInset - 2);
+    void pill(List<TextPainter> lines, double top, double h) {
+      // A day may reach past the gutter, over the canvas.
+      final w = lines.fold(0.0, (w, t) => math.max(w, t.width)) + 12;
+      canvas.drawRRect(RRect.fromLTRBR(2, top, 2 + w, top + h, const Radius.circular(5)), _edge);
+      var dy = top + 2;
+      for (final t in lines) {
+        t.paint(canvas, Offset(8, dy));
+        dy += t.height;
+      }
+    }
+
+    pill(s, sy, sh);
+    if (e.isNotEmpty) pill(e, ey, eh);
+  }
+
+  /// Where the two labels go along the axis: the start's ends at the block's
+  /// start and the end's begins at its end, both kept in [lo], [hi] and off
+  /// each other, so neither is ever hidden.
+  @visibleForTesting
+  static (double, double) placeMarks(double start, double startSize, double end, double endSize, double lo, double hi) {
+    const gap = 2.0;
+    if (endSize == 0) return (math.max(lo, math.min(start, hi - startSize)), end);
+    final s = math.max(lo, math.min(start, hi - endSize - gap - startSize));
+    final e = math.max(s + startSize + gap, math.min(end, hi - endSize));
+    return (s, e);
   }
 
   @override
-  bool shouldRepaint(RulerPainter old) => old.now != now || old.highlight != highlight || old.view != view;
+  bool shouldRepaint(RulerPainter old) =>
+      old.now != now || old.mark != mark || old.view != view || old.bottomInset != bottomInset;
 }
 
 /// Connectors. Breakdown: a quiet line. Dependency: an arrow (red when the

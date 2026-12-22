@@ -88,11 +88,12 @@ abstract final class LastCalendar {
 
 /// Builds the [CalendarChange]s.
 class EventEdits {
-  EventEdits(this.client, this.data, this.edits, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  EventEdits(this.client, this.data, this.edits, {this.calendars = const [], DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
 
   final GoogleCalendarClient? client;
   final PlanData data;
   final PlanEdits edits;
+  final List<CalendarInfo> calendars;
   final DateTime Function() _clock;
 
   static final _rand = Random.secure();
@@ -186,7 +187,7 @@ class EventEdits {
   /// event only, for an instance of a recurring one). Its kind stays Event.
   Future<Change> update(PlanNode node, PlanNode updated, {String label = 'Edit'}) async {
     if (!node.isFromCalendar || node.calendarId == null || node.eventId == null) {
-      return edits.updateNodes([updated], label: label);
+      return rescheduled(edits.updateNodes([updated], label: label));
     }
     updated = updated.copyWith(kind: NodeKind.event);
     final patch = <String, dynamic>{
@@ -228,6 +229,89 @@ class EventEdits {
     // Its own colour stays; else it takes the new calendar's.
     final after = node.copyWith(calendarId: to.id, color: event['colorId'] != null ? node.color : to.color);
     return CalendarChange('Calendar: ${to.name}', [_write(node, after)], [MoveStep(from, node.eventId!, to.id)]);
+  }
+
+  /// [change], with a new Google event for each Event in it that was taken off
+  /// the schedule and has a time again: back in the calendar it came from.
+  Change rescheduled(Change change) {
+    final inserts = <CalendarStep>[];
+    final writes = <DocWrite>[];
+    for (final w in change.writes) {
+      final n = w.collection == PlanCollections.nodes && w.after != null ? PlanNode.fromFields(w.id, w.after!) : null;
+      final waiting = n != null && n.kind == NodeKind.event && !n.isFromCalendar && n.eventId == null && n.calendarId != null &&
+          n.isTimed && data.nodes[n.id]?.isTimed == false;
+      final to = waiting ? calendars.where((c) => c.id == n.calendarId && c.writable).firstOrNull : null;
+      if (to == null) {
+        writes.add(w);
+        continue;
+      }
+      final eventId = newEventId();
+      inserts.add(_insert(to.id, eventId, n!));
+      writes.add(DocWrite(w.collection, w.id, before: w.before,
+          after: n.copyWith(source: NodeSources.calendar, eventId: eventId, color: to.color).toFields()));
+    }
+    if (inserts.isEmpty) return change;
+    return CalendarChange(change.label, writes, [if (change is CalendarChange) ...change.steps, ...inserts]);
+  }
+
+  static InsertStep _insert(String calendarId, String eventId, PlanNode n) => InsertStep(calendarId, eventId, {
+    'summary': n.title,
+    if (n.notes.trim().isNotEmpty) 'description': n.notes,
+    ...times(n.startAt!, n.endAt),
+    'extendedProperties': {'private': {'tucsonNode': n.id}},
+  });
+
+  /// Takes nodes off the schedule and onto the Processing list, whatever
+  /// their kind: their times go, and so do their Google events (of a
+  /// repeating one, this instance only). Those that can't are left as they
+  /// are, with the reason in `kept`; refused when none can.
+  Future<({Change change, Set<String> ids, List<String> kept})> unschedule(Set<String> ids) async {
+    final kept = <String>[];
+    final can = <String>{};
+    final steps = <CalendarStep>[];
+    final timed = [for (final id in ids) if (data.nodes[id] case final n? when n.isTimed) n];
+    if (timed.isEmpty) throw CalendarWriteError('Nothing selected has a time.');
+    await Future.wait([
+      for (final n in timed)
+        () async {
+          try {
+            final mine = <CalendarStep>[];
+            for (final e in edits.scheduledEvents({n.id})) {
+              if (await _removable(e)) mine.add(DeleteStep(e.calendarId!, e.eventId!));
+            }
+            can.add(n.id);
+            steps.addAll(mine);
+          } on CalendarWriteError catch (e) {
+            kept.add(e.message);
+          }
+        }(),
+    ]);
+    if (can.isEmpty) throw CalendarWriteError(kept.join(' '));
+    final plain = edits.unschedule(can);
+    return (change: steps.isEmpty ? plain : CalendarChange(plain.label, plain.writes, steps), ids: can, kept: kept);
+  }
+
+  /// Whether [n]'s Google event is still there to delete (false: already
+  /// gone); refused, with the reason, when it isn't the operator's to delete.
+  Future<bool> _removable(PlanNode n) async {
+    final calendar = calendars.where((c) => c.id == n.calendarId).firstOrNull;
+    if (calendar != null && !calendar.writable) {
+      throw CalendarWriteError('"${n.title}" can\'t be unscheduled: ${calendar.name} is read-only.');
+    }
+    final Map<String, dynamic> event;
+    try {
+      event = await _client.get(n.calendarId!, n.eventId!);
+    } on CalendarWriteError catch (e) {
+      if (e.status == 404 || e.status == 410) return false;
+      rethrow;
+    }
+    if (event['status'] == 'cancelled') return false;
+    final organizer = event['organizer'];
+    if (organizer is Map && organizer['self'] != true && organizer['email'] != null) {
+      final who = organizer['displayName'] ?? organizer['email'];
+      throw CalendarWriteError('"${n.title}" can\'t be unscheduled: $who organises it. Decline it in Google Calendar instead.');
+    }
+    return true;
   }
 
   /// Deletes nodes everywhere; calendar events in Google Calendar too.

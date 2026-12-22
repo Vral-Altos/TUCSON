@@ -143,6 +143,7 @@ class _PlanFeed {
   Map<String, PlanLink>? _links;
   Map<String, PlanCanvas>? _canvases;
   Map<String, Placement>? _placements;
+  Map<String, ProcessingItem>? _processing;
   late DateTime _from, _to;
   Timer? _settle;
   bool _ready = false, _queued = false, _stopped = false, _fromCache = true, _oldWrites = false;
@@ -157,6 +158,8 @@ class _PlanFeed {
     _watch(PlanCollections.links, PlanLink.fromFields, () => _links, (m) => _links = m);
     _watch(PlanCollections.placements, (_, f) => Placement.fromFields(f), () => _placements, (m) => _placements = m);
     _watch(PlanCollections.canvases, PlanCanvas.fromFields, () => _canvases, (m) => _canvases = m, metadata: true);
+    // Not waited for: the plan opens without it.
+    _watch(PlanCollections.processing, ProcessingItem.fromFields, () => _processing, (m) => _processing = m, optional: true);
   }
 
   Future<void> stop() async {
@@ -194,6 +197,7 @@ class _PlanFeed {
     Map<String, T>? Function() get,
     void Function(Map<String, T>) set, {
     bool metadata = false,
+    bool optional = false,
   }) {
     _subs.add(repo._col(name).snapshots(includeMetadataChanges: metadata).listen((snap) {
       if (metadata) _fromCache = snap.metadata.isFromCache;
@@ -208,7 +212,7 @@ class _PlanFeed {
       }
       set(next);
       emitSoon();
-    }, onError: out.addError));
+    }, onError: optional ? (Object _) {} : out.addError));
   }
 
   void _watchNodes(Query<Map<String, Object?>> query) {
@@ -276,7 +280,7 @@ class _PlanFeed {
       }
       _fetchReferenced();
       out.add((
-        PlanData(nodes: _nodes, links: _links, canvases: _canvases, placements: _placements),
+        PlanData(nodes: _nodes, links: _links, canvases: _canvases, placements: _placements, processing: _processing ?? const {}),
         SyncState(pendingWrites: repo._writing > 0 || _oldWrites, fromCache: _fromCache),
       ));
     });

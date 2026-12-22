@@ -1,6 +1,7 @@
 import 'analysis.dart';
 import 'changes.dart';
 import 'models.dart';
+import 'processing.dart';
 
 /// Builds [Change]s against the plan as it is now ([data]). Pure: nothing is
 /// written until the change is applied (by the app, or by TUCSON's server).
@@ -35,6 +36,13 @@ class PlanEdits {
   DocWrite _canvas(PlanCanvas? before, PlanCanvas? after) => DocWrite(
     PlanCollections.canvases,
     (after ?? before)!.id,
+    before: before?.toFields(),
+    after: after?.copyWith(updatedAt: _clock()).toFields(),
+  );
+
+  DocWrite _processing(ProcessingItem? before, ProcessingItem? after) => DocWrite(
+    PlanCollections.processing,
+    (after ?? before)!.nodeId,
     before: before?.toFields(),
     after: after?.copyWith(updatedAt: _clock()).toFields(),
   );
@@ -117,6 +125,59 @@ class PlanEdits {
         ...updateNodes(nodes).writes,
       ]);
 
+  /// Takes [ids] off the schedule and onto the Processing list: their times
+  /// go, the nodes (notes, links, Flow cards) stay. Their Google events go
+  /// with the times, so the caller deletes those in the same change
+  /// ([scheduledEvents]); the calendar is remembered for the next time.
+  Change unschedule(Set<String> ids, {String by = 'operator', String detail = ''}) {
+    final timed = [for (final id in ids) if (data.nodes[id] case final n? when n.isTimed) n];
+    // A Session's own Event node goes too (the Session is the object).
+    final companions = {
+      for (final n in timed)
+        if (data.nodes[n.scheduledEventId] case final e? when !ids.contains(e.id)) e.id,
+    };
+    final now = _clock();
+    return Change(timed.length == 1 ? 'Unschedule' : 'Unschedule ${timed.length}', [
+      for (final n in timed)
+        _node(n, n.copyWith(
+          startAt: null, endAt: null, source: null, eventId: null, link: null, color: null, scheduledEventId: null,
+          calendarId: n.calendarId ?? data.nodes[n.scheduledEventId]?.calendarId,
+          googleReminders: null, googleDefault: false, seriesId: null,
+        )),
+      // Off every timescale; its place on a Flow canvas stays.
+      for (final n in timed)
+        for (final p in data.placements.values)
+          if (p.nodeId == n.id && data.canvases[p.canvasId]?.kind == CanvasKind.timescale) _placement(p, null),
+      for (final n in timed)
+        _processing(data.processing[n.id], ProcessingItem(
+          nodeId: n.id, reason: ProcessingReason.unscheduled, detail: detail, by: by, createdAt: now,
+        )),
+      if (companions.isNotEmpty) ..._delete(companions).writes,
+    ]);
+  }
+
+  /// The nodes whose Google events [unschedule] of [ids] takes away.
+  List<PlanNode> scheduledEvents(Set<String> ids) => {
+    for (final id in ids)
+      for (final n in [data.nodes[id], data.nodes[data.nodes[id]?.scheduledEventId]])
+        if (n != null && n.isFromCalendar && n.calendarId != null && n.eventId != null && n.status != NodeStatus.dropped) n,
+  }.toList();
+
+  /// Puts [ids] on the Processing list (again).
+  Change process(Set<String> ids, {ProcessingReason reason = ProcessingReason.added, String detail = '', ProcessingSuggestion? suggestion, String by = 'operator'}) =>
+      Change('To Processing', [
+        for (final id in ids)
+          if (data.nodes[id] != null)
+            _processing(data.processing[id], ProcessingItem(
+              nodeId: id, reason: reason, detail: detail, suggestion: suggestion, by: by, createdAt: _clock(),
+            )),
+      ]);
+
+  Change updateProcessing(Iterable<ProcessingItem> items, {String label = 'Processing'}) => Change(label, [
+    for (final i in items)
+      if (data.processing[i.nodeId] != i) _processing(data.processing[i.nodeId], i),
+  ]);
+
   Placement _keepSize(Placement p) {
     final old = data.placements[p.id];
     return old == null ? p : p.copyWith(w: p.w ?? old.w, h: p.h ?? old.h);
@@ -177,6 +238,8 @@ class PlanEdits {
       if (ids.contains(l.from) || ids.contains(l.to)) _link(l, null),
     for (final p in data.placements.values)
       if (ids.contains(p.nodeId)) _placement(p, null),
+    for (final id in ids)
+      if (data.processing[id] case final i?) _processing(i, null),
     for (final id in ids)
       if (data.nodes[id] != null) _node(data.nodes[id], null),
   ]);

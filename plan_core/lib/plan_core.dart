@@ -6,6 +6,7 @@ export 'src/analysis.dart';
 export 'src/changes.dart';
 export 'src/edits.dart';
 export 'src/models.dart';
+export 'src/processing.dart';
 export 'src/quick_entry.dart';
 export 'src/reminders.dart';
 export 'src/uso.dart';

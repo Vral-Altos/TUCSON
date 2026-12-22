@@ -14,8 +14,11 @@ import 'package:plan_core/plan_core.dart';
 
 /// Raised for a write that cannot go ahead; [message] is for the operator.
 class CalendarWriteError implements Exception {
-  CalendarWriteError(this.message);
+  CalendarWriteError(this.message, {this.status});
   final String message;
+
+  /// The HTTP status, when Google answered with one.
+  final int? status;
   @override
   String toString() => message;
 }
@@ -109,7 +112,7 @@ class GoogleCalendarClient {
     final body = res.body.isEmpty ? <String, dynamic>{} : (jsonDecode(res.body) as Map).cast<String, dynamic>();
     if (res.statusCode >= 300) {
       final msg = (body['error'] as Map?)?['message'] ?? res.reasonPhrase;
-      throw CalendarWriteError('Google Calendar refused it (HTTP ${res.statusCode}): $msg');
+      throw CalendarWriteError('Google Calendar refused it (HTTP ${res.statusCode}): $msg', status: res.statusCode);
     }
     return body;
   }

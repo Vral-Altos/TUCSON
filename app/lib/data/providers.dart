@@ -163,7 +163,7 @@ final calendarsProvider = Provider<List<CalendarInfo>>(
 
 /// Edits of Events that keep Google Calendar in step (`ref.read`).
 final eventEditsProvider = Provider<EventEdits>(
-  (ref) => EventEdits(ref.watch(calendarClientProvider), ref.watch(planProvider), ref.watch(editsProvider)),
+  (ref) => EventEdits(ref.watch(calendarClientProvider), ref.watch(planProvider), ref.watch(editsProvider), calendars: ref.watch(calendarsProvider)),
 );
 
 /// Undo and redo over [Change]s; every edit goes through [apply].
@@ -243,6 +243,7 @@ class HistoryNotifier extends Notifier<HistoryState> {
       PlanCollections.links => data.links[w.id]?.toFields(),
       PlanCollections.canvases => data.canvases[w.id]?.toFields(),
       PlanCollections.placements => data.placements[w.id]?.toFields(),
+      PlanCollections.processing => data.processing[w.id]?.toFields(),
       _ => null,
     };
     final now = {for (final w in c.change.writes) w.path: current(w)};
@@ -364,6 +365,14 @@ final inspectorOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => Toggl
 
 /// The Standing Order panel (O): open or not, kept in this browser.
 final usoOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('uso', false));
+
+/// The Processing panel (Q): open or not, kept in this browser.
+final processingOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('processing', false));
+
+/// What is on the Processing list now, oldest first.
+final openProcessingProvider = Provider<List<ProcessingItem>>(
+  (ref) => ref.watch(planProvider).openProcessing(ref.watch(nowProvider)),
+);
 
 /// The Unified Standing Order, generated from the plan (`plan_core` [Uso]).
 final usoProvider = Provider<Uso>((ref) => Uso.of(ref.watch(planProvider), now: ref.watch(nowProvider), analysis: ref.watch(analysisProvider)));

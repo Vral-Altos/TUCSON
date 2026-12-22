@@ -9,6 +9,7 @@ import '../format.dart';
 import '../reminders.dart';
 import '../theme.dart';
 import 'floating.dart';
+import 'rollouts.dart';
 
 /// The details of the one selected node or link, beside the canvas. Every
 /// field saves on Enter or when it loses focus; Esc in a field restores it.
@@ -267,6 +268,16 @@ class _NodePanel extends ConsumerWidget {
         if (node.kind == NodeKind.event || fromCalendar || (node.kind.canHoldEvent && node.isTimed && node.endAt != null)) ...[
           _label('Calendar'),
           _CalendarPicker(node: node, readOnly: readOnly),
+        ],
+        if (data.rollouts.isNotEmpty) ...[
+          _label('Rollout'),
+          if (readOnly)
+            Text(node.rollouts.isEmpty ? 'Default' : [for (final id in node.rollouts) ?data.rollouts[id]?.name].join(', '), style: TextStyle(fontSize: 13, color: VaColors.text))
+          else ...[
+            RolloutChoice(chosen: node.rollouts, onChanged: (l) => applyRollouts(context, ref, ref.read(editsProvider).setRollouts({node.id}, l),
+                l.isEmpty ? 'In the Default Rollout.' : 'Only in ${l.map((id) => '"${data.rollouts[id]?.name}"').join(' and ')}.')),
+            if (node.rollouts.isEmpty) _RolloutExceptions(node: node, onFocusNode: onFocusNode),
+          ],
         ],
         _label('When'),
         _TimeRow(
@@ -661,7 +672,7 @@ class _BranchRow extends ConsumerWidget {
       BranchOutcome.rejected => VaColors.faint,
       BranchOutcome.pending => VaColors.warning,
     };
-    void resolve(BranchOutcome o) => ref.read(historyProvider.notifier).apply(ref.read(editsProvider).resolve(link.id, o));
+    void resolve(BranchOutcome o) => resolveBranchLink(context, ref, link.id, o);
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
@@ -762,7 +773,7 @@ class _LinkPanel extends ConsumerWidget {
             selected: link.outcome,
             label: (o) => switch (o) { BranchOutcome.pending => 'Pending', BranchOutcome.taken => 'Taken', BranchOutcome.rejected => 'Rejected' },
             color: (o) => switch (o) { BranchOutcome.taken => VaColors.success, BranchOutcome.rejected => VaColors.danger, _ => VaColors.warning },
-            onSelect: readOnly ? null : (o) => apply(edits.resolve(link.id, o)),
+            onSelect: readOnly ? null : (o) => resolveBranchLink(context, ref, link.id, o),
           ),
           Padding(
             padding: const EdgeInsets.only(top: 6),
@@ -830,6 +841,49 @@ class _MultiPanel extends ConsumerWidget {
 /// "From Google Calendar", with a link to the event.
 /// Which calendar an Event, Task or Session is in: picking one puts it there (made, moved, or
 /// for None, deleted from Google Calendar and kept as plan only).
+/// For a Default event: the Rollouts it does not happen in, or happens
+/// differently in.
+class _RolloutExceptions extends ConsumerWidget {
+  const _RolloutExceptions({required this.node, required this.onFocusNode});
+  final PlanNode node;
+  final void Function(String) onFocusNode;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final data = ref.watch(planProvider);
+    final state = ref.watch(rolloutsProvider);
+    final open = [for (final r in Rollouts.ordered(data)) if (state.statusOf(r) == RolloutStatus.possible) r];
+    if (open.isEmpty) return const SizedBox.shrink();
+    final out = [for (final r in open) if (r.omits.contains(node.id)) r];
+    return Row(children: [
+      Expanded(child: Text(out.isEmpty ? '' : 'Not in ${out.map((r) => '"${r.name}"').join(', ')}', style: TextStyle(fontSize: 12, color: VaColors.muted))),
+      PopupMenuButton<VoidCallback>(
+        key: const ValueKey('rollout-exception'),
+        tooltip: 'In one Rollout only',
+        color: VaColors.panel,
+        onSelected: (run) => run(),
+        itemBuilder: (_) => [
+          for (final r in open) ...[
+            if (!r.omits.contains(node.id))
+              PopupMenuItem(height: 34, value: () {
+                final (change, id) = ref.read(editsProvider).variant(node.id, r.id);
+                applyRollouts(context, ref, change, 'A version of its own in "${r.name}": change it as you like.');
+                WidgetsBinding.instance.addPostFrameCallback((_) => ref.read(selectionProvider.notifier).nodes({id}));
+              }, child: Text('Different in "${r.name}"', style: const TextStyle(fontSize: 13))),
+            PopupMenuItem(height: 34, value: () => applyRollouts(context, ref, ref.read(editsProvider).setOmitted({node.id}, r.id, !r.omits.contains(node.id)),
+                r.omits.contains(node.id) ? 'Back in "${r.name}".' : 'Left out of "${r.name}".'),
+              child: Text(r.omits.contains(node.id) ? 'Also in "${r.name}"' : 'Not in "${r.name}"', style: const TextStyle(fontSize: 13))),
+          ],
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: Text('Except in…', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: VaColors.accentText)),
+        ),
+      ),
+    ]);
+  }
+}
+
 class _CalendarPicker extends ConsumerWidget {
   const _CalendarPicker({required this.node, required this.readOnly});
   final PlanNode node;
@@ -838,14 +892,16 @@ class _CalendarPicker extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final calendars = ref.watch(calendarsProvider);
-    final current = node.isFromCalendar ? node.calendarId : null;
+    // Of something only possible: where it goes once its Rollout is taken.
+    final waits = !node.isFromCalendar && node.rollouts.isNotEmpty && node.calendarId != null;
+    final current = node.isFromCalendar || waits ? node.calendarId : null;
     final info = calendars.where((c) => c.id == current).firstOrNull;
     Widget row(String name, String? hex) => Row(children: [
       Icon(Icons.circle, size: 10, color: calendarColor(hex) ?? VaColors.faint),
       const SizedBox(width: 8),
       Flexible(child: Text(name, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: VaColors.text))),
     ]);
-    final label = current == null ? row('None (plan only)', null) : row(info?.name ?? current, info?.color ?? node.color);
+    final label = current == null ? row('None (plan only)', null) : row('${info?.name ?? current}${waits ? ' (once it happens)' : ''}', info?.color ?? node.color);
     if (readOnly) return label;
     return PopupMenuButton<String>(
       key: const ValueKey('calendar-picker'),

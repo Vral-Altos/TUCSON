@@ -207,6 +207,9 @@ class CanvasLayout {
 
     /// Level of detail on the timescale (null: everything is drawn).
     Lod? lod,
+
+    /// Which nodes a timescale shows at all (the Rollouts; null: every one).
+    bool Function(PlanNode n)? shows,
   }) {
     final placements = <String, Placement>{
       for (final p in data.placementsOn(canvas.id)) p.nodeId: p,
@@ -221,6 +224,7 @@ class CanvasLayout {
     Set<String>? nextOfProject;
     final hidden = canvas.kind == CanvasKind.timescale ? canvas.hiddenCalendars.toSet() : const <String>{};
     bool drawn(PlanNode n) {
+      if (shows != null && canvas.kind == CanvasKind.timescale && !shows(n)) return false;
       // The legend hides a calendar's events on this timescale.
       if (hidden.isNotEmpty && n.isFromCalendar && hidden.contains(n.calendarId)) return false;
       if (lod == null || canvas.kind != CanvasKind.timescale || !n.isTimed) return true;

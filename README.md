@@ -56,6 +56,11 @@ in `state/profile.md`). This repo holds:
   are matched by calendar and event id (so events made or moved in the app
   stay the same node); the status document lists the calendars for the
   app's pickers (`calendarList`).
+- **Rollouts** (`plan_core` `Rollouts`; `rollout_list`, `rollout_create`,
+  `rollout_update`, `rollout_delete`, `rollout_resolve`): possible sequences
+  of events with preconditions. A possible one's events stay out of Google
+  Calendar, reminders, the digest and the scheduler; `sync-calendar` follows
+  what was taken or rejected in the app.
 - **Cascade and Processing** (`plan_core` `Cascade`, `PlanAudit`,
   `PlanProcessing`): new writes keep to goal → project → milestone →
   (feature) → task → (subtask) → session; what does not add up is listed with

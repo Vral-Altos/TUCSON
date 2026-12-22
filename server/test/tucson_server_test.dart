@@ -685,6 +685,54 @@ void main() {
       expect((await ok('calendar_sync'))['created'], 0);
     });
 
+    test('Rollouts: only possible ones stay out of Google; taking one writes its events, removes what it leaves out, and rejects its alternative', () async {
+      final now = DateTime.now().toUtc();
+      String at(int h) => now.add(Duration(hours: h)).toIso8601String();
+      final run = apis.addEvent('Run', at(30), at(31));
+      await ok('calendar_sync');
+      final runId = calendarNodeId('primary', run['id'] as String);
+
+      final rain = ((await ok('rollout_create', {'name': 'Rain', 'conditions': ['it rains']}))['rollout'] as Map)['id'];
+      await fails('rollout_create', {'name': 'rain', 'conditions': []});
+      await ok('rollout_create', {'name': 'Dry', 'conditions': ['it is dry'], 'alternativeTo': 'Rain'});
+      final gym = await ok('plan_create_node', {'kind': 'event', 'title': 'Gym', 'startAt': at(30), 'endAt': at(32), 'rollouts': ['Rain'], 'calendarId': 'primary'});
+      final swim = await ok('plan_create_node', {'kind': 'event', 'title': 'Swim', 'startAt': at(33), 'endAt': at(34), 'rollouts': ['dry'], 'calendarId': 'primary'});
+      await fails('plan_create_node', {'kind': 'event', 'title': 'x', 'rollouts': ['Snow']});
+      final edited = await ok('rollout_update', {'rollout': 'Rain', 'leaveOut': [runId]});
+      expect(edited['calendar'], isNull); // nothing is decided yet
+      expect(apis.calendars['primary']!.values.map((e) => e['summary']), ['Run']);
+
+      var r = ((await ok('rollout_list'))['rollouts'] as List).cast<Map>();
+      expect(r.map((x) => (x['name'], x['status'], (x['nodes'] as List).length, (x['leavesOut'] as List).length)), [('Rain', 'possible', 1, 1), ('Dry', 'possible', 1, 0)]);
+      expect(r.first['alternatives'], ['Dry']);
+      expect(((await ok('plan_overview'))['nodes'] as List).cast<Map>().where((n) => (n['flags'] as List).contains('possible')).map((n) => n['title']).toSet(), {'Gym', 'Swim'});
+
+      final taken = await ok('rollout_resolve', {'rollout': 'Rain', 'status': 'taken', 'reason': 'forecast'});
+      expect((taken['calendar'] as Map)['added'], ['Gym']);
+      expect((taken['calendar'] as Map)['removed'], ['Run']);
+      Iterable<Object?> live() => apis.calendars['primary']!.values.where((e) => e['status'] != 'cancelled').map((e) => e['summary']);
+      expect(live(), ['Gym']);
+      Future<Map<String, Object?>> node(Object? id) async => (await db.get('${PlanCollections.nodes}/$id'))!.data;
+      expect((await node(gym['nodeId']))['eventId'], isNotNull);
+      expect((await node(runId))['eventId'], isNull);
+      expect((await node(runId))['startAt'], isNotNull); // it may still come back
+      expect((await db.get('${PlanCollections.rollouts}/$rain'))!.data['status'], 'taken');
+      expect((await ok('calendar_sync'))['created'], 0); // held by its node, not mirrored twice
+
+      // Open again: back as it was.
+      await ok('rollout_resolve', {'rollout': 'Rain', 'status': 'possible'});
+      expect(live(), ['Run']);
+      expect((await node(gym['nodeId']))['eventId'], isNull);
+      r = ((await ok('rollout_list'))['rollouts'] as List).cast<Map>();
+      expect(r.last['status'], 'rejected'); // his to reopen
+
+      // Into a Rollout, then back to Default.
+      await ok('plan_update_node', {'id': swim['nodeId'], 'rollouts': <String>[]});
+      expect(live().toSet(), {'Run', 'Swim'});
+      await ok('rollout_delete', {'rollout': 'Rain'});
+      expect(await db.get('${PlanCollections.nodes}/${gym['nodeId']}'), isNull);
+    });
+
     test('Processing: the audit and TUCSON\'s questions in one list; an answer is not asked again', () async {
       final first = await ok('processing_list');
       List<Map> entries(Map r) => (r['entries'] as List).cast<Map>();

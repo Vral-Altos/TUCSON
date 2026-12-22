@@ -61,8 +61,9 @@ class ProcessingDigest {
 
   /// What he is in the middle of, or about to start.
   static String? _busy(PlanData data, DateTime now) {
+    final rollouts = Rollouts(data);
     for (final n in data.nodes.values) {
-      if (n.startAt == null || n.status == NodeStatus.dropped || n.kind.isPoint) continue;
+      if (rollouts.stateOf(n) != RolloutState.on || n.startAt == null || n.status == NodeStatus.dropped || n.kind.isPoint) continue;
       final end = n.endAt ?? n.startAt!.add(const Duration(minutes: 30));
       // Whole days: holidays and birthdays are free time, a shift is not.
       final shift = n.isCalendarEvent && n.title.trim().toLowerCase().startsWith('shift');

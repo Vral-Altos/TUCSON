@@ -328,7 +328,16 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   /// Each node's last level-of-detail state on this canvas (hysteresis).
   final _lodVisible = <String, bool>{};
 
+  /// The timescale shows what happens and what may; with a Rollout in focus,
+  /// that one's sequence only.
+  bool Function(PlanNode)? _rolloutFilter(PlanData data) {
+    if (data.rollouts.isEmpty) return null;
+    final r = ref.read(rolloutsProvider), focus = ref.read(focusedRolloutProvider);
+    return (n) => focus == null ? r.stateOf(n) != RolloutState.off : r.happensIn(n, focus.id);
+  }
+
   CanvasLayout _computeLayout(PlanData data) => CanvasLayout.of(
+    shows: _rolloutFilter(data),
     data: data,
     canvas: widget.canvas,
     pxPerHour: view.pxPerHour,
@@ -513,9 +522,22 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     setState(() {
       _dropMenu();
       _editSession++;
+      if (_edit is! _CreateEdit) _editRollout = ref.read(focusedRolloutProvider)?.id;
       _edit = _CreateEdit(() => view.toScreen(anchorWorld),
           world: anchorWorld, kindHint: kindHint, linkFrom: linkFrom, linkFromKind: linkFromKind ?? _data.nodes[linkFrom]?.kind, time: time);
     });
+  }
+
+  /// The Rollout what is being typed goes in (null: Default); the focused one
+  /// to begin with.
+  String? _editRollout;
+
+  /// What `?token` names, else the one picked under the editor.
+  List<String> _rolloutsFor(String? token) {
+    if (token == null) return [?_editRollout];
+    final match = matchRollout(token, _data);
+    if (!match.matched) _tell('No Rollout matches ?$token: it is in the Default one.');
+    return [?match.id];
   }
 
   void _commitCreate(_CreateEdit e, String text, Continuation next) {
@@ -545,6 +567,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     // pin it to a lane of the horizontal layout.
     final place = !(isVertical && widget.canvas.showAllTimed && start != null);
     final title = q.title.isEmpty ? text : q.title;
+    final rollouts = _rolloutsFor(q.rollout);
     final Change change;
     final String id;
     if (kind == NodeKind.event || (kind.canHoldEvent && start != null && end != null)) {
@@ -552,12 +575,12 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       (change, id) = ref.read(eventEditsProvider).create(
         kind: kind, title: title, canvasId: widget.canvas.id, x: x, y: y, startAt: start, endAt: end, priority: q.priority ?? 0,
         dueAt: q.dueAt, linkFrom: e.linkFrom, linkFromKind: e.linkFromKind, place: place,
-        calendar: _calendarFor(q.calendar, remember: true),
+        calendar: _calendarFor(q.calendar, remember: true), rollouts: rollouts,
       );
     } else {
       (change, id) = ref.read(editsProvider).createNode(
         kind: kind, title: title, canvasId: widget.canvas.id, x: x, y: y, priority: q.priority ?? 0, startAt: start, endAt: end,
-        dueAt: q.dueAt, linkFrom: e.linkFrom, linkFromKind: e.linkFromKind, place: place,
+        dueAt: q.dueAt, linkFrom: e.linkFrom, linkFromKind: e.linkFromKind, place: place, rollouts: rollouts,
       );
     }
     _apply(change);
@@ -1570,7 +1593,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       case '0' || '1' || '2' || '3' when sel.nodes.isNotEmpty:
         _setPriority(sel.nodes, int.parse(e.character!));
       case 'y' when sel.singleLink != null:
-        _apply(ref.read(editsProvider).resolve(sel.singleLink!, BranchOutcome.taken));
+        resolveBranchLink(context, ref, sel.singleLink!, BranchOutcome.taken);
       case 'k' when sel.singleLink != null:
         _cycleLinkKind(sel.singleLink!);
       default:
@@ -1624,6 +1647,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         if (n.kind == NodeKind.event)
           for (final k in const [NodeKind.session, NodeKind.task])
             MenuItem('Make it a ${k.label}…', () => convertNodes(context, ref, ids, k), icon: kindIcon(k)),
+        if (_data.rollouts.isNotEmpty) MenuItem('Rollout…', () => showRolloutPicker(context, ref, ids), icon: Icons.alt_route_rounded),
         if (ids.length > 1) MenuItem('Link first → others', _linkSelection, icon: Icons.trending_flat_rounded, shortcut: 'L'),
         MenuItem('Duplicate', _duplicateSelection, icon: Icons.copy_rounded, shortcut: '⌘D'),
         MenuItem(ids.every((id) => _data.nodes[id]?.pin != null) ? 'Unpin from the Standing Order' : 'Pin to the Standing Order',
@@ -1645,9 +1669,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         if (l.kind == LinkKind.branch) ...[
           const MenuItem.divider(),
           MenuItem('Edit condition', () => _startCondition(linkId), icon: Icons.edit_outlined, shortcut: '↵'),
-          MenuItem('Take this branch', () => _apply(edits.resolve(linkId, BranchOutcome.taken)), icon: Icons.check_rounded, shortcut: 'Y', color: VaColors.success),
-          MenuItem('Reject', () => _apply(edits.resolve(linkId, BranchOutcome.rejected)), icon: Icons.close_rounded),
-          MenuItem('Back to pending', () => _apply(edits.resolve(linkId, BranchOutcome.pending)), icon: Icons.help_outline_rounded),
+          MenuItem('Take this branch', () => resolveBranchLink(context, ref, linkId, BranchOutcome.taken), icon: Icons.check_rounded, shortcut: 'Y', color: VaColors.success),
+          MenuItem('Reject', () => resolveBranchLink(context, ref, linkId, BranchOutcome.rejected), icon: Icons.close_rounded),
+          MenuItem('Back to pending', () => resolveBranchLink(context, ref, linkId, BranchOutcome.pending), icon: Icons.help_outline_rounded),
         ],
         const MenuItem.divider(),
         MenuItem('Delete link', () => _apply(edits.deleteLinks({linkId})), icon: Icons.delete_outline_rounded, color: VaColors.danger),
@@ -1673,7 +1697,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   // ───────────────────────────── build ─────────────────────────────
 
   Widget _card(PlanNode node, NodeBox box, PlanAnalysis a, ReminderSettings reminders, DateTime now) {
-    final flags = NodeFlags.of(node.id, a, reminds: reminders.remindAt(node, now) != null);
+    // Its own, whether or not the plan has caught up with a drag.
+    final condition = node.rollouts.isEmpty ? null : ref.read(rolloutsProvider).conditionOf(node);
+    final flags = NodeFlags.of(node.id, a, reminds: condition == null && reminders.remindAt(node, now) != null, condition: condition);
     final key = (node, flags, box.shape, box.rect.size);
     final cached = _cards[node.id];
     if (cached != null && cached.$1 == key) return cached.$2;
@@ -1690,6 +1716,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final analysis = ref.watch(analysisProvider);
     final now = ref.watch(nowProvider);
     final reminders = ref.watch(reminderSettingsProvider);
+    ref.watch(focusedRolloutProvider); // which nodes show
     final selection = ref.watch(selectionProvider);
     if (_clearOverridesOnData) {
       // The written data is here: drop the drag overrides.
@@ -1779,7 +1806,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           if (isTimescale)
             IgnorePointer(
               child: CustomPaint(
-                painter: StickyLabelsPainter(view: view, layout: layout, nodes: data.nodes, analysis: analysis),
+                painter: StickyLabelsPainter(view: view, layout: layout, nodes: data.nodes, analysis: analysis, conditions: {
+                  if (data.rollouts.isNotEmpty)
+                    for (final n in data.nodes.values)
+                      if (n.rollouts.isNotEmpty) n.id: ?ref.read(rolloutsProvider).conditionOf(n),
+                }),
               ),
             ),
           IgnorePointer(
@@ -1895,6 +1926,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
           kindHint: edit.kindHint,
           fixedTime: edit.time,
           calendarChip: _calendarChip,
+          rollouts: [for (final r in Rollouts.ordered(data)) if (ref.read(rolloutsProvider).statusOf(r) != RolloutStatus.rejected) (r.id, r.name)],
+          rollout: _editRollout,
+          matchRollout: (token) => matchRollout(token, data).id,
+          onRollout: (id) => setState(() => _editRollout = id),
           placeholder: edit.linkFrom != null
               ? 'Next: ${(edit.kindHint ?? NodeKind.task).label.toLowerCase()}…'
               : 'New ${(edit.kindHint ?? NodeKind.task).label.toLowerCase()}…',

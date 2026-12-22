@@ -211,7 +211,7 @@ class _Audit {
 
   /// Open work left under [n] in minutes, and how much of it has no estimate.
   ({int minutes, int unknown, int count}) _left(PlanNode n, Set<String> seen) {
-    if (!_open(n) || !seen.add(n.id)) return (minutes: 0, unknown: 0, count: 0);
+    if (!_open(n) || a.possible.contains(n.id) || !seen.add(n.id)) return (minutes: 0, unknown: 0, count: 0);
     final kids = [for (final k in _kids(n.id)) if (k.kind != NodeKind.event) k];
     if (_work.contains(n.kind) && (_minutes(n) != null || kids.isEmpty)) {
       final m = _minutes(n);
@@ -243,7 +243,7 @@ class _Audit {
       final left = _left(m, {});
       final late = [
         for (final k in _under_(m.id))
-          if (_open(k) && _dayAfter(k.dueAt ?? k.startAt, date)) k,
+          if (_open(k) && !a.possible.contains(k.id) && _dayAfter(k.dueAt ?? k.startAt, date)) k,
       ];
       final days = date.difference(now).inMinutes / (24 * 60);
       final room = days <= 0 ? 0 : (days * PlanAudit.hoursPerDay * 60).ceil();
@@ -259,7 +259,7 @@ class _Audit {
     }
     for (final t in _all(const [NodeKind.task, NodeKind.subtask])) {
       final est = t.estMinutes;
-      final sessions = [for (final k in _kids(t.id)) if (k.kind == NodeKind.session) k];
+      final sessions = [for (final k in _kids(t.id)) if (k.kind == NodeKind.session && !a.possible.contains(k.id)) k];
       if (est == null || sessions.isEmpty) continue;
       final covered = sessions.fold<int>(0, (m, s) => m + (_minutes(s) ?? 0));
       if (sessions.any((s) => _minutes(s) == null) || covered >= est * 0.8) continue;

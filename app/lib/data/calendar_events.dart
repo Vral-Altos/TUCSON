@@ -136,9 +136,13 @@ class EventEdits {
     String? linkFrom,
     NodeKind? linkFromKind,
     bool place = true,
+
+    /// The Rollouts it is in: while they are only possible it stays out of
+    /// Google Calendar ([calendar] is where it goes once one is taken).
+    List<String> rollouts = const [],
   }) {
-    final synced = calendar != null && startAt != null && kind.canHoldEvent && (kind == NodeKind.event || endAt != null);
-    if (!synced && kind != NodeKind.event) calendar = null;
+    final synced = calendar != null && _happens(rollouts) && startAt != null && kind.canHoldEvent && (kind == NodeKind.event || endAt != null);
+    if (!synced && kind != NodeKind.event && (rollouts.isEmpty || startAt == null)) calendar = null;
     final eventId = synced ? newEventId() : null;
     final (change, id) = edits.createNode(
       kind: kind,
@@ -156,6 +160,7 @@ class EventEdits {
       calendarId: calendar?.id,
       eventId: eventId,
       color: calendar?.color,
+      rollouts: rollouts,
     );
     if (!synced) return (change, id);
     return (
@@ -164,6 +169,42 @@ class EventEdits {
       ]),
       id,
     );
+  }
+
+  late final _rollouts = Rollouts(data);
+
+  /// Something in [rollouts] is on the plan (not only possible).
+  bool _happens(List<String> rollouts) =>
+      _rollouts.stateOf(PlanNode(id: '', kind: NodeKind.event, title: '', rollouts: rollouts)) == RolloutState.on;
+
+  /// [change] to Rollouts (or their branches), with Google Calendar
+  /// following: what happens now goes in, what no longer does comes out.
+  /// [kept] says what could not be taken out, and why.
+  Future<({Change change, List<String> kept})> following(Change change) async {
+    if (change.isEmpty) return (change: change, kept: const <String>[]);
+    final after = data.after(change);
+    final before = {for (final n in rolloutCalendar(data, _clock()).add) n.id};
+    final due = rolloutCalendar(after, _clock());
+    final next = PlanEdits(after, edits.newId, clock: _clock);
+    final steps = <CalendarStep>[], released = <PlanNode>[], held = <PlanNode>[], kept = <String>[];
+    for (final n in due.add) {
+      final to = before.contains(n.id) ? null : calendars.where((c) => c.id == n.calendarId && c.writable).firstOrNull;
+      if (to == null) continue;
+      final eventId = newEventId();
+      steps.add(_insert(to.id, eventId, n));
+      held.add(n.copyWith(source: NodeSources.calendar, eventId: eventId, color: to.color));
+    }
+    for (final n in due.remove) {
+      try {
+        if (await _removable(n, verb: 'taken out')) steps.add(DeleteStep(n.calendarId!, n.eventId!));
+        released.add(n);
+      } on CalendarWriteError catch (e) {
+        if (e.status != null) rethrow;
+        kept.add(e.message);
+      }
+    }
+    final all = Change.join(change.label, [change, next.updateNodes(held), next.releaseEvents(released)]);
+    return (change: steps.isEmpty ? all : CalendarChange(all.label, all.writes, steps), kept: kept);
   }
 
   /// The event as Google has it now; refused when it was deleted there or
@@ -214,7 +255,11 @@ class EventEdits {
   Future<Change> setCalendar(PlanNode node, CalendarInfo? to) async {
     if (to != null && !node.kind.canHoldEvent) throw CalendarWriteError('Only events, tasks and sessions go in a calendar.');
     final from = node.isFromCalendar ? node.calendarId : null;
-    if (from == to?.id) return Change('Calendar', const []);
+    if (from == to?.id && (from != null || node.calendarId == null)) return Change('Calendar', const []);
+    if (from == null && _rollouts.stateOf(node) != RolloutState.on) {
+      // Only possible: where it goes once its Rollout is taken.
+      return edits.updateNodes([node.copyWith(calendarId: to?.id)], label: 'Calendar');
+    }
     if (from == null) {
       if (node.startAt == null) throw CalendarWriteError('Give "${node.title}" a time first.');
       final eventId = newEventId();
@@ -254,7 +299,7 @@ class EventEdits {
     for (final w in change.writes) {
       final n = w.collection == PlanCollections.nodes && w.after != null ? PlanNode.fromFields(w.id, w.after!) : null;
       final waiting = n != null && n.kind.canHoldEvent && !n.isFromCalendar && n.eventId == null && n.calendarId != null &&
-          n.isTimed && data.nodes[n.id]?.isTimed == false;
+          n.isTimed && data.nodes[n.id]?.isTimed == false && _happens(n.rollouts);
       final to = waiting ? calendars.where((c) => c.id == n.calendarId && c.writable).firstOrNull : null;
       if (to == null) {
         writes.add(w);

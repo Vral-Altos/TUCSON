@@ -50,7 +50,7 @@ class Uso {
       return null;
     }
 
-    bool open(PlanNode n) => !n.status.isClosed && !a.offPath.contains(n.id);
+    bool open(PlanNode n) => !n.status.isClosed && !a.offPath.contains(n.id) && !a.possible.contains(n.id);
     bool soon(PlanNode n) {
       final when = n.startAt ?? n.dueAt;
       return when == null || when.isBefore(until);

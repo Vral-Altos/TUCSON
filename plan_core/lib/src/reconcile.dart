@@ -1,4 +1,5 @@
 import 'models.dart';
+import 'rollouts.dart';
 import 'processing.dart';
 
 /// How sure a [DuplicateMatch] is.
@@ -78,7 +79,9 @@ abstract final class Reconciler {
   static List<DuplicateMatch> matches(PlanData data, {DateTime? from}) {
     final keys = <String, TitleKey>{};
     TitleKey key(PlanNode n) => keys[n.id] ??= TitleKey.of(n.title);
-    bool live(PlanNode n) => n.status != NodeStatus.dropped;
+    // What is only possible may well copy what is planned.
+    final rollouts = Rollouts(data);
+    bool live(PlanNode n) => n.status != NodeStatus.dropped && rollouts.stateOf(n) == RolloutState.on;
     bool recent(PlanNode n) => from == null || !(n.effectiveEnd ?? from).isBefore(from);
 
     final events = [
@@ -97,7 +100,7 @@ abstract final class Reconciler {
     // 1. By id: the Event node beside a scheduled Task or Session (how it
     // was kept before one object was one node).
     for (final n in data.nodes.values) {
-      if (n.scheduledEventId == null || n.isFromCalendar) continue;
+      if (n.scheduledEventId == null || n.isFromCalendar || !live(n)) continue;
       final e = byEventId[n.scheduledEventId] ?? data.nodes[n.scheduledEventId];
       if (e != null && e.kind == NodeKind.event && e.id != n.id) {
         add(DuplicateMatch(n.id, e.id, MatchConfidence.explicit, 'the event this ${n.kind.label} was scheduled with'));
@@ -109,7 +112,7 @@ abstract final class Reconciler {
       (linked[l.to] ??= {}).add(l.from);
       if (l.id != 'gcal_link_${l.to}') continue;
       final n = data.nodes[l.from]!, e = data.nodes[l.to]!;
-      if (e.kind != NodeKind.event || !live(e) || e.seriesId != null || !n.kind.canHoldEvent || n.isFromCalendar) continue;
+      if (e.kind != NodeKind.event || !live(e) || e.seriesId != null || !n.kind.canHoldEvent || n.isFromCalendar || !live(n)) continue;
       if (_work.contains(n.kind) && n.isTimed) continue; // its own time: compared below
       if (key(n).similarity(key(e)) >= 0.5 && key(n).part == key(e).part) {
         add(DuplicateMatch(n.id, e.id, MatchConfidence.explicit, 'the event made for this ${n.kind.label}'));
@@ -165,7 +168,7 @@ abstract final class Reconciler {
     }
     final hasChildren = {for (final l in data.liveLinks) if (l.kind == LinkKind.breakdown) l.from};
     for (final n in data.nodes.values) {
-      if (!_work.contains(n.kind) || n.isTimed || n.status.isClosed || hasChildren.contains(n.id)) continue;
+      if (!_work.contains(n.kind) || !live(n) || n.isTimed || n.status.isClosed || hasChildren.contains(n.id)) continue;
       PlanNode? best;
       var score = 0.0;
       for (final e in events) {

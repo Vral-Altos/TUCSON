@@ -16,6 +16,7 @@ import 'overlays/floating.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
 import 'overlays/processing.dart';
+import 'overlays/rollouts.dart';
 import 'overlays/uso.dart';
 import 'notifications.dart';
 import 'phone/event_sheet.dart';
@@ -167,6 +168,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       ref.read(processingOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
     }
+    if (e.character == 'w' || e.character == 'W') {
+      ref.read(rolloutsOpenProvider.notifier).toggle();
+      return KeyEventResult.handled;
+    }
     if (e.character == 'i' || e.character == 'I') {
       ref.read(inspectorOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
@@ -197,6 +202,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand('Chat with TUCSON', Icons.forum_outlined, _openChat, shortcut: 'C'),
       PaletteCommand('Standing Order', Icons.format_list_numbered_rounded, () => ref.read(usoOpenProvider.notifier).toggle(), shortcut: 'O'),
       PaletteCommand('Processing list', Icons.inbox_outlined, () => ref.read(processingOpenProvider.notifier).toggle(), shortcut: 'Q'),
+      PaletteCommand('Rollouts', Icons.alt_route_rounded, () => ref.read(rolloutsOpenProvider.notifier).toggle(), shortcut: 'W'),
       PaletteCommand("TUCSON's changes", Icons.auto_awesome_rounded, () => setState(() => _palette = PaletteMode.tucson)),
       PaletteCommand('New node here', Icons.add_rounded, () => _canvas?.quickCreate(), shortcut: 'N'),
       PaletteCommand('New Flow canvas', Icons.account_tree_outlined, () => _newCanvas(CanvasKind.flow)),
@@ -207,7 +213,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand(ref.read(splitProvider) == null ? 'Split view: two canvases' : 'Close the split', Icons.vertical_split_outlined, _toggleSplit, shortcut: '⌘\\'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
-      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'processing', 'chat', 'inspector', 'palette'])),
+      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'processing', 'rollouts', 'chat', 'inspector', 'palette'])),
       if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
     ];
   }
@@ -272,6 +278,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       final chatOpen = ref.watch(chatOpenProvider);
       final usoOpen = ref.watch(usoOpenProvider);
       final processingOpen = ref.watch(processingOpenProvider);
+      final rolloutsOpen = ref.watch(rolloutsOpenProvider);
       // Beside a vertical timescale's hours, not over them.
       final left = canvas.kind == CanvasKind.timescale && canvas.vertical ? VaTimeAxis.gutterWidth + 10 : 12.0;
       const chatWidth = 400.0;
@@ -297,6 +304,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     chatOpen: chatOpen,
                     onUso: () => ref.read(usoOpenProvider.notifier).toggle(),
                     onProcessing: () => ref.read(processingOpenProvider.notifier).toggle(),
+                    onRollouts: () => ref.read(rolloutsOpenProvider.notifier).toggle(),
                     onSplit: _toggleSplit,
                     split: split != null,
                   ),
@@ -325,6 +333,18 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                       key: processingDropKeys[0],
                       onFocusNode: _focusNode,
                       onClose: () => ref.read(processingOpenProvider.notifier).set(false),
+                      maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
+                    ),
+                  ),
+                ),
+              if (rolloutsOpen)
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'rollouts',
+                    dock: (w, p) => Offset(left + (usoOpen ? 350 : 0) + (processingOpen ? 390 : 0), top),
+                    child: RolloutsPanel(
+                      onFocusNode: _focusNode,
+                      onClose: () => ref.read(rolloutsOpenProvider.notifier).set(false),
                       maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
                     ),
                   ),
@@ -610,6 +630,28 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
     ),
   );
 
+  /// The Rollouts; one in focus shows alone with the Default.
+  void _rollouts(BuildContext context) => showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: VaColors.panel,
+    isScrollControlled: true,
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
+    builder: (sheet) => SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const SizedBox(width: 8),
+          Expanded(child: Text('Rollouts', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text))),
+          TextButton(key: const ValueKey('rollout-new'), onPressed: () => editRollout(sheet, ref), child: const Text('New')),
+        ]),
+        RolloutList(onFocusNode: (id) {
+          Navigator.of(sheet).pop();
+          _canvasKeys[canvas.id]?.currentState?.flyTo(id);
+        }),
+      ]),
+    ),
+  );
+
   void _next(BuildContext context) {
     final data = ref.read(planProvider);
     final a = ref.read(analysisProvider);
@@ -699,10 +741,17 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                       ),
                     ),
                   ),
-                  TextButton.icon(
+                  IconButton(
+                    key: const ValueKey('phone-next'),
+                    tooltip: 'Next actions',
                     onPressed: () => _next(context),
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                    label: const Text('Next'),
+                    icon: Icon(Icons.bolt_rounded, size: 20, color: VaColors.muted),
+                  ),
+                  IconButton(
+                    key: const ValueKey('phone-rollouts'),
+                    tooltip: 'Rollouts',
+                    onPressed: () => _rollouts(context),
+                    icon: Icon(Icons.alt_route_rounded, size: 20, color: ref.watch(focusedRolloutProvider) == null ? VaColors.muted : VaColors.accentText),
                   ),
                   IconButton(
                     key: const ValueKey('phone-processing'),

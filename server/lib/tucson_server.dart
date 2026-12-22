@@ -18,6 +18,7 @@ import 'src/calendar_mirror.dart';
 import 'src/plan.dart';
 import 'src/reconcile.dart';
 import 'src/reminder_store.dart';
+import 'src/rollouts.dart';
 import 'src/schedule.dart';
 import 'src/sessions.dart';
 
@@ -30,6 +31,7 @@ export 'src/processing_digest.dart';
 export 'src/reconcile.dart';
 export 'src/reminder_store.dart';
 export 'src/reminders.dart';
+export 'src/rollouts.dart';
 export 'src/schedule.dart';
 export 'src/sessions.dart';
 
@@ -195,6 +197,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           {
             'kind': Schema.string(description: 'goal | project | milestone | feature | task | subtask | session | event | decision | note. Default task.'),
             'title': Schema.string(),
+            'calendarId': Schema.string(description: 'With rollouts: the calendar its event goes in once one of them is taken.'),
             'notes': Schema.string(),
             'status': Schema.string(description: 'planned | active | done | dropped'),
             'priority': Schema.int(description: '0-3'),
@@ -229,7 +232,10 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             ..._planningFields,
             'clear': Schema.list(items: Schema.string(), description: 'Fields to clear: startAt, endAt, dueAt, or a planning field.'),
             'reason': Schema.string(),
-          }, required: ['id']): (a) => plan.updateNode(_str(a, 'id'), a),
+          }, required: ['id']): (a) {
+        final edit = plan.updateNode(_str(a, 'id'), a);
+        return a['rollouts'] is List ? _following(edit) : edit;
+      },
       _tool('uso_get',
           'The Unified Standing Order (Planning Protocol 2), generated from the plan: pinboard (pinned by hand), then '
           'open projects by priority, each with its open tasks, subtasks and Sessions for the next horizonDays in '
@@ -344,6 +350,52 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         'nodeIds': Schema.list(items: Schema.string()),
         'reason': Schema.string(),
       }, required: ['canvas', 'nodeIds']): (a) => plan.unplace(_str(a, 'canvas'), _ids(a, 'nodeIds'), reason: '${a['reason'] ?? ''}'),
+      _tool('rollout_list',
+          'The Rollouts: possible sequences of events, each with its preconditions, status (possible, taken, rejected), its '
+          'own nodes, the Default ones it leaves out, and overlaps within its sequence. What is in no Rollout is Default: '
+          'the same in all of them.', {}, readOnly: true): (_) => rollouts.list(),
+      _tool('rollout_create',
+          'Adds a possible sequence of events, told apart by its preconditions. Give it nodes with rollout_update add, or '
+          'rollouts on plan_create_node (with calendarId: where its events go once it is taken). Until then they stay out '
+          'of Google Calendar.',
+          {
+            'name': Schema.string(),
+            'conditions': Schema.list(items: Schema.string(), description: 'What must be true for it ("leave approved").'),
+            'alternativeTo': Schema.string(description: 'A Rollout (id or name) it excludes: taking one rejects the other.'),
+            'copy': Schema.bool(description: "Start from copies of that Rollout's events."),
+            'branchLinkId': Schema.string(description: 'The branch it goes with: then the branch\'s outcome is its status.'),
+            'notes': Schema.string(),
+            'reason': Schema.string(),
+          }, required: ['name', 'conditions']): (a) => rollouts.create(a),
+      _tool('rollout_update', 'Changes a Rollout: name, conditions, notes, order, what is in it and which Default events it leaves out.', {
+        'rollout': Schema.string(description: 'Id or name.'),
+        'name': Schema.string(),
+        'conditions': Schema.list(items: Schema.string()),
+        'notes': Schema.string(),
+        'order': Schema.num(),
+        'alternativeTo': Schema.string(),
+        'branchLinkId': Schema.string(),
+        'add': Schema.list(items: Schema.string(), description: 'Node ids to put in it (a Default one then is only in it).'),
+        'remove': Schema.list(items: Schema.string(), description: 'Node ids to take out (in no Rollout left: Default).'),
+        'leaveOut': Schema.list(items: Schema.string(), description: 'Default node ids that do not happen in it.'),
+        'putBack': Schema.list(items: Schema.string()),
+        'reason': Schema.string(),
+      }, required: ['rollout']): (a) => _thenMirror(rollouts.update(_str(a, 'rollout'), a)),
+      _tool('rollout_delete', 'Deletes a Rollout with what is only in it (a taken one leaves its events as Default).', {
+        'rollout': Schema.string(description: 'Id or name.'),
+        'reason': Schema.string(),
+      }, required: ['rollout']): (a) => _thenMirror(rollouts.delete(_str(a, 'rollout'), reason: '${a['reason'] ?? ''}')),
+      _tool('rollout_resolve',
+          'Records what happened: taken (its events go into Google Calendar, its alternatives and what it leaves out come '
+          'off the plan), rejected, or possible again.',
+          {
+            'rollout': Schema.string(description: 'Id or name.'),
+            'status': Schema.string(description: 'taken | rejected | possible'),
+            'reason': Schema.string(),
+          }, required: ['rollout', 'status']): (a) {
+        final status = RolloutStatus.values.where((s) => s.name == a['status']).firstOrNull ?? (throw const FormatException('status: taken | rejected | possible'));
+        return _thenMirror(rollouts.resolve(_str(a, 'rollout'), status, reason: '${a['reason'] ?? ''}'));
+      },
       _tool('processing_list',
           'What needs processing, as the operator sees it: what he unscheduled or put there, your questions, and what the '
           'audit finds now (noParent, noChildren, wrongLevel, looksLikeWork: an Event that reads like work, '
@@ -469,6 +521,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final PlanStore plan;
   final CalendarMirror mirror;
   final SessionScheduler sessions;
+  late final rollouts = RolloutService(plan, schedule, calendar, clock: _clock);
   final Telemetry? telemetry;
   final DateTime Function() _clock;
 
@@ -533,6 +586,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
 
   /// The planning fields (USO and Sessions) any node can carry.
   static Map<String, Schema> get _planningFields => {
+    'rollouts': Schema.list(items: Schema.string(), description: 'The Rollouts (ids or names) it is in; none or []: Default, in all of them.'),
     'area': Schema.string(description: 'Non-project work: admin | personal | recreational | … (project work is its project\'s).'),
     'sequence': Schema.num(description: 'Order within its project or area in the USO (lower first).'),
     'recurrence': Schema.string(description: 'daily | weekdays | an RRULE (FREQ=WEEKLY;BYDAY=MO,TH) | none.'),
@@ -640,7 +694,14 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   Future<Object?> _resolveBranch(Map<String, Object?> a) {
     final outcome = BranchOutcome.values.where((o) => o.name == a['outcome']).firstOrNull;
     if (outcome == null) throw const FormatException('outcome must be taken, rejected or pending');
-    return plan.resolve(_str(a, 'linkId'), outcome, reason: '${a['reason'] ?? ''}');
+    return _following(plan.resolve(_str(a, 'linkId'), outcome, reason: '${a['reason'] ?? ''}'));
+  }
+
+  /// Google Calendar follows when an edit changed which Rollout something is in.
+  Future<Object?> _following(Future<Map<String, Object?>> edit) async {
+    final r = await edit;
+    final calendar = await rollouts.follow(why: 'A plan edit');
+    return {...r, 'calendar': ?calendar};
   }
 
   static List<String> _ids(Map<String, Object?> a, String key) {

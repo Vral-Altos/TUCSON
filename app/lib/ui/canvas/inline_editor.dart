@@ -26,6 +26,10 @@ class InlineEditor extends StatefulWidget {
     this.parse = true,
     this.width = 300,
     this.calendarChip,
+    this.rollouts = const [],
+    this.rollout,
+    this.matchRollout,
+    this.onRollout,
   });
 
   final String initial;
@@ -51,6 +55,13 @@ class InlineEditor extends StatefulWidget {
   /// For an Event: the calendar it goes in for a typed `+token` (null: none
   /// typed) as a name and `#rrggbb` colour, or null for no chip.
   final (String, String?)? Function(String? token)? calendarChip;
+
+  /// The Rollouts it can go in (id, name), the one picked (null: Default),
+  /// what a typed `?token` names, and picking one.
+  final List<(String, String)> rollouts;
+  final String? rollout;
+  final String? Function(String token)? matchRollout;
+  final void Function(String? id)? onRollout;
 
   @override
   State<InlineEditor> createState() => _InlineEditorState();
@@ -199,11 +210,41 @@ class _Preview extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Wrap(spacing: 6, runSpacing: 4, children: chips),
+        if (w.rollouts.isNotEmpty && w.onRollout != null) ...[
+          const SizedBox(height: 6),
+          // Part of the field, so a click here does not leave the editor.
+          TextFieldTapRegion(
+            child: Wrap(spacing: 4, runSpacing: 4, children: [
+              for (final (id, name) in [(null, 'Default'), ...w.rollouts])
+                _pick(name, id == (q.rollout == null ? w.rollout : w.matchRollout?.call(q.rollout!)), () => w.onRollout!(id), key: ValueKey('new-rollout-${id ?? 'default'}')),
+            ]),
+          ),
+        ],
         const SizedBox(height: 5),
-        Text('#kind  @time  ~dur  ^due  !prio  +cal   ·   Tab child   ⌘↵ sibling   Esc', style: small.copyWith(fontSize: 12, color: VaColors.faint)),
+        Text('#kind  @time  ~dur  ^due  !prio  +cal${w.rollouts.isEmpty ? '' : '  ?rollout'}   ·   Tab child   ⌘↵ sibling   Esc', style: small.copyWith(fontSize: 12, color: VaColors.faint)),
       ],
     );
   }
+
+  Widget _pick(String name, bool on, VoidCallback onTap, {Key? key}) => GestureDetector(
+    key: key,
+    behavior: HitTestBehavior.opaque,
+    onTap: onTap,
+    child: MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: on ? VaColors.accentText.withValues(alpha: 0.18) : VaColors.canvas,
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: on ? VaColors.accentText : VaColors.border),
+        ),
+        child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: on ? VaColors.text : VaColors.muted, fontWeight: FontWeight.w600)),
+      ),
+    ),
+  );
 
   Widget _chip(Widget? icon, String label, Color? color) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

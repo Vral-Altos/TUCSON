@@ -188,11 +188,12 @@ class StatusBar extends ConsumerWidget {
     required this.onChat,
     required this.onUso,
     required this.onProcessing,
+    required this.onRollouts,
     this.chatOpen = false,
     this.onSplit,
     this.split = false,
   });
-  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso, onProcessing;
+  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso, onProcessing, onRollouts;
   final bool chatOpen;
 
   /// ⌘\: two canvases side by side (or back to one).
@@ -251,6 +252,24 @@ class StatusBar extends ConsumerWidget {
             ref.watch(processingHoverProvider) ? VaColors.success : ref.watch(processingProvider).isEmpty ? VaColors.muted : VaColors.accentText,
             onProcessing,
           )),
+        ),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'Rollouts: other ways the days could go, and what each depends on (W)',
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            link(
+              key: const ValueKey('rollouts-button'),
+              switch (ref.watch(focusedRolloutProvider)) { null => 'Rollouts', final r => 'Rollout: ${r.name.length > 24 ? '${r.name.substring(0, 23)}…' : r.name}' },
+              ref.watch(focusedRolloutProvider) == null ? VaColors.muted : VaColors.accentText,
+              onRollouts,
+            ),
+            if (ref.watch(focusedRolloutProvider) != null)
+              InkWell(
+                key: const ValueKey('rollout-unfocus'),
+                onTap: () => ref.read(focusRolloutProvider.notifier).set(null),
+                child: Icon(Icons.close_rounded, size: 14, color: VaColors.muted),
+              ),
+          ]),
         ),
         if (onSplit != null) ...[
           const SizedBox(width: 4),
@@ -450,6 +469,7 @@ class HelpSheet extends StatelessWidget {
       ('^fri ^21/11', 'Due'),
       ('! !! !!!', 'Priority'),
       ('+work · +none', 'Calendar of an Event (by name; none: plan only)'),
+      ('?rain · ?default', 'Rollout (by name; or click one under the editor)'),
     ]),
     ('Edit', [
       ('↵ / F2', 'Rename (tokens work here too)'),
@@ -458,6 +478,7 @@ class HelpSheet extends StatelessWidget {
       ('L', 'Link first selected → the others'),
       ('U', 'Unschedule: off the schedule (and Google Calendar), into Processing'),
       ('Q', 'The selection to Processing; nothing selected: the Processing list'),
+      ('W', 'Rollouts: other ways the days could go; one in focus shows alone'),
       ('Y · K (link)', 'Take branch · cycle link kind'),
       ('⌘D · ⌫', 'Duplicate · delete'),
       ('Arrows', 'Nudge (timescale: by the snap step)'),

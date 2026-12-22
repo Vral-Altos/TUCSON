@@ -1,4 +1,5 @@
 import 'models.dart';
+import 'rollouts.dart';
 
 /// What the plan means right now, derived from nodes and links. The app draws
 /// it; TUCSON's MCP server reports it. Pure and deterministic for a given [now].
@@ -6,7 +7,9 @@ import 'models.dart';
 /// - **Off the plan**: reachable from a root only through a rejected branch
 ///   (the scenario did not happen).
 /// - **Contingent**: still on the plan, but only through a branch that is
-///   pending (a scenario that may or may not happen).
+///   pending (a scenario that may or may not happen), or in a Rollout that is.
+/// - **Possible**: in a Rollout that may happen, and in none that does: not
+///   work to do now, and not in the way of anything outside it.
 /// - **Blocked**: an unfinished, on-plan dependency comes first.
 /// - **Overdue**: due before [now] and not closed. **Slipped**: its scheduled
 ///   end passed and it was never started.
@@ -16,6 +19,7 @@ class PlanAnalysis {
   PlanAnalysis._({
     required this.offPath,
     required this.contingent,
+    required this.possible,
     required this.blockedBy,
     required this.progress,
     required this.overdue,
@@ -28,6 +32,7 @@ class PlanAnalysis {
 
   final Set<String> offPath;
   final Set<String> contingent;
+  final Set<String> possible;
 
   /// Node → the unfinished dependencies that block it.
   final Map<String, List<String>> blockedBy;
@@ -79,6 +84,35 @@ class PlanAnalysis {
     // Nodes in a cycle with no root are left alone: neither off nor contingent.
     final contingent = live.difference(confirmed);
 
+    // Rollouts: what is only in rejected ones (or left out by the taken one)
+    // is off the plan; what is only in possible ones is possible, and so is
+    // what breaks down only from that.
+    final rollouts = Rollouts(data);
+    final possible = <String>{};
+    if (data.rollouts.isNotEmpty) {
+      for (final n in nodes.values) {
+        switch (rollouts.stateOf(n)) {
+          case RolloutState.off:
+            offPath.add(n.id);
+          case RolloutState.possible:
+            possible.add(n.id);
+          case RolloutState.on:
+        }
+      }
+      for (final into in [offPath, possible]) {
+        final stack = [...into];
+        while (stack.isNotEmpty) {
+          for (final l in out[stack.removeLast()] ?? const <PlanLink>[]) {
+            if (l.kind != LinkKind.breakdown || into.contains(l.to)) continue;
+            final above = (incoming[l.to] ?? const <PlanLink>[]).where((x) => x.kind == LinkKind.breakdown);
+            if (above.every((x) => into.contains(x.from)) && into.add(l.to)) stack.add(l.to);
+          }
+        }
+      }
+      possible.removeAll(offPath);
+      contingent.addAll(possible);
+    }
+
     final blockedBy = <String, List<String>>{};
     final conflicts = <String>{};
     final children = <String, List<String>>{};
@@ -87,11 +121,11 @@ class PlanAnalysis {
       final from = nodes[l.from]!, to = nodes[l.to]!;
       switch (l.kind) {
         case LinkKind.dependency:
-          if (!from.status.isClosed && !offPath.contains(from.id)) {
+          if (!from.status.isClosed && !offPath.contains(from.id) && (!possible.contains(from.id) || possible.contains(to.id) && rollouts.coexist(from, to))) {
             (blockedBy[to.id] ??= []).add(from.id);
           }
           final fromEnd = from.effectiveEnd;
-          if (fromEnd != null && to.startAt != null && to.startAt!.isBefore(fromEnd)) {
+          if (fromEnd != null && to.startAt != null && to.startAt!.isBefore(fromEnd) && rollouts.coexist(from, to)) {
             conflicts.add(l.id);
           }
         case LinkKind.breakdown:
@@ -137,6 +171,7 @@ class PlanAnalysis {
     return PlanAnalysis._(
       offPath: offPath,
       contingent: contingent,
+      possible: possible,
       blockedBy: blockedBy,
       progress: progress,
       overdue: overdue,
@@ -151,7 +186,7 @@ class PlanAnalysis {
   /// What can be worked on next: open, on the plan, not blocked, and
   /// actionable (not a goal, project, event or note). Overdue first, then by
   /// due date, start, priority (high first) and title. Contingent items are
-  /// included; callers say so.
+  /// included (callers say so); what is only in a possible Rollout is not.
   List<PlanNode> nextActions(PlanData data) {
     const actionable = {
       NodeKind.milestone, NodeKind.feature, NodeKind.task, NodeKind.subtask, NodeKind.session, NodeKind.decision,
@@ -162,6 +197,7 @@ class PlanAnalysis {
         (n.kind != NodeKind.decision || openDecisions.contains(n.id)) &&
         !n.status.isClosed &&
         !offPath.contains(n.id) &&
+        !possible.contains(n.id) &&
         !isBlocked(n.id) &&
         // A parent with open children is done through them.
         !(progress[n.id] != null && progress[n.id]!.done < progress[n.id]!.total)).toList();

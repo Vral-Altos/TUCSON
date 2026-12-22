@@ -145,6 +145,7 @@ class _PlanFeed {
   Map<String, Placement>? _placements;
   Map<String, ProcessingItem>? _processing;
   Map<String, PlanAnswer>? _answers;
+  Map<String, Rollout>? _rollouts;
   late DateTime _from, _to;
   Timer? _settle;
   bool _ready = false, _queued = false, _stopped = false, _fromCache = true, _oldWrites = false;
@@ -162,6 +163,7 @@ class _PlanFeed {
     // Not waited for: the plan opens without it.
     _watch(PlanCollections.processing, ProcessingItem.fromFields, () => _processing, (m) => _processing = m, optional: true);
     _watch(PlanCollections.answers, (_, f) => PlanAnswer.fromFields(f), () => _answers, (m) => _answers = m, optional: true);
+    _watch(PlanCollections.rollouts, Rollout.fromFields, () => _rollouts, (m) => _rollouts = m, optional: true);
   }
 
   Future<void> stop() async {
@@ -283,7 +285,7 @@ class _PlanFeed {
       _fetchReferenced();
       out.add((
         PlanData(nodes: _nodes, links: _links, canvases: _canvases, placements: _placements, processing: _processing ?? const {},
-            answers: _answers ?? const {}),
+            answers: _answers ?? const {}, rollouts: _rollouts ?? const {}),
         SyncState(pendingWrites: repo._writing > 0 || _oldWrites, fromCache: _fromCache),
       ));
     });

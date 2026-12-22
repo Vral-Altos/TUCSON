@@ -2,6 +2,7 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 
 import 'processing.dart';
 import 'reminders.dart';
+import 'rollouts.dart';
 
 part 'models.freezed.dart';
 
@@ -19,6 +20,9 @@ abstract final class PlanCollections {
 
   /// What he settled for good ([PlanAnswer]).
   static const answers = 'tucson_plan_answers';
+
+  /// Possible sequences of events ([Rollout]).
+  static const rollouts = 'tucson_plan_rollouts';
 
   /// TUCSON's own edits, kept for review and revert ([AgentChange]).
   static const changes = 'tucson_plan_changes';
@@ -237,6 +241,10 @@ abstract class PlanNode with _$PlanNode {
 
     /// A mirrored instance of a recurring event: the series' event id.
     String? seriesId,
+
+    /// The Rollouts it belongs to ([Rollout] ids); none: Default, the same in
+    /// all of them.
+    @Default(<String>[]) List<String> rollouts,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanNode;
@@ -260,7 +268,8 @@ abstract class PlanNode with _$PlanNode {
   /// that older code would lose by writing the node back: the rules refuse a
   /// write of an older model over a newer one (a tab open since before).
   /// 3: Tasks and Sessions hold their own Google event.
-  static const model = 3;
+  /// 4: nodes belong to Rollouts.
+  static const model = 4;
 
   /// Plain fields as stored (timestamps as [DateTime]); `id` is the document id.
   Map<String, Object?> toFields() => {
@@ -290,6 +299,7 @@ abstract class PlanNode with _$PlanNode {
     'googleReminders': ?googleReminders,
     if (googleDefault) 'googleDefault': true,
     'seriesId': ?seriesId,
+    if (rollouts.isNotEmpty) 'rollouts': rollouts,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -321,6 +331,7 @@ abstract class PlanNode with _$PlanNode {
     googleReminders: f['googleReminders'] is List ? [for (final m in f['googleReminders'] as List) if (m is num) m.toInt()] : null,
     googleDefault: f['googleDefault'] == true,
     seriesId: f['seriesId'] as String?,
+    rollouts: [for (final r in (f['rollouts'] is List ? f['rollouts'] as List : const [])) if (r is String) r],
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );
@@ -535,12 +546,14 @@ class PlanData {
     Map<String, Placement>? placements,
     Map<String, ProcessingItem>? processing,
     Map<String, PlanAnswer>? answers,
+    Map<String, Rollout>? rollouts,
   }) : nodes = nodes ?? const {},
        links = links ?? const {},
        canvases = canvases ?? const {},
        placements = placements ?? const {},
        processing = processing ?? const {},
-       answers = answers ?? const {};
+       answers = answers ?? const {},
+       rollouts = rollouts ?? const {};
 
   final Map<String, PlanNode> nodes;
   final Map<String, PlanLink> links;
@@ -554,6 +567,9 @@ class PlanData {
 
   /// Questions he answered for good, by [PlanAnswer.key]: never asked again.
   final Map<String, PlanAnswer> answers;
+
+  /// Possible sequences of events, by id.
+  final Map<String, Rollout> rollouts;
 
   /// The open items, oldest first.
   List<ProcessingItem> openProcessing(DateTime now) =>

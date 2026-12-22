@@ -12,7 +12,7 @@ abstract final class Backup {
   static const collections = [
     'tucson_plan_nodes', 'tucson_plan_links', 'tucson_plan_canvases', 'tucson_plan_placements',
     'tucson_plan_changes', 'tucson_plan_sync', 'tucson_proposals', 'tucson_versions',
-    'tucson_overrides', 'tucson_preferences', 'tucson_plan_processing', 'tucson_plan_answers',
+    'tucson_overrides', 'tucson_preferences', 'tucson_plan_processing', 'tucson_plan_answers', 'tucson_plan_rollouts',
   ];
 
   /// Writes every collection to [dir], and with [calendar] every Google event

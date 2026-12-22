@@ -178,9 +178,10 @@ abstract final class SessionPlanner {
 
   /// The energy tier of the context block [at] is in (null: none).
   static int? tierAt(PlanData data, ContextBlocks cfg, DateTime at) {
+    final rollouts = Rollouts(data);
     final shifts = {
       for (final n in data.nodes.values)
-        if (n.startAt != null && n.status != NodeStatus.dropped && _isShift(n, cfg)) ..._shiftDays(n, cfg.offset),
+        if (n.startAt != null && n.status != NodeStatus.dropped && _isShift(n, cfg) && rollouts.stateOf(n) == RolloutState.on) ..._shiftDays(n, cfg.offset),
     };
     final wall = at.toUtc().add(cfg.offset), minutes = wall.hour * 60 + wall.minute, day = _dayType(shifts, wall);
     return cfg.blocks.where((b) => b.days.contains(day) && b.start <= minutes && minutes < b.end).firstOrNull?.tier;
@@ -205,8 +206,10 @@ abstract final class SessionPlanner {
     final shiftDays = <String>{};
     final busy = <(DateTime, DateTime)>[];
     final buffer = Duration(minutes: cfg.bufferMinutes);
+    final rollouts = Rollouts(data);
     for (final n in data.nodes.values) {
-      if (n.startAt == null || n.status == NodeStatus.dropped) continue;
+      // What is only possible takes no time from the plan.
+      if (n.startAt == null || n.status == NodeStatus.dropped || rollouts.stateOf(n) != RolloutState.on) continue;
       // Scheduled work and Events take up time, in Google Calendar or not.
       if (!n.isFromCalendar && (n.endAt == null || !n.kind.canHoldEvent)) continue;
       if (_isShift(n, cfg)) {

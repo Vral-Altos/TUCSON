@@ -9,6 +9,7 @@ import 'models.dart';
 ///     @14 @14:30 @2pm @9-11 @9am-12:30pm @14:00-15:30   time or time range
 ///     ~45m ~1h30m ~2h ~1d  duration
 ///     ^fri ^21/11 ^tmr     due (end of that day)
+///     ?rain ?default       Rollout (a prefix of a word in its name)
 ///     +work +none          calendar (a prefix of its name; `none`: plan only)
 class QuickEntry {
   const QuickEntry({
@@ -20,6 +21,7 @@ class QuickEntry {
     this.dueAt,
     this.duration,
     this.calendar,
+    this.rollout,
   });
 
   final String title;
@@ -35,6 +37,9 @@ class QuickEntry {
   /// The `+…` calendar typed (lower case, without the `+`), if any; the app
   /// matches it to a calendar's name. `none`: no calendar.
   final String? calendar;
+
+  /// The `?…` Rollout typed (lower case, without the `?`), if any.
+  final String? rollout;
 
   bool get hasTime => startAt != null;
 
@@ -57,7 +62,7 @@ class QuickEntry {
     ({int start, int? end})? minutes; // minutes after midnight
     Duration? duration;
     DateTime? due;
-    String? calendar;
+    String? calendar, rollout;
     final today = DateTime(now.year, now.month, now.day);
 
     for (final token in input.trim().split(RegExp(r'\s+'))) {
@@ -104,6 +109,10 @@ class QuickEntry {
           continue;
         }
       }
+      if (RegExp(r'^\?[A-Za-z][\w.-]*$').hasMatch(token)) {
+        rollout = token.substring(1).toLowerCase();
+        continue;
+      }
       if (RegExp(r'^\+[A-Za-z][\w.-]*$').hasMatch(token)) {
         calendar = token.substring(1).toLowerCase();
         continue;
@@ -139,6 +148,7 @@ class QuickEntry {
       dueAt: due,
       duration: duration,
       calendar: calendar,
+      rollout: rollout,
     );
   }
 

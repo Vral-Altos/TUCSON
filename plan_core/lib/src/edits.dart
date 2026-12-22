@@ -5,6 +5,7 @@ import 'changes.dart';
 import 'models.dart';
 import 'processing.dart';
 import 'reconcile.dart';
+import 'rollouts.dart';
 
 /// Builds [Change]s against the plan as it is now ([data]). Pure: nothing is
 /// written until the change is applied (by the app, or by TUCSON's server).
@@ -78,6 +79,10 @@ class PlanEdits {
     String? calendarId,
     String? eventId,
     String? color,
+
+    /// The Rollouts it is in; [calendarId] without an [eventId] is where it
+    /// goes once one of them is taken.
+    List<String> rollouts = const [],
   }) {
     final now = _clock();
     final node = PlanNode(
@@ -90,9 +95,10 @@ class PlanEdits {
       dueAt: dueAt,
       createdAt: now,
       source: eventId == null ? null : NodeSources.calendar,
-      calendarId: eventId == null ? null : calendarId,
+      calendarId: eventId == null && rollouts.isEmpty ? null : calendarId,
       eventId: eventId,
       color: eventId == null ? null : color,
+      rollouts: rollouts,
     );
     final writes = [
       _node(null, node),
@@ -333,6 +339,115 @@ class PlanEdits {
     if (entry.reason == ProcessingReason.wrongLevel) standAlone(entry.nodeIds.toSet()),
     if (entry.item != null && entry.item!.doneAt == null) settle(entry, answer: 'It really is an event'),
   ]);
+
+  // ── Rollouts ──
+
+  DocWrite _rollout(Rollout? before, Rollout? after) => DocWrite(
+    PlanCollections.rollouts,
+    (after ?? before)!.id,
+    before: before?.toFields(),
+    after: after?.copyWith(updatedAt: _clock()).toFields(),
+  );
+
+  /// A new Rollout after the others. With [alternativeTo], it and that one
+  /// exclude each other; [copy] also gives it copies of what is in that one.
+  (Change, String) createRollout(String name, {List<String> conditions = const [], String? alternativeTo, bool copy = false, String? branchId, String notes = '', String by = 'operator'}) {
+    final now = _clock();
+    final id = newId(PlanCollections.rollouts);
+    final other = data.rollouts[alternativeTo];
+    final set = other == null ? null : other.set ?? other.id;
+    final last = data.rollouts.values.fold<double>(0, (m, r) => r.order > m ? r.order : m);
+    final own = [if (copy && other != null) for (final n in data.nodes.values) if (n.rollouts.contains(other.id)) n];
+    final map = {for (final n in own) n.id: newId(PlanCollections.nodes)};
+    return (Change('New Rollout', [
+      if (other != null && other.set == null) _rollout(other, other.copyWith(set: set)),
+      _rollout(null, Rollout(id: id, name: name, conditions: conditions, order: last + 1, set: set, branchId: branchId,
+          omits: copy ? other?.omits ?? const [] : const [], notes: notes, by: by, createdAt: now)),
+      for (final n in own) _node(null, _copyInto(n, map[n.id]!, id)),
+      ..._copyLinks(map),
+    ]), id);
+  }
+
+  /// A plan-only copy of [n], in [rolloutId] alone.
+  PlanNode _copyInto(PlanNode n, String id, String rolloutId) => n.copyWith(
+    id: id, rollouts: [rolloutId], source: null, eventId: null, link: null, color: null, scheduledEventId: null,
+    googleReminders: null, googleDefault: false, seriesId: null, createdAt: _clock(),
+  );
+
+  /// Links for copies (original → copy): among them, and to what the
+  /// originals hang from.
+  Iterable<DocWrite> _copyLinks(Map<String, String> map) sync* {
+    for (final l in data.links.values) {
+      if (map.containsKey(l.to) && (map.containsKey(l.from) || l.kind == LinkKind.breakdown && data.nodes[l.from] != null)) {
+        yield _link(null, l.copyWith(id: newId(PlanCollections.links), from: map[l.from] ?? l.from, to: map[l.to]!, createdAt: _clock()));
+      }
+    }
+  }
+
+  Change updateRollout(Rollout r, {String label = 'Edit Rollout'}) =>
+      Change(label, [if (data.rollouts[r.id] case final old? when old != r) _rollout(old, r)]);
+
+  /// Removes [id]; what was in no other Rollout goes with it.
+  Change deleteRollout(String id) {
+    final r = data.rollouts[id];
+    if (r == null) return const Change('Delete Rollout', []);
+    bool lives(PlanNode n) => n.rollouts.any((x) => x != id && data.rollouts.containsKey(x));
+    final mine = [for (final n in data.nodes.values) if (n.rollouts.contains(id)) n];
+    // Taken: its events are the plan now, so they become Default.
+    final taken = Rollouts(data).statusOf(r) == RolloutStatus.taken;
+    final gone = {for (final n in mine) if (!taken && !lives(n) && !n.isFromCalendar) n.id};
+    return Change('Delete Rollout', [
+      ..._delete(gone).writes,
+      for (final n in mine)
+        if (!gone.contains(n.id)) _node(n, n.copyWith(rollouts: [for (final x in n.rollouts) if (x != id) x])),
+      _rollout(r, null),
+    ]);
+  }
+
+  /// Puts [ids] in [rollouts] (empty: Default).
+  Change setRollouts(Set<String> ids, List<String> rollouts) => updateNodes([
+    for (final id in ids)
+      if (data.nodes[id] case final n?) n.copyWith(rollouts: rollouts),
+  ], label: rollouts.isEmpty ? 'To the Default Rollout' : 'Set Rollout');
+
+  /// Leaves Default [ids] out of [rolloutId] (or puts them back in).
+  Change setOmitted(Set<String> ids, String rolloutId, bool omitted) {
+    final r = data.rollouts[rolloutId];
+    if (r == null) return const Change('Rollout', []);
+    return updateRollout(r.copyWith(omits: [
+      for (final x in r.omits) if (!ids.contains(x)) x,
+      if (omitted) ...ids,
+    ]), label: omitted ? 'Leave out of ${r.name}' : 'Back in ${r.name}');
+  }
+
+  /// A different version of Default [nodeId] for [rolloutId]: the original is
+  /// left out there, and a copy to change stands in for it. Returns its id.
+  (Change, String) variant(String nodeId, String rolloutId) {
+    final n = data.nodes[nodeId]!, r = data.rollouts[rolloutId]!;
+    final id = newId(PlanCollections.nodes);
+    return (Change('Change in ${r.name}', [
+      _node(null, _copyInto(n, id, rolloutId)),
+      ..._copyLinks({nodeId: id}),
+      for (final p in data.placements.values) if (p.nodeId == nodeId) _placement(null, p.copyWith(nodeId: id)),
+      if (!r.omits.contains(nodeId)) _rollout(r, r.copyWith(omits: [...r.omits, nodeId])),
+    ]), id);
+  }
+
+  /// [rolloutId] happened, did not, or is open again (its branch too).
+  Change resolveRollout(String rolloutId, RolloutStatus status) {
+    final w = Rollouts(data).resolve(rolloutId, status);
+    return Change(switch (status) { RolloutStatus.taken => 'Take Rollout', RolloutStatus.rejected => 'Reject Rollout', RolloutStatus.possible => 'Reopen Rollout' }, [
+      for (final r in w.rollouts) _rollout(data.rollouts[r.id], r),
+      for (final l in w.links) _link(data.links[l.id], l),
+    ]);
+  }
+
+  /// Nodes that no longer happen keep their times, not their Google events
+  /// (the caller deletes those); the calendar is remembered.
+  Change releaseEvents(Iterable<PlanNode> nodes) => updateNodes([
+    for (final n in nodes)
+      n.copyWith(source: null, eventId: null, link: null, color: null, googleReminders: null, googleDefault: false, seriesId: null),
+  ], label: 'Out of Google Calendar');
 
   /// Puts [ids] on the Processing list (again).
   Change process(Set<String> ids, {ProcessingReason reason = ProcessingReason.added, String detail = '', ProcessingSuggestion? suggestion, String by = 'operator'}) =>

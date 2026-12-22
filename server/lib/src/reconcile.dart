@@ -85,7 +85,7 @@ class Reconcile {
             if (writable.isEmpty) {
               writable = {for (final c in await calendar.listCalendars()) c['id'] as String: c['accessRole'] == 'owner' || c['accessRole'] == 'writer'};
             }
-            final why = _hands(event, writable[adjust.calendarId] ?? false);
+            final why = handsOff(event, writable[adjust.calendarId] ?? false);
             if (why != null) {
               skip.add(m.dropId);
               reserved.add(DuplicateMatch(m.keepId, m.dropId, m.confidence, '${m.why}, but $why'));
@@ -208,9 +208,9 @@ class Reconcile {
   };
 
   /// Why [event] is not TUCSON's to change without asking, or null.
-  static String? _hands(Map<String, dynamic> event, bool writable) {
+  static String? handsOff(Map<String, dynamic> event, bool writable, {bool repeats = true}) {
     if (!writable) return 'its calendar is read-only';
-    if (event['recurringEventId'] != null || event['recurrence'] != null) return 'it repeats';
+    if (repeats && event['recurringEventId'] != null || event['recurrence'] != null) return 'it repeats';
     final organizer = event['organizer'];
     if (organizer is Map && organizer['email'] != null && organizer['self'] != true) return 'someone else organises it';
     final guests = [for (final a in (event['attendees'] as List? ?? const [])) if (a is Map && a['self'] != true && a['resource'] != true) a];

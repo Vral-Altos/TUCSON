@@ -139,6 +139,34 @@ final analysisProvider = Provider<PlanAnalysis>(
   (ref) => PlanAnalysis.of(ref.watch(planProvider), now: ref.watch(nowProvider)),
 );
 
+/// What the Rollouts mean for each node.
+final rolloutsProvider = Provider<Rollouts>((ref) => Rollouts(ref.watch(planProvider)));
+
+/// The Rollout looked at as one sequence with the Default (null: all of
+/// them), kept in this browser.
+final focusRolloutProvider = NotifierProvider<FocusRolloutNotifier, String?>(FocusRolloutNotifier.new);
+
+class FocusRolloutNotifier extends Notifier<String?> {
+  static const _key = 'rollout.focus';
+
+  @override
+  String? build() {
+    final id = Prefs.get(_key);
+    return id == null || id.isEmpty ? null : id;
+  }
+
+  void set(String? id) {
+    state = id;
+    Prefs.set(_key, id ?? '');
+  }
+}
+
+/// The focused Rollout, while it exists.
+final focusedRolloutProvider = Provider<Rollout?>((ref) => ref.watch(planProvider).rollouts[ref.watch(focusRolloutProvider)]);
+
+/// The Rollouts panel (W): open or not, kept in this browser.
+final rolloutsOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('rollouts', false));
+
 /// Edits against the plan as it is when read (`ref.read(editsProvider)`).
 final editsProvider = Provider<PlanEdits>((ref) {
   final repo = ref.watch(repositoryProvider);

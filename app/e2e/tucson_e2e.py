@@ -230,6 +230,15 @@ def entry(page, text, then='Enter'):
     page.wait_for_timeout(250)
 
 
+def until(page, read, timeout=8000):
+    """[read]'s first truthy value, asked every 200 ms: a write lands when it lands."""
+    for _ in range(timeout // 200):
+        if value := read():
+            return value
+        page.wait_for_timeout(200)
+    return read()
+
+
 def settle(page, ms=700):
     page.wait_for_timeout(ms)
 
@@ -590,6 +599,41 @@ with sync_playwright() as pw:
     check(CAL['e2e1']['status'] == 'confirmed' and docs('tucson_plan_nodes')['gcal_e2e_1']['startAt'] == ev_start
           and not docs('tucson_plan_processing'), '⌘Z puts it back on the schedule and in Google Calendar')
 
+    # ── Rollouts: possible events are dashed with their precondition and stay
+    #    out of Google; "It happened" writes them ───────────────────────────
+    put('tucson_plan_rollouts/rain', {'name': 'Rain', 'conditions': ['it rains'], 'status': 'possible', 'order': 1.0, 'set': 'w', 'notes': '', 'by': 'operator'})
+    put('tucson_plan_rollouts/dry', {'name': 'Dry', 'conditions': ['it stays dry'], 'status': 'possible', 'order': 2.0, 'set': 'w', 'notes': '', 'by': 'operator'})
+    for i, (rid, title, rollout) in enumerate([('e2e_gym', 'Gym indoors', 'rain'), ('e2e_run', 'Run outside', 'dry')]):
+        put(f'tucson_plan_nodes/{rid}', {
+            'kind': 'event', 'title': title, 'notes': '', 'status': 'planned', 'priority': 0, 'dueAt': None, 'calendarId': 'primary',
+            'startAt': slot + dt.timedelta(hours=1), 'endAt': slot + dt.timedelta(hours=3), 'rollouts': [rollout], 'model': 4})
+    CAL_WRITES.clear()
+    page.keyboard.press('Escape')
+    page.keyboard.press('w')
+    settle(page, 900)
+    page.screenshot(path=f'{OUT}/09b4_rollouts.png')
+    page.mouse.click(120, 200)  # "Rain" in the panel: in focus, alone with the Default
+    settle(page, 900)
+    check(page.evaluate("localStorage.getItem('tucson.rollout.focus')") == 'rain', 'a Rollout can be looked at alone')
+    page.screenshot(path=f'{OUT}/09b5_rollout_focus.png')
+    page.mouse.click(120, 200)
+    settle(page, 600)
+    page.mouse.click(92, 270)  # "It happened"
+    settle(page, 1500)
+    gym, sts = docs('tucson_plan_nodes')['e2e_gym'], {k: r['status'] for k, r in docs('tucson_plan_rollouts').items()}
+    check(len(CAL_WRITES) == 1 and CAL_WRITES[0].startswith('INSERT') and gym.get('eventId') and sts == {'rain': 'taken', 'dry': 'rejected'},
+          f'taking a Rollout writes its event to Google and rejects its alternative ({CAL_WRITES}, {sts})')
+    page.screenshot(path=f'{OUT}/09b6_rollout_taken.png')
+    page.keyboard.press('Escape')
+    page.keyboard.press('Meta+z')
+    settle(page, 1500)
+    check(CAL_WRITES[-1].startswith('DELETE') and docs('tucson_plan_nodes')['e2e_gym'].get('eventId') is None,
+          f'⌘Z takes it back, out of Google too ({CAL_WRITES})')
+    page.keyboard.press('w')
+    for path in ['tucson_plan_rollouts/rain', 'tucson_plan_rollouts/dry', 'tucson_plan_nodes/e2e_gym', 'tucson_plan_nodes/e2e_run']:
+        urllib.request.urlopen(urllib.request.Request(f'{DB}/{path}', method='DELETE', headers={'Authorization': 'Bearer owner'})).read()
+    settle(page, 600)
+
     # ── The vertical timescale ──────────────────────────────────────────
     page.mouse.click(W / 2, 600)  # nothing selected; canvas focused
     page.keyboard.press('Escape')
@@ -696,8 +740,7 @@ with sync_playwright() as pw:
     settle(page, 600)
     page.keyboard.type('Break this down', delay=30)
     page.keyboard.press('Enter')
-    settle(page, 900)
-    sent = [m for m in docs('messages').values() if m.get('role') == 'operator']
+    sent = until(page, lambda: [m for m in docs('messages').values() if m.get('role') == 'operator'])
     check(len(sent) == 1 and sent[0]['status'] == 'queued' and sent[0]['text'].startswith('Break this down')
           and 'task "Resize me" (id resize1)' in sent[0]['text'],
           'the chat sends TUCSON a message with the canvas and the selection')
@@ -830,7 +873,7 @@ with sync_playwright() as pw:
     page.screenshot(path=f'{OUT}/11c_phone_add.png')
     entry(page, 'Swim')
     settle(page, 900)
-    swim = node_titled('Swim')
+    swim = until(page, lambda: node_titled('Swim'))
     check(swim and swim.get('calendarId') == 'primary' and swim['startAt'].minute % 30 == 0
           and swim['endAt'] - swim['startAt'] == dt.timedelta(hours=1) and any(w.startswith('INSERT') for w in CAL_WRITES),
           f'phone: + makes a 1 h Event at a half hour, in Google Calendar too (writes {CAL_WRITES})')

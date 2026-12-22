@@ -79,6 +79,7 @@ Future<void> main(List<String> args) async {
     case 'sync-calendar':
       final db = Firestore(rest);
       try {
+        await RolloutService(PlanStore(db), Schedule(calendar, db), calendar).follow(why: 'Sweep');
         final r = await CalendarMirror(calendar, db).sync();
         stderr.writeln('Calendar mirrored: ${r['events']} events in ${r['calendars']} calendars; '
             '${r['created']} new, ${r['updated']} changed, ${r['dropped']} gone, ${r['linked']} of Tasks and Sessions, ${r['unscheduled']} to reschedule.');

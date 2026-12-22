@@ -26,13 +26,14 @@ class PlanStore {
       String.fromCharCodes(List.generate(20, (_) => _alphabet.codeUnitAt(_random.nextInt(_alphabet.length))));
 
   Future<PlanData> load() async {
-    final (nodes, links, canvases, placements, processing, answers) = await (
+    final (nodes, links, canvases, placements, processing, answers, rollouts) = await (
       db.list(PlanCollections.nodes, max: 5000),
       db.list(PlanCollections.links, max: 10000),
       db.list(PlanCollections.canvases, max: 200),
       db.list(PlanCollections.placements, max: 20000),
       db.list(PlanCollections.processing, max: 5000),
       db.list(PlanCollections.answers, max: 5000),
+      db.list(PlanCollections.rollouts, max: 500),
     ).wait;
     final data = PlanData(
       nodes: {for (final d in nodes) d.id: PlanNode.fromFields(d.id, d.data)},
@@ -41,9 +42,10 @@ class PlanStore {
       placements: {for (final d in placements) d.id: Placement.fromFields(d.data)},
       processing: {for (final d in processing) d.id: ProcessingItem.fromFields(d.id, d.data)},
       answers: {for (final d in answers) if (PlanAnswer.fromFields(d.data) case final a) a.key: a},
+      rollouts: {for (final d in rollouts) d.id: Rollout.fromFields(d.id, d.data)},
     );
     _read[data] = {
-      for (final docs in [nodes, links, canvases, placements, processing, answers])
+      for (final docs in [nodes, links, canvases, placements, processing, answers, rollouts])
         for (final d in docs) d.path: d.updateTime,
     };
     return data;
@@ -113,10 +115,11 @@ class PlanStore {
     if (n.context != null && !n.context!.isEmpty) 'context': n.context!.toFields(),
     if (n.reminders != null) 'reminders': [for (final r in n.reminders!) r.short],
     if (n.googleReminders != null) 'googleReminders': [for (final m in n.googleReminders!) Reminder(minutes: m).short],
+    if (n.rollouts.isNotEmpty) 'rollouts': [for (final r in n.rollouts) ?data.rollouts[r]?.name],
     if (notes && n.notes.isNotEmpty) 'notes': n.notes.length > 600 ? '${n.notes.substring(0, 600)}…' : n.notes,
     'flags': [
       if (a.offPath.contains(n.id)) 'offPlan',
-      if (a.contingent.contains(n.id)) 'contingent',
+      if (a.possible.contains(n.id)) 'possible' else if (a.contingent.contains(n.id)) 'contingent',
       if (a.isBlocked(n.id)) 'blocked',
       if (a.overdue.contains(n.id)) 'overdue',
       if (a.slipped.contains(n.id)) 'slipped',
@@ -203,6 +206,11 @@ class PlanStore {
               {'id': n.id, 'title': n.title, 'startAt': _iso(n.startAt), 'endAt': ?_iso(n.endAt), 'calendarId': n.calendarId},
           ],
         },
+      if (first && data.rollouts.isNotEmpty)
+        'rollouts': [
+          for (final r in Rollouts.ordered(data))
+            {'id': r.id, 'name': r.name, 'conditions': r.conditions, 'status': Rollouts(data).statusOf(r).name},
+        ],
       'total': nodes.length,
       'nodes': [for (final n in page) _node(n, data, a)],
       'links': [
@@ -285,6 +293,14 @@ class PlanStore {
     }
     return n;
   }
+
+  /// Rollouts by id or name (empty: Default).
+  static List<String> _rollouts(PlanData data, Object? v) => [
+    for (final x in v is List ? v : const [])
+      (data.rollouts['$x'] ?? data.rollouts.values.where((r) => r.name.toLowerCase() == '$x'.toLowerCase()).firstOrNull ??
+              (throw FormatException('No Rollout "$x"')))
+          .id,
+  ];
 
   static void _checkTimes(PlanNode n) {
     if (n.startAt == null && n.endAt != null) throw const FormatException('an end needs a start');
@@ -437,7 +453,7 @@ class PlanStore {
       createdAt: now,
       updatedAt: now,
     );
-    final node = _planning(base, a);
+    final node = _planning(base.copyWith(rollouts: _rollouts(data, a['rollouts']), calendarId: a['rollouts'] is List && kind.canHoldEvent ? a['calendarId'] as String? : null), a);
     _checkTimes(node);
     if (parentId == null && Cascade.needsParent(node)) throw CascadeError(_needsParent(data, node));
     final writes = <DocWrite>[DocWrite(PlanCollections.nodes, node.id, after: node.toFields())];
@@ -487,6 +503,7 @@ class PlanStore {
     if (a['title'] case final String t when t.trim().isNotEmpty) n = n.copyWith(title: t.trim());
     if (a['priority'] case final num p) n = n.copyWith(priority: p.toInt().clamp(0, 3));
     if (a['notes'] case final String s) n = n.copyWith(notes: s);
+    if (a['rollouts'] is List) n = n.copyWith(rollouts: _rollouts(data, a['rollouts']));
     if (a['startAt'] != null) n = n.copyWith(startAt: _when(a, 'startAt'));
     if (a['endAt'] != null) n = n.copyWith(endAt: _when(a, 'endAt'));
     if (a['dueAt'] != null) n = n.copyWith(dueAt: _when(a, 'dueAt'));
@@ -612,7 +629,7 @@ class PlanStore {
     final changed = [for (final w in change.writes) PlanLink.fromFields(w.id, w.after!)];
     final changeId = await apply(change, on: data, summary: 'Branch "${link.condition}": ${outcome.name}', reason: reason);
     final after = PlanAnalysis.of(
-      PlanData(nodes: data.nodes, links: {...data.links, for (final l in changed) l.id: l}, canvases: data.canvases),
+      data.after(change),
       now: now,
     );
     String title(String id) => data.nodes[id]?.title ?? id;

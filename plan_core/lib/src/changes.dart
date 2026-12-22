@@ -1,5 +1,6 @@
 import 'models.dart';
 import 'processing.dart';
+import 'rollouts.dart';
 
 /// One document's state before and after an edit (null = absent). Fields are
 /// plain Dart values (timestamps as [DateTime]).
@@ -169,7 +170,7 @@ const double minCardWidth = 140, maxCardWidth = 720, minCardHeight = 44, maxCard
 extension AppliedChange on PlanData {
   /// The plan with [change] written, as the database would have it.
   PlanData after(Change change) {
-    final n = {...nodes}, l = {...links}, c = {...canvases}, p = {...placements}, i = {...processing}, a = {...answers};
+    final n = {...nodes}, l = {...links}, c = {...canvases}, p = {...placements}, i = {...processing}, a = {...answers}, r = {...rollouts};
     void put<T>(Map<String, T> into, DocWrite w, T Function(Map<String, Object?> f) parse, [String Function(T)? key]) {
       if (w.after == null) {
         into.removeWhere((k, v) => (key?.call(v) ?? k) == w.id);
@@ -193,8 +194,10 @@ extension AppliedChange on PlanData {
           put(i, w, (f) => ProcessingItem.fromFields(w.id, f));
         case PlanCollections.answers:
           put(a, w, PlanAnswer.fromFields, (v) => v.id);
+        case PlanCollections.rollouts:
+          put(r, w, (f) => Rollout.fromFields(w.id, f));
       }
     }
-    return PlanData(nodes: n, links: l, canvases: c, placements: p, processing: i, answers: a);
+    return PlanData(nodes: n, links: l, canvases: c, placements: p, processing: i, answers: a, rollouts: r);
   }
 }

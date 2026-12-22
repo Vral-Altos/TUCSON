@@ -63,8 +63,10 @@ class Reminders {
     final ticks = <DateTime>{};
     final moves = <String, DateTime?>{};
     final docs = await db.query(PlanCollections.nodes, ranges: [(ReminderSettings.remindAtField, '<=', now.add(horizon))]);
+    final rollouts = await _rollouts();
     for (final d in docs) {
       final n = PlanNode.fromFields(d.id, d.data);
+      if (rollouts != null && rollouts.stateOf(n) != RolloutState.on) continue; // it may never happen
       final fires = settings.fires(n);
       final due = [for (final f in fires) if (!f.at.isAfter(now.add(grace)) && f.liveAt(now)) f];
       for (final uid in users.keys) {
@@ -96,6 +98,17 @@ class Reminders {
       }
     }
     return 'reminders: sent $sent${asked > 0 ? ', $asked tick(s) asked' : ''}${restamped > 0 ? ', $restamped re-stamped' : ''}';
+  }
+
+  /// The Rollouts (null: there are none), with the branches they go with.
+  Future<Rollouts?> _rollouts() async {
+    final docs = await db.list(PlanCollections.rollouts, max: 500);
+    if (docs.isEmpty) return null;
+    final branches = await db.query(PlanCollections.links, where: {'kind': LinkKind.branch.name});
+    return Rollouts(PlanData(
+      rollouts: {for (final d in docs) d.id: Rollout.fromFields(d.id, d.data)},
+      links: {for (final d in branches) d.id: PlanLink.fromFields(d.id, d.data)},
+    ));
   }
 
   /// [t] at the start of its minute (a reminder at 14:20:30 runs at 14:20).
@@ -209,12 +222,13 @@ class Reminders {
         ? await db.query(PlanCollections.changes, ranges: [('at', '>', seen)], orderBy: 'at')
         : const <Doc>[];
     if (seen is DateTime && changes.isEmpty) return 0;
-    final (nodes, links) = await (db.list(PlanCollections.nodes, max: 5000), db.list(PlanCollections.links, max: 10000)).wait;
+    final (nodes, links, rollouts) = await (
+      db.list(PlanCollections.nodes, max: 5000), db.list(PlanCollections.links, max: 10000), db.list(PlanCollections.rollouts, max: 500),
+    ).wait;
     final data = PlanData(
       nodes: {for (final d in nodes) d.id: PlanNode.fromFields(d.id, d.data)},
       links: {for (final d in links) d.id: PlanLink.fromFields(d.id, d.data)},
-      canvases: const {},
-      placements: const {},
+      rollouts: {for (final d in rollouts) d.id: Rollout.fromFields(d.id, d.data)},
     );
     final uso = Uso.of(data, now: now);
     final sig = signature(uso);

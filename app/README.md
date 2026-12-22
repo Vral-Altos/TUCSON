@@ -179,6 +179,21 @@ and snooze; ✓ takes it off, and for a finding means "fine as it is"
 session; events, decisions and notes stand alone. A new link or kind that
 skips a level is refused with the reason (`plan_core` `Cascade`).
 
+**Rollouts** (**W**, status bar; the branches icon on a phone): different
+possible sequences of events, told apart by their preconditions
+(`tucson_plan_rollouts`, `plan_core` `Rollouts`). What is in no Rollout is
+**Default** and looks as always. An event of a possible Rollout has a dashed
+border and its precondition under the title and times, and is edited like any
+other; it is planning only and stays out of Google Calendar until the Rollout
+is **taken**. Taking one rejects its alternatives, puts its events into Google
+Calendar and takes what it leaves out off the plan; one undo step. The panel
+lists every Rollout with its preconditions and what is in it, makes new ones
+(empty, or from copies), and focuses one: the Schedule then shows that sequence
+alone. New events go where you say: a chip in the inline editor, the
+inspector's and phone sheet's *Rollout* row, or `?rain` / `?default` in quick
+entry; while one is focused, into it. A Default event can be left out of one
+(*Except in…*). A Rollout tied to a branch follows its outcome.
+
 **Resize** by the grips of a hovered or selected node: a card's corners and
 edges set its size on that canvas (8 px steps, ⌘ for free; a taller card
 wraps its title and shows its notes; double-click a grip for the kind's

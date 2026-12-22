@@ -8,6 +8,7 @@ import '../actions.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../reminders.dart';
+import '../overlays/rollouts.dart' show RolloutChoice;
 import 'phone_edit.dart';
 
 /// An Event on a phone, as a low panel under the canvas so the Event and
@@ -38,6 +39,9 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
   late DateTime start, end;
   late bool allDay;
   late String calendarId;
+
+  /// The Rollouts it is in (none: Default).
+  late List<String> rollouts;
   String? error, startError, endError;
   bool busy = false;
   bool remindersOpen = false;
@@ -63,8 +67,9 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
     end = opened.end.toLocal();
     allDay = _midnight(start) && _midnight(end) && end.difference(start).inHours >= 24;
     final calendars = ref.read(calendarsProvider);
+    rollouts = n?.rollouts ?? [?ref.read(focusedRolloutProvider)?.id];
     calendarId = n != null
-        ? (n.isFromCalendar && n.calendarId != null ? n.calendarId! : _none)
+        ? ((n.isFromCalendar || n.rollouts.isNotEmpty) && n.calendarId != null ? n.calendarId! : _none)
         : (LastCalendar.of(calendars)?.id ?? _none);
     _showTimes();
     startFocus.addListener(() => _blur(startFocus, true));
@@ -174,6 +179,24 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
     _publish();
   }
 
+  static bool _same(List<String> a, List<String> b) => a.length == b.length && a.toSet().containsAll(b);
+
+  Future<void> _pickRollouts() async {
+    final picked = await showDialog<List<String>>(
+      context: context,
+      builder: (context) {
+        var chosen = rollouts;
+        return StatefulBuilder(builder: (context, set) => AlertDialog(
+          backgroundColor: VaColors.panel,
+          title: Text('Rollout', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text)),
+          content: SingleChildScrollView(child: RolloutChoice(chosen: chosen, onChanged: (l) => set(() => chosen = l))),
+          actions: [FilledButton(key: const ValueKey('event-rollout-ok'), onPressed: () => Navigator.of(context).pop(chosen), child: const Text('OK'))],
+        ));
+      },
+    );
+    if (picked != null && mounted) setState(() => rollouts = picked);
+  }
+
   CalendarInfo? get _calendar => calendarId == _none ? null : ref.read(calendarsProvider).where((c) => c.id == calendarId).firstOrNull;
 
   Future<void> _save() async {
@@ -199,6 +222,7 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
         endAt: end,
         calendar: cal,
         place: !widget.canvas.showAllTimed,
+        rollouts: rollouts,
       );
       e = await history.apply(change);
       if (e == null) {
@@ -210,12 +234,25 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
     } else {
       final updated = n.copyWith(title: text, startAt: start, endAt: end);
       if (updated != n) e = await history.applyFrom(() => ref.read(eventEditsProvider).update(n, updated, label: 'Edit'));
-      final from = n.isFromCalendar ? n.calendarId : null;
+      final from = n.isFromCalendar || n.rollouts.isNotEmpty ? n.calendarId : null;
       final to = calendarId == _none ? null : calendarId;
       if (e == null && from != to) {
         final cal = _calendar;
         e = await history.applyFrom(() => ref.read(eventEditsProvider).setCalendar(updated, cal));
         if (e == null) LastCalendar.set(cal);
+      }
+      if (e == null && !_same(rollouts, n.rollouts)) {
+        // On top of what was just written.
+        for (var i = 0; i < 40 && mounted; i++) {
+          final now = node;
+          if (now != null && now.title == text && now.startAt == start && now.endAt == end && (from == to || (now.isFromCalendar ? now.calendarId : null) == to || now.rollouts.isNotEmpty && now.calendarId == to)) break;
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        if (!mounted) return;
+        e = await history.applyFrom(() async {
+          final r = await ref.read(eventEditsProvider).following(ref.read(editsProvider).setRollouts({n.id}, rollouts));
+          return r.change;
+        });
       }
     }
     if (!mounted) return;
@@ -390,6 +427,26 @@ class _PhoneEventSheetState extends ConsumerState<PhoneEventSheet> {
                 ),
               ),
             ]),
+            if (ref.watch(planProvider).rollouts case final all when all.isNotEmpty)
+              InkWell(
+                key: const ValueKey('event-rollout'),
+                onTap: busy ? null : _pickRollouts,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [
+                    Icon(Icons.alt_route_rounded, size: 16, color: VaColors.muted),
+                    const SizedBox(width: 6),
+                    Text('Rollout', style: TextStyle(fontSize: 13, color: VaColors.muted)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(rollouts.isEmpty ? 'Default' : [for (final id in rollouts) ?all[id]?.name].join(', '),
+                          textAlign: TextAlign.right, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: rollouts.isEmpty ? VaColors.muted : VaColors.text)),
+                    ),
+                    Icon(Icons.expand_more, size: 18, color: VaColors.muted),
+                  ]),
+                ),
+              ),
             if (n != null) ...[
               // One line on a phone (the sheet stays low); tap to open the full editor.
               InkWell(

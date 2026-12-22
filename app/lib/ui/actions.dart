@@ -7,6 +7,7 @@ import '../data/providers.dart';
 import 'format.dart';
 import 'overlays/chat.dart' show tucsonFolder;
 import 'overlays/parent_picker.dart';
+export 'overlays/rollouts.dart' show matchRollout, showRolloutPicker, resolveBranchLink;
 
 /// A snackbar whose Undo undoes the change just made. It goes when the
 /// history moves on, so its button can never undo something else.

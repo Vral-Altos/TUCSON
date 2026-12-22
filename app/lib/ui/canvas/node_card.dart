@@ -19,10 +19,13 @@ class NodeFlags {
     this.openDecision = false,
     this.reminds = false,
     this.progress,
+    this.condition,
   });
 
   /// [reminds]: a push reminder is still to come (DECISIONS.md 11/12/26).
-  factory NodeFlags.of(String id, PlanAnalysis a, {bool reminds = false}) => NodeFlags(
+  /// [condition]: the precondition of the possible Rollouts it is in.
+  factory NodeFlags.of(String id, PlanAnalysis a, {bool reminds = false, String? condition}) => NodeFlags(
+    condition: condition,
     offPath: a.offPath.contains(id),
     contingent: a.contingent.contains(id),
     blocked: a.isBlocked(id),
@@ -35,6 +38,7 @@ class NodeFlags {
 
   final bool offPath, contingent, blocked, overdue, slipped, openDecision, reminds;
   final ({int done, int total})? progress;
+  final String? condition;
 
   @override
   bool operator ==(Object other) =>
@@ -46,10 +50,11 @@ class NodeFlags {
       other.slipped == slipped &&
       other.openDecision == openDecision &&
       other.reminds == reminds &&
+      other.condition == condition &&
       other.progress == progress;
 
   @override
-  int get hashCode => Object.hash(offPath, contingent, blocked, overdue, slipped, openDecision, reminds, progress);
+  int get hashCode => Object.hash(offPath, contingent, blocked, overdue, slipped, openDecision, reminds, progress, condition);
 }
 
 /// A node as drawn on a canvas: a card (Flow, or untimed on the timescale),
@@ -103,6 +108,7 @@ class NodeCard extends StatelessWidget {
   Widget _card(Color hue) {
     final big = node.kind == NodeKind.goal || node.kind == NodeKind.project;
     final dashed = flags.contingent && !flags.offPath;
+    final dash = _dash(hue);
     // A card made taller than its kind's size: the title wraps, then the
     // notes show under the meta line.
     final room = size.height - cardSize(node.kind).height;
@@ -176,8 +182,12 @@ class NodeCard extends StatelessWidget {
       ),
     );
     if (!dashed) return body;
-    return CustomPaint(foregroundPainter: _DashedBorder(VaColors.warning, 10), child: body);
+    return CustomPaint(foregroundPainter: _DashedBorder(dash, 10), child: body);
   }
+
+  /// Only possible in a Rollout: dashed in its own colour; behind a pending
+  /// branch: in the warning colour.
+  Color _dash(Color hue) => flags.condition != null ? hue : VaColors.warning;
 
   Widget _statusIcon(Color hue, double size) {
     if (node.status == NodeStatus.done) return Icon(Icons.check_circle_rounded, size: size, color: VaColors.success);
@@ -212,6 +222,7 @@ class NodeCard extends StatelessWidget {
             style: flags.overdue ? small.copyWith(color: VaColors.danger, fontWeight: FontWeight.w700) : null),
       if (flags.slipped) TextSpan(text: 'slipped', style: small.copyWith(color: VaColors.warning, fontWeight: FontWeight.w700)),
       if (flags.progress != null && flags.progress!.total > 0) TextSpan(text: '${flags.progress!.done}/${flags.progress!.total}'),
+      if (flags.condition != null) TextSpan(text: 'if ${flags.condition}', style: small.copyWith(color: hue, fontWeight: FontWeight.w600)),
       if (flags.offPath) TextSpan(text: 'off plan', style: small.copyWith(fontStyle: FontStyle.italic)),
     ];
     return Text.rich(
@@ -230,6 +241,10 @@ class NodeCard extends StatelessWidget {
     final w = size.width;
     final label = node.title.isEmpty ? 'Untitled' : node.title;
     final dashed = flags.contingent && !flags.offPath;
+    // Three lines on the horizontal timescale's 40 px: set close.
+    final condition = flags.condition == null ? null : 'if ${flags.condition}';
+    final three = condition != null && w >= 72 && size.height >= 38;
+    final tight = three && size.height < 52;
     final icon = node.status == NodeStatus.done || flags.blocked || node.isCalendarEvent || _neutral;
     final bar = Container(
       decoration: BoxDecoration(
@@ -246,7 +261,7 @@ class NodeCard extends StatelessWidget {
               left: w < 40 ? 5 : 9,
               right: w < 40 ? 2 : 6,
               // A short bar (the vertical timescale) centres its one line.
-              top: size.height < 30 ? math.max(0, (size.height - 15) / 2) : 5,
+              top: size.height < 30 ? math.max(0, (size.height - 15) / 2) : tight ? 0 : 5,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -257,19 +272,25 @@ class NodeCard extends StatelessWidget {
                           maxLines: 1,
                           softWrap: false,
                           overflow: w < 64 ? TextOverflow.fade : TextOverflow.ellipsis,
-                          style: _title(12)),
+                          style: tight ? _title(12).copyWith(height: 1.05) : _title(12)),
                     ),
+                    // Too low for a line of its own: beside the title.
+                    if (condition != null && !three && w >= 160)
+                      Flexible(child: Text('  $condition', maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: _conditionStyle(hue))),
                     if (flags.reminds && w >= 64) _bell(hue),
                   ]),
                   if (w >= 72 && size.height >= 36) ...[
-                    const SizedBox(height: 2),
+                    if (!tight) const SizedBox(height: 2),
                     Text(
                       formatSpan(node.startAt!, node.endAt, withDay: false),
                       maxLines: 1,
                       softWrap: false,
                       overflow: TextOverflow.clip,
-                      style: TextStyle(fontSize: 12, color: VaColors.muted, height: 1.1),
+                      style: TextStyle(fontSize: 12, color: VaColors.muted, height: tight ? 1 : 1.1),
                     ),
+                    if (three)
+                      Text(condition, maxLines: tight ? 1 : (size.height >= 70 ? 2 : 1), overflow: TextOverflow.ellipsis,
+                          style: _conditionStyle(hue).copyWith(height: tight ? 1 : 1.15)),
                   ],
                 ],
               ),
@@ -277,8 +298,10 @@ class NodeCard extends StatelessWidget {
         ],
       ),
     );
-    return dashed ? CustomPaint(foregroundPainter: _DashedBorder(VaColors.warning, 7), child: bar) : bar;
+    return dashed ? CustomPaint(foregroundPainter: _DashedBorder(_dash(hue), w < 14 ? 2 : 7), child: bar) : bar;
   }
+
+  TextStyle _conditionStyle(Color hue) => TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color.lerp(hue, VaColors.text, 0.35));
 
   /// A milestone: a pill starting at its moment, the diamond (on the moment)
   /// and its title inside. Crowded, it shrinks to the diamond.
@@ -319,7 +342,7 @@ class NodeCard extends StatelessWidget {
                   Text(node.title.isEmpty ? 'Untitled' : node.title,
                       maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: _title(12)),
                   if (w >= 80 && size.height >= 34)
-                    Text(formatTime(node.startAt!),
+                    Text(flags.condition == null ? formatTime(node.startAt!) : '${formatTime(node.startAt!)} · if ${flags.condition}',
                         maxLines: 1, softWrap: false, overflow: TextOverflow.clip,
                         style: TextStyle(fontSize: 12, color: VaColors.muted, height: 1.2)),
                 ],
@@ -330,7 +353,7 @@ class NodeCard extends StatelessWidget {
         ],
       ),
     );
-    return dashed ? CustomPaint(foregroundPainter: _DashedBorder(VaColors.warning, barHeight / 2), child: pill) : pill;
+    return dashed ? CustomPaint(foregroundPainter: _DashedBorder(_dash(hue), barHeight / 2), child: pill) : pill;
   }
 }
 

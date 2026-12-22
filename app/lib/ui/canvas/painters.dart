@@ -559,13 +559,16 @@ class InteractionPainter extends CustomPainter {
 /// edge of the screen: the title (and time) ride along that edge, inside the
 /// bar, as in a calendar. Drawn over the bar in its own fill colour.
 class StickyLabelsPainter extends CustomPainter {
-  StickyLabelsPainter({required this.view, required this.layout, required this.nodes, required this.analysis})
+  StickyLabelsPainter({required this.view, required this.layout, required this.nodes, required this.analysis, this.conditions = const {}})
     : super(repaint: Listenable.merge([view, layout]));
 
   final CanvasView view;
   final ValueNotifier<CanvasLayout> layout;
   final Map<String, PlanNode> nodes;
   final PlanAnalysis analysis;
+
+  /// The preconditions of what is only possible.
+  final Map<String, String> conditions;
 
   static const _inset = 9.0;
 
@@ -592,7 +595,7 @@ class StickyLabelsPainter extends CustomPainter {
       final title = _text.get(n.title.isEmpty ? 'Untitled' : n.title, 12, ink,
           weight: FontWeight.w600, maxWidth: room, spacing: 0);
       final time = r.right >= 72
-          ? _text.get(formatSpan(n.startAt!, n.endAt, withDay: false).replaceAll('→', '–'), 10, muted, weight: FontWeight.w400, maxWidth: room, spacing: 0)
+          ? _text.get([formatSpan(n.startAt!, n.endAt, withDay: false).replaceAll('→', '–'), if (conditions[n.id] case final c?) 'if $c'].join(' · '), 10, muted, weight: FontWeight.w400, maxWidth: room, spacing: 0)
           : null;
       // Cover whatever of the bar's own label is still on screen.
       final cover = math.min(r.right - 1, _inset + math.max(title.width, time?.width ?? 0) + 8);
@@ -619,7 +622,7 @@ class StickyLabelsPainter extends CustomPainter {
       if (room < 16) continue;
       final title = _text.get(n.title.isEmpty ? 'Untitled' : n.title, 12, ink, weight: FontWeight.w600, maxWidth: room, spacing: 0);
       // (The painter's font has no arrow.)
-      final span = formatSpan(n.startAt!, n.endAt).replaceAll('→', '–');
+      final span = [formatSpan(n.startAt!, n.endAt).replaceAll('→', '–'), if (conditions[n.id] case final c?) 'if $c'].join(' · ');
       final time = _text.get(span, 10, muted, weight: FontWeight.w400, maxWidth: room, spacing: 0);
       final h = 5 + title.height + 2 + time.height + 5;
       // Pushed up by the bar's end, so the label never leaves it.

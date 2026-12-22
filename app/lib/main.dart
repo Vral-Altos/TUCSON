@@ -11,6 +11,7 @@ import 'ui/app.dart';
 import 'ui/notifications.dart';
 
 Future<void> main() async {
+  perfMark('tucson-main');
   WidgetsFlutterBinding.ensureInitialized();
   // The canvas has its own right-click menu.
   if (kIsWeb) {

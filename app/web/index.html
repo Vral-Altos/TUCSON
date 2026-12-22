@@ -16,9 +16,23 @@
   <link rel="manifest" href="manifest.json">
   <style>
     html, body { margin: 0; height: 100%; background: #080F19; }
+    /* What shows until the app draws (bootDone in lib/data/platform/browser_web.dart). */
+    #boot { position: fixed; inset: 0; z-index: 10; pointer-events: none; background: #080F19;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+      font: 700 15px system-ui, sans-serif; letter-spacing: 5px; color: #8FA0B8; }
+    #boot svg { animation: boot 1.6s ease-in-out infinite; }
+    @keyframes boot { 50% { opacity: .45; } }
+    @media (prefers-reduced-motion: reduce) { #boot svg { animation: none; } }
   </style>
 </head>
 <body>
+  <div id="boot" role="status" aria-label="TUCSON is opening">
+    <svg width="44" height="44" viewBox="0 0 100 100" fill="none" stroke="#C7003F" stroke-width="9" stroke-linecap="round">
+      <path d="M18 50C50 50 50 20 82 20"/><path d="M18 50C50 50 50 80 82 80" opacity=".45"/>
+      <g fill="#C7003F" stroke="none"><circle cx="18" cy="50" r="11"/><circle cx="82" cy="20" r="8"/><circle cx="82" cy="80" r="8" opacity=".45"/></g>
+    </svg>
+    TUCSON
+  </div>
   <!-- VA viewport guard (ui_mesh): keeps the page at scroll 0 so taps land on target in installed iOS apps. -->
   <script src="assets/packages/ui_mesh/web/va_viewport_guard.js"></script>
   <script src="assets/packages/ui_mesh/web/va_push.js"></script>

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
+import '../data/platform/browser.dart';
 import '../data/providers.dart';
 import 'app.dart';
 import 'canvas/painters.dart';
@@ -37,6 +38,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   PaletteMode? _palette;
   bool _help = false;
   bool _seeding = false;
+  bool _marked = false;
 
   /// The focused pane's canvas (the only one without a split).
   PlanCanvasState? get _canvas {
@@ -226,8 +228,16 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     }
     if (!stream.hasValue) return const Scaffold(body: Center(child: CircularProgressIndicator(strokeWidth: 2)));
     if (data.canvases.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _seedCanvases(data));
+      // Only a plan the server says is empty is new (offline it just isn't here).
+      if (!ref.watch(syncStateProvider).fromCache) WidgetsBinding.instance.addPostFrameCallback((_) => _seedCanvases(data));
       return const Scaffold(body: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+    }
+    if (!_marked) {
+      _marked = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        perfMark('tucson-usable');
+        bootDone();
+      });
     }
     var activeId = ref.watch(activeCanvasProvider);
     if (activeId == null || !data.canvases.containsKey(activeId)) {

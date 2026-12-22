@@ -20,6 +20,7 @@ import 'src/reminder_store.dart';
 import 'src/schedule.dart';
 import 'src/sessions.dart';
 
+export 'src/backup.dart';
 export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';

@@ -209,6 +209,21 @@ Calendar events are nodes with `source: calendar`, `calendarId`, `eventId`,
 Every edit is a `Change` (documents before/after) applied in one batch;
 undo applies its inverse (`lib/data/plan_repository.dart`, `plan_edits.dart`).
 
+### Loading
+
+Everything but Events is always loaded and live. Events load by date
+(`_PlanFeed` in `lib/data/plan_repository.dart`): 14 days back to 21 ahead at
+once, 30 back to 120 ahead three seconds later, further as the timescale is
+panned (`ensureRange`), and always those a link or a card refers to. Each
+snapshot parses only the documents that changed.
+
+Firestore keeps a local copy in the browser (IndexedDB, shared by all tabs):
+a revisit draws from it, then updates; the status shows "Updating…" until the
+server has answered. Signing out deletes the copy and reloads the page. Undo
+and the write order (Google Calendar first, then the plan) are unchanged.
+
+`web/index.html` shows an opening screen until the app has drawn (`bootDone`).
+
 ## Rendering
 
 `lib/ui/canvas/plan_canvas.dart`: the grid, links and pointer feedback are
@@ -249,6 +264,24 @@ the ports). `CALENDAR_TEST_TOKEN` is honoured only with `USE_EMULATORS`.
 Known: with Flutter's *semantics* on (a screen reader), a semantics-tree
 change next to the focused editor can blur it; normal use is unaffected.
 
+## Load time
+
+`e2e/load_time.py` opens a build cold and warm on a production-sized plan: a
+`tucson_mcp backup DIR` directory, loaded into the emulator, over a 40 Mbit/s,
+40 ms connection with the database 200 ms away. Same emulators and build as
+above, plus `python3 tool/version_build.py build/e2e`:
+
+```
+../../Autobench/server/.venv/bin/python e2e/load_time.py build/e2e <backup dir> [-v]
+```
+
+| 1852 documents (22/12/26) | first paint | usable |
+|---|---|---|
+| cold, before → after | 2.1 s → 0.14 s | 3.2 s → 3.0 s |
+| warm, before → after | 1.4 s → 0.14 s | 2.5 s → 1.2 s |
+
+(Cold "before" had CanvasKit already cached; "after" downloads it too.)
+
 ## Notifications
 
 The bell (the status bar; the top bar on a phone) → Notifications turns web
@@ -272,6 +305,11 @@ README).
 flutter build web --release --dart-define-from-file=.env   # .env: Firebase web config (not committed)
 npx firebase-tools deploy --only hosting --project vral-altos
 ```
+
+The deploy first runs `tool/version_build.py` (firebase.json `predeploy`): code
+and assets move under `v/<content hash>/`, cached for good; index.html is
+asked for on every visit and names the current version, so a deploy shows at
+the next load.
 
 Rules for the plan collections deploy from `apps/console`
 (`npx firebase-tools deploy --only firestore --project vral-altos`).

@@ -35,7 +35,7 @@ W, H = 1440, 900
 SGT = dt.timezone(dt.timedelta(hours=8))
 failures = []
 # The phone's Event sheet (390×844): where its fields and buttons are.
-SHEET = {'title': (195, 662), 'start': (318, 698), 'save': (345, 820), 'delete': (60, 820)}
+SHEET = {'title': (195, 632), 'start': (318, 668), 'save': (345, 820), 'delete': (60, 820)}
 SHEET_TOP_BAR = None
 
 # Google Calendar for the app's writes (built with CALENDAR_API_BASE pointing
@@ -883,6 +883,26 @@ with sync_playwright() as pw:
     settle(page, 1200)
     check(node_titled('Run 5k') is not None and CAL.get(rid, {}).get('status') == 'confirmed',
           f'phone: Undo on the snackbar restores it in both (writes {CAL_WRITES})')
+    page.close()
+
+    # ── The browser's copy of the plan ──────────────────────────────────
+    page = browser.new_page(viewport={'width': W, 'height': H}, color_scheme='dark')
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    sign_in(page)
+    settle(page, 1500)
+    local = "async () => (await indexedDB.databases()).map(d => d.name).filter(n => n.startsWith('firestore'))"
+    kept = page.evaluate(local)
+    check(kept and page.evaluate("document.getElementById('boot') === null"),
+          'the plan is kept in the browser for the next visit; the opening screen is gone')
+    page.keyboard.press('Meta+k')
+    settle(page, 400)
+    page.keyboard.type('Sign out', delay=20)
+    settle(page, 400)
+    with page.expect_navigation(timeout=10000):
+        page.keyboard.press('Enter')
+    settle(page, 4000)
+    page.screenshot(path=f'{OUT}/13_signed_out.png')
+    check(page.evaluate(local) == [], f'signing out deletes the browser\'s copy (left: {page.evaluate(local)})')
     browser.close()
 
 real = [e for e in errors if 'Cross-Origin-Opener-Policy' not in e and 'status of 400' not in e]

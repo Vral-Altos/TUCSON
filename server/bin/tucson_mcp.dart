@@ -37,6 +37,9 @@ import 'package:tucson_server/tucson_server.dart';
 ///       Replaces the context blocks with FILE (JSON, as
 ///       tucson_set_context_blocks takes; e.g. context_blocks.json).
 ///
+///   tucson_mcp backup DIR
+///       Every TUCSON collection as JSON files in DIR (before a migration).
+///
 /// Google access: the operator's application-default login on the Mac, the
 /// runner's service account in the cloud. Project: `TUCSON_PROJECT`
 /// (default `vral-altos`).
@@ -138,6 +141,11 @@ Future<void> main(List<String> args) async {
           .setBlocks(fields, reason: '${fields['reason'] ?? 'set from ${args[1]}'}');
       stderr.writeln('Context blocks: ${(saved['blocks'] as List).length} saved.');
       exit(0);
+    case 'backup':
+      if (args.length < 2) _fail('usage: tucson_mcp backup DIR');
+      final counts = await Backup.save(Firestore(rest), Directory(args[1]));
+      stderr.writeln('Backed up to ${args[1]}: ${counts.entries.map((e) => '${e.key} ${e.value}').join(', ')}.');
+      exit(0);
     case 'check':
       var ok = true;
       try {
@@ -159,7 +167,7 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, schedule-sessions, reminders, set-context-blocks (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, schedule-sessions, reminders, set-context-blocks, backup (none = serve).');
   }
 }
 

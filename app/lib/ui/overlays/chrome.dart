@@ -209,6 +209,8 @@ class StatusBar extends ConsumerWidget {
             ? (VaColors.faint, 'Loading…')
             : sync.pendingWrites
                 ? (VaColors.warning, 'Saving…')
+                : sync.fromCache
+                ? (VaColors.faint, 'Updating…')
                 : (VaColors.success, 'Saved');
     final style = TextStyle(fontSize: 12, color: VaColors.muted);
     Widget link(String label, Color color, VoidCallback onTap) => InkWell(

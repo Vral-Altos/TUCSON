@@ -18,7 +18,7 @@ void main() {
 
   setUp(() {
     db = FakeFirebaseFirestore();
-    repo = PlanRepository(db);
+    repo = PlanRepository(db, now: () => clock);
     n = 0;
   });
 
@@ -33,6 +33,53 @@ void main() {
     expect(data.canvases['c']!.kind, CanvasKind.flow);
     expect(data.placementsOn('c').single.x, 1);
     expect(data.links, isEmpty);
+  });
+
+  group('Events load by date', () {
+    Future<void> event(String id, DateTime? at) => db.collection(PlanCollections.nodes).doc(id).set({
+      'kind': 'event', 'title': id, 'startAt': at == null ? null : Timestamp.fromDate(at),
+    });
+
+    test('near ones at once, untimed and referenced ones always, others when asked for', () async {
+      await event('near', clock.add(const Duration(days: 2)));
+      await event('far', clock.add(const Duration(days: 200)));
+      await event('old', clock.subtract(const Duration(days: 200)));
+      await event('untimed', null);
+      await event('linked', clock.add(const Duration(days: 300)));
+      await db.collection(PlanCollections.nodes).doc('late').set({
+        'kind': 'task', 'title': 'late', 'startAt': Timestamp.fromDate(clock.add(const Duration(days: 250))),
+      });
+      await db.collection(PlanCollections.links).doc('l').set({'from': 'late', 'to': 'linked', 'kind': 'dependency'});
+      final seen = <Set<String>>[];
+      final sub = repo.watch().listen((e) => seen.add(e.$1.nodes.keys.toSet()));
+      await pumpEventQueue();
+      expect(seen.first, {'near', 'untimed', 'late'});
+      expect(seen.last, {'near', 'untimed', 'late', 'linked'});
+
+      repo.ensureRange(clock, clock.add(const Duration(days: 201)));
+      await pumpEventQueue();
+      expect(seen.last, contains('far'));
+      expect(seen.last, isNot(contains('old')));
+      await sub.cancel();
+    });
+
+    test('an edit stays in sight when it moves an Event out of the loaded dates, and a deletion goes', () async {
+      await event('e', clock);
+      PlanData? data;
+      final sub = repo.watch().listen((e) => data = e.$1);
+      await pumpEventQueue();
+      final before = data!.nodes['e']!;
+      final there = clock.add(const Duration(days: 400));
+      await repo.apply(Change('Move', [
+        DocWrite(PlanCollections.nodes, 'e', before: before.toFields(), after: before.copyWith(startAt: there).toFields()),
+      ]));
+      await pumpEventQueue();
+      expect(data!.nodes['e']!.startAt, there);
+      await repo.apply(Change('Delete', [DocWrite(PlanCollections.nodes, 'e', before: before.toFields())]));
+      await pumpEventQueue();
+      expect(data!.nodes, isEmpty);
+      await sub.cancel();
+    });
   });
 
   test('create, delete and undo restore nodes, links and placements exactly', () async {

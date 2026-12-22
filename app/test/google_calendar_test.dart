@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plan_core/plan_core.dart';
 import 'package:tucson_app/data/google_calendar.dart';
+import 'package:tucson_app/data/plan_repository.dart';
 import 'package:tucson_app/data/providers.dart';
 
 import 'support/fake_calendar.dart';
@@ -168,6 +169,7 @@ void main() {
       c = ProviderContainer(overrides: [
         firestoreProvider.overrideWithValue(db),
         calendarClientProvider.overrideWithValue(cal.client()),
+        repositoryProvider.overrideWithValue(PlanRepository(db, now: () => t9)),
       ]);
       addTearDown(c.dispose);
       c.listen(planProvider, (_, _) {});

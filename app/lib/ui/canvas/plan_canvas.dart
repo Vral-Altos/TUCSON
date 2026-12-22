@@ -259,7 +259,16 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   /// leaving it rebuilds. Null until the canvas has a size.
   Rect? _window;
 
+  /// Loads the Events on screen, a week ahead of where he pans.
+  void _loadVisible() {
+    if (!isTimescale || view.size.isEmpty) return;
+    final (from, to) = visibleTimes();
+    const margin = Duration(days: 7);
+    ref.read(repositoryProvider)?.ensureRange(from.subtract(margin), to.add(margin));
+  }
+
   void _onView() {
+    if (mounted) _loadVisible();
     if (mounted && !view.size.isEmpty) {
       final vis = view.visibleWorld;
       final w = _window;
@@ -1633,6 +1642,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final links = data.liveLinks.toList();
 
     return LayoutBuilder(builder: (context, constraints) {
+      if (view.size != constraints.biggest) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _loadVisible() : null);
       view.size = constraints.biggest;
       if (isVertical && view.size.width != _laidOutWidth) {
         // The regions follow the width: lay out again for this one.

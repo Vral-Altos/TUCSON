@@ -38,7 +38,12 @@ Future<FirebaseServices?> initializeFirebase() async {
   );
   final auth = FirebaseAuth.instanceFor(app: app);
   final db = FirebaseFirestore.instanceFor(app: app, databaseId: platformDatabase);
-  db.settings = const Settings(webExperimentalAutoDetectLongPolling: true);
+  // A local copy of what was read, shared by every tab: a revisit draws from it.
+  db.settings = const Settings(
+    persistenceEnabled: true,
+    webPersistentTabManager: WebPersistentMultipleTabManager(),
+    webExperimentalAutoDetectLongPolling: true,
+  );
   if (kDebugMode || const bool.fromEnvironment('USE_EMULATORS')) {
     await auth.useAuthEmulator('localhost', const int.fromEnvironment('AUTH_EMULATOR_PORT', defaultValue: 9099));
     db.useFirestoreEmulator('localhost', const int.fromEnvironment('FIRESTORE_EMULATOR_PORT', defaultValue: 8080));
@@ -51,4 +56,16 @@ Future<FirebaseServices?> initializeFirebase() async {
     if (authDomain.isNotEmpty) 'authDomain': authDomain,
   };
   return (auth: auth, db: db, webConfig: webConfig);
+}
+
+/// Deletes the browser's copy of the database: nobody is signed in here.
+/// Firestore only allows it before its first use or after [stop]ping it, and
+/// while no other tab has it open (the last one to close clears it then).
+Future<void> clearLocalCopy(FirebaseFirestore db, {bool stop = false}) async {
+  try {
+    if (stop) await db.terminate();
+    await db.clearPersistence();
+  } catch (e) {
+    debugPrint('Local copy not cleared: $e');
+  }
 }

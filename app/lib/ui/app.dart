@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/firebase.dart';
+import '../data/platform/browser.dart';
 import '../data/providers.dart';
 import 'notifications.dart';
 import 'theme.dart';
@@ -38,6 +39,14 @@ class AuthGate extends ConsumerWidget {
         body: 'This build has no Firebase configuration. Build with --dart-define-from-file=.env.',
       );
     }
+    // Signed out (here or in another tab): the browser keeps no copy of the plan.
+    ref.listen(authStateProvider, (before, now) async {
+      final db = ref.read(firestoreProvider);
+      if (db == null || !now.hasValue || now.value != null) return;
+      final wasIn = before?.value != null;
+      await clearLocalCopy(db, stop: wasIn);
+      if (wasIn) reloadPage(); // a stopped database cannot start again
+    });
     return ref.watch(authStateProvider).when(
       loading: () => const Scaffold(body: Center(child: CircularProgressIndicator(strokeWidth: 2))),
       error: (e, _) => Notice(icon: Icons.error_outline_rounded, title: 'Sign-in failed', body: '$e'),
@@ -68,6 +77,12 @@ class SignInPage extends StatefulWidget {
 class _SignInPageState extends State<SignInPage> {
   String? _error;
   bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => bootDone());
+  }
 
   Future<void> _signIn() async {
     setState(() {
@@ -126,6 +141,7 @@ class Notice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => bootDone());
     return Scaffold(
       body: Center(
         child: ConstrainedBox(

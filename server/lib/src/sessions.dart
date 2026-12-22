@@ -159,15 +159,13 @@ abstract final class SessionPlanner {
     return midnight(s) && midnight(e) && e.difference(s).inHours % 24 == 0;
   }
 
-  /// [existing]: ids of Sessions' calendar events known to exist (the plan's
-  /// mirrored events plus any confirmed with Google Calendar).
+  /// A Session with a time is on the calendar already, however it got there.
   static SessionPlan plan(
     PlanData data,
     ContextBlocks cfg, {
     required DateTime now,
     required DateTime from,
     required DateTime to,
-    Set<String> existing = const {},
   }) {
     final offset = cfg.offset;
     now = now.toUtc();
@@ -180,11 +178,11 @@ abstract final class SessionPlanner {
     final shiftDays = <String>{};
     final busy = <(DateTime, DateTime)>[];
     final buffer = Duration(minutes: cfg.bufferMinutes);
-    final eventIds = <String>{};
     for (final n in data.nodes.values) {
-      if (!n.isFromCalendar || n.startAt == null || n.status == NodeStatus.dropped) continue;
-      if (n.eventId != null) eventIds.add(n.eventId!);
-      final isShift = n.title.trim().toLowerCase().startsWith(cfg.shiftTitlePrefix.toLowerCase()) &&
+      if (n.startAt == null || n.status == NodeStatus.dropped) continue;
+      // Scheduled work and Events take up time, in Google Calendar or not.
+      if (!n.isFromCalendar && (n.endAt == null || !n.kind.canHoldEvent)) continue;
+      final isShift = n.isCalendarEvent && n.title.trim().toLowerCase().startsWith(cfg.shiftTitlePrefix.toLowerCase()) &&
           (cfg.shiftCalendarId == null || n.calendarId == cfg.shiftCalendarId);
       if (isShift) {
         // Every local day the shift covers.
@@ -240,11 +238,9 @@ abstract final class SessionPlanner {
     bool free(DateTime s, DateTime e) => !busy.any((b) => s.isBefore(b.$2) && b.$1.isBefore(e));
 
     for (final (s, area) in order) {
-      if (s.scheduledEventId != null && (eventIds.contains(s.scheduledEventId) || existing.contains(s.scheduledEventId))) {
+      // Its time is busy already, and what depends on it comes after it.
+      if (s.isTimed || s.scheduledEventId != null) {
         kept.add(s.id);
-        // Its event is busy time already; what depends on it comes after it.
-        final scheduled = data.nodes.values.where((n) => n.eventId == s.scheduledEventId && n.endAt != null).firstOrNull;
-        if (scheduled != null) ends[s.id] = scheduled.endAt!.toUtc();
         continue;
       }
       if (s.recurrence != null) {
@@ -326,7 +322,7 @@ abstract final class SessionPlanner {
 
 /// Runs the planner against the live plan and calendar: one proposal with
 /// every placement, committed when approved (or under the operator's
-/// standing approval), then each Session linked to its event.
+/// standing approval), then each Session given its time and event.
 class SessionScheduler {
   SessionScheduler(this.db, this.plan, this.schedule, this.calendar, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
 
@@ -361,8 +357,8 @@ class SessionScheduler {
   }
 
   /// Plans Sessions between [from] and [to]; with [approval] (the operator's
-  /// words, Full Permissions or his standing approval) commits them and
-  /// links each Session to its event.
+  /// words, Full Permissions or his standing approval) commits them: each
+  /// Session then has its time and its Google event.
   Future<Map<String, Object?>> run({required DateTime from, required DateTime to, String? approval, String trigger = ''}) async {
     final cfg = await blocks();
     if (cfg == null) {
@@ -370,21 +366,7 @@ class SessionScheduler {
     }
     final data = await plan.load();
     final now = _clock().toUtc();
-    // Sessions whose event the mirror has not brought in yet: ask Calendar.
-    final eventIds = {for (final n in data.nodes.values) if (n.eventId != null) n.eventId!};
-    final existing = <String>{};
-    for (final s in data.nodes.values) {
-      final id = s.scheduledEventId;
-      if (s.kind != NodeKind.session || id == null || eventIds.contains(id)) continue;
-      for (final c in {...cfg.areaCalendars.values, cfg.defaultCalendar}) {
-        final e = await calendar.getEvent(c, id);
-        if (e != null && e['status'] != 'cancelled') {
-          existing.add(id);
-          break;
-        }
-      }
-    }
-    final p = SessionPlanner.plan(data, cfg, now: now, from: from, to: to, existing: existing);
+    final p = SessionPlanner.plan(data, cfg, now: now, from: from, to: to);
     final out = <String, Object?>{
       'placed': [
         for (final s in p.placed)
@@ -430,7 +412,11 @@ class SessionScheduler {
     final fresh = await plan.load();
     final updates = <PlanNode>[
       for (final (i, s) in p.placed.indexed)
-        if (fresh.nodes[s.session.id] case final n?) n.copyWith(scheduledEventId: applied[i]['eventId'] as String?, updatedAt: now),
+        if (fresh.nodes[s.session.id] case final n?)
+          n.copyWith(
+            startAt: s.start, endAt: s.end, source: NodeSources.calendar, calendarId: applied[i]['calendarId'] as String?,
+            eventId: applied[i]['eventId'] as String?, updatedAt: now,
+          ),
     ];
     out['planChangeId'] = await plan.apply(
       PlanEdits(fresh, plan.newId, clock: () => now).updateNodes(updates, label: 'Schedule Sessions'),

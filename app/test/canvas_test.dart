@@ -628,7 +628,7 @@ void main() {
     await selectCentre(tester);
     expect(find.textContaining('In Google Calendar'), findsOneWidget);
     expect(find.byKey(const ValueKey('calendar-picker')), findsOneWidget);
-    expect(find.text('Propose to Calendar'), findsNothing);
+    expect(find.text('Schedule with TUCSON'), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter); // rename
     await settle(tester);
     await tester.enterText(find.byType(TextField).first, 'Daily sync');
@@ -723,19 +723,19 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('Propose to Calendar asks TUCSON in a new Console conversation', (tester) async {
+  testWidgets('Schedule with TUCSON asks for a slot in a new conversation', (tester) async {
     final db = await pumpWorkspace(tester, seed: oneNode(PlanNode(
-      id: 'n1', kind: NodeKind.task, title: 'Deep work', startAt: DateTime(2026, 11, 19, 14), endAt: DateTime(2026, 11, 19, 16),
+      id: 'n1', kind: NodeKind.task, title: 'Deep work',
     )));
     await selectCentre(tester);
-    await tester.ensureVisible(find.text('Propose to Calendar'));
-    await tester.tap(find.text('Propose to Calendar'));
+    await tester.ensureVisible(find.text('Schedule with TUCSON'));
+    await tester.tap(find.text('Schedule with TUCSON'));
     await settle(tester);
     final threads = await docs(db, 'threads');
     expect((threads.single['agent'], threads.single['title'], threads.single['closed'], threads.single['folder']), ('tucson', 'Calendar: Deep work', false, 'area/mission-control'));
     final message = (await docs(db, 'messages')).single;
     expect((message['threadId'], message['role'], message['kind'], message['status']), (threads.single['id'], 'operator', 'turn', 'queued'));
-    expect(message['text'], allOf(contains('n1'), contains('tucsonNode'), contains('Thu 19 Nov 14:00–16:00')));
+    expect(message['text'], allOf(contains('n1'), contains('tucsonNode'), contains('Find a slot')));
     expect(find.textContaining('Sent to TUCSON'), findsOneWidget);
     await unmount(tester);
   });

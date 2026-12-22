@@ -32,27 +32,38 @@ in `state/profile.md`). This repo holds:
   `tucson_plan_changes` (`plan_changes`, `plan_revert`).
 - **The Standing Order** (`plan_core` `Uso`): generated from the plan's
   planning fields (`area`, `sequence`, `recurrence`, `pin`, `estMinutes`,
-  `objectives`, `context`, `scheduledEventId`): `uso_get`, `uso_pin`,
+  `objectives`, `context`): `uso_get`, `uso_pin`,
   `uso_unpin`, `uso_reorder`, and `plan_frontload` (subtasks, Sessions,
   objectives and context for tasks as one change).
 - **Session scheduler** (`server/lib/src/sessions.dart`): `schedule_sessions`
   fits unscheduled Sessions, in Standing Order priority with dependencies
   first, into free time in their context blocks on off-shift days (shift
   days: "Shift…" events in the configured calendar), around events with a
-  buffer, as one calendar proposal; `commit: true` commits and links them
-  (`scheduledEventId`). Placed Sessions are kept, so it is idempotent. The
+  buffer, as one calendar proposal; `commit: true` commits it, and each
+  Session then holds its own times and Google event. Placed Sessions are kept, so it is idempotent. The
   blocks are data in `tucson_preferences/context_blocks`
   (`tucson_context_blocks`, `tucson_set_context_blocks`, or
   `tucson_mcp set-context-blocks FILE`). The runner's sweep runs
   `tucson_mcp schedule-sessions --daily` (once a day from 06:30 SGT, under
   the operator's confirmed standing preference; without it, proposes only;
   last run in `tucson_plan_sync/sessions`).
-- **Calendar mirror**: Google Calendar → Event nodes (`CalendarMirror`;
+- **One object, one node**: a scheduled Task or Session holds its own Google
+  event (`calendarId`/`eventId`), as an Event does; there is no second node.
+- **Calendar mirror**: Google Calendar → the node that holds the event, else a
+  new Event node (`CalendarMirror`;
   `tucson_mcp sync-calendar`, run by the cloud runner's sweep through
   `VA_SWEEP_COMMANDS`; `calendar_sync`; after each commit/rollback). Nodes
   are matched by calendar and event id (so events made or moved in the app
   stay the same node); the status document lists the calendars for the
   app's pickers (`calendarList`).
+- **Reconciler** (`plan_core` `Reconciler`, `server/lib/src/reconcile.dart`;
+  `calendar_reconcile`, `tucson_mcp reconcile [--apply] [--all]`): finds the
+  same thing twice (by id, then by name, time and project), makes it one, and
+  asks about the doubtful ones on the Processing list. Runs by itself after a
+  sync once it has been applied by hand. Repeats and numbered parts are never
+  duplicates.
+- **Backup**: `tucson_mcp backup DIR` (the plan's collections and a year of
+  Google events; private, keep out of git).
 - State lives in the platform Firestore (`tucson_proposals`,
   `tucson_versions`, `tucson_overrides`, `tucson_preferences`, and the plan's
   `tucson_plan_*`); credentials

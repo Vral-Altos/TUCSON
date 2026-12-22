@@ -176,7 +176,7 @@ class _UsoRow extends ConsumerWidget {
       if (n.context?.block != null) n.context!.block!,
       if (n.recurrence != null) n.recurrence!,
       if (n.dueAt != null) 'due ${formatDay(n.dueAt!)}',
-      if (n.scheduledEventId != null) 'scheduled',
+      if (n.isTimed) 'scheduled ${formatSpan(n.startAt!, n.endAt)}',
     ];
     final edits = ref.read(editsProvider);
     return InkWell(

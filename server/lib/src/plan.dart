@@ -26,26 +26,41 @@ class PlanStore {
       String.fromCharCodes(List.generate(20, (_) => _alphabet.codeUnitAt(_random.nextInt(_alphabet.length))));
 
   Future<PlanData> load() async {
-    final (nodes, links, canvases, placements) = await (
+    final (nodes, links, canvases, placements, processing, answers) = await (
       db.list(PlanCollections.nodes, max: 5000),
       db.list(PlanCollections.links, max: 10000),
       db.list(PlanCollections.canvases, max: 200),
       db.list(PlanCollections.placements, max: 20000),
+      db.list(PlanCollections.processing, max: 5000),
+      db.list(PlanCollections.answers, max: 5000),
     ).wait;
-    return PlanData(
+    final data = PlanData(
       nodes: {for (final d in nodes) d.id: PlanNode.fromFields(d.id, d.data)},
       links: {for (final d in links) d.id: PlanLink.fromFields(d.id, d.data)},
       canvases: {for (final d in canvases) d.id: PlanCanvas.fromFields(d.id, d.data)},
       placements: {for (final d in placements) d.id: Placement.fromFields(d.data)},
+      processing: {for (final d in processing) d.id: ProcessingItem.fromFields(d.id, d.data)},
+      answers: {for (final d in answers) if (PlanAnswer.fromFields(d.data) case final a) a.key: a},
     );
+    _read[data] = {
+      for (final docs in [nodes, links, canvases, placements, processing, answers])
+        for (final d in docs) d.path: d.updateTime,
+    };
+    return data;
   }
+
+  /// When each document of a loaded plan was last written.
+  final _read = Expando<Map<String, String?>>();
 
   PlanEdits _edits(PlanData data) => PlanEdits(data, newId, clock: () => _clock().toUtc());
 
   String _name(String path) => 'projects/${db.rest.project}/databases/${db.database}/documents/$path';
 
   /// Writes [change] and its log entry in one commit. Returns the log id.
-  Future<String?> apply(Change change, {required String summary, String reason = ''}) async {
+  /// With [base] (a plan from [load] the change was made from), nothing is
+  /// written when a document it touches was edited since
+  /// ([PreconditionFailed]).
+  Future<String?> apply(Change change, {required String summary, String reason = '', PlanData? base}) async {
     if (change.isEmpty) return null;
     if (change.writes.length > 400) {
       throw FormatException('too much in one change (${change.writes.length} writes); split it');
@@ -54,13 +69,17 @@ class PlanStore {
     change = (await ReminderStore(db).settings()).stamp(change, _clock());
     final id = newId();
     final entry = AgentChange(id: id, summary: summary, reason: reason, at: _clock().toUtc(), change: change);
+    final read = base == null ? null : _read[base];
     await db.commit([
       for (final w in change.writes)
-        if (w.after == null)
-          {'delete': _name(w.path)}
-        else
-          // Replace the document: every field before or after is in the mask.
-          db.updateWrite(w.path, w.after!, mask: {...?w.before?.keys, ...w.after!.keys}.toList()),
+        {
+          if (w.after == null)
+            'delete': _name(w.path)
+          else
+            // Replace the document: every field before or after is in the mask.
+            ...db.updateWrite(w.path, w.after!, mask: {...?w.before?.keys, ...w.after!.keys}.toList()),
+          if (read != null) 'currentDocument': read[w.path] == null ? {'exists': false} : {'updateTime': read[w.path]},
+        },
       db.updateWrite('${PlanCollections.changes}/$id', entry.toFields()),
     ]);
     return id;
@@ -87,7 +106,6 @@ class PlanStore {
     'estMinutes': ?n.estMinutes,
     'objectives': ?n.objectives,
     if (n.context != null && !n.context!.isEmpty) 'context': n.context!.toFields(),
-    'scheduledEventId': ?n.scheduledEventId,
     if (n.reminders != null) 'reminders': [for (final r in n.reminders!) r.short],
     if (n.googleReminders != null) 'googleReminders': [for (final m in n.googleReminders!) Reminder(minutes: m).short],
     if (notes && n.notes.isNotEmpty) 'notes': n.notes.length > 600 ? '${n.notes.substring(0, 600)}…' : n.notes,
@@ -141,7 +159,7 @@ class PlanStore {
       if (s == null) return false;
       return s.isBefore(rangeTo) && (n.endAt ?? s).isAfter(rangeFrom) || (n.endAt == null && !s.isBefore(rangeFrom) && s.isBefore(rangeTo));
     }
-    bool relevant(PlanNode n) => !n.isFromCalendar || (includeEvents && inRange(n));
+    bool relevant(PlanNode n) => !n.isCalendarEvent || (includeEvents && inRange(n));
     final nodes = data.nodes.values
         .where((n) => (only == null || only.contains(n.id)) && (includeClosed || !n.status.isClosed) && relevant(n))
         .toList()
@@ -156,7 +174,7 @@ class PlanStore {
     final more = offset + page.length < nodes.length;
     final ids = page.map((n) => n.id).toSet();
     final first = offset == 0;
-    final events = [for (final n in data.nodes.values) if (n.isFromCalendar && !n.status.isClosed) n];
+    final events = [for (final n in data.nodes.values) if (n.isCalendarEvent && !n.status.isClosed) n];
     final soon = now.add(const Duration(hours: 48));
     return {
       'now': _iso(now),
@@ -196,7 +214,7 @@ class PlanStore {
             },
       ],
       if (first) 'openDecisions': [for (final id in a.openDecisions) _decision(id, data)],
-      if (first) 'nextActions': [for (final n in a.nextActions(data).where((n) => !n.isFromCalendar).take(15)) _node(n, data, a, notes: false)],
+      if (first) 'nextActions': [for (final n in a.nextActions(data).where((n) => !n.isCalendarEvent).take(15)) _node(n, data, a, notes: false)],
       if (more) 'nextCursor': '${offset + page.length}',
     };
   }
@@ -260,7 +278,6 @@ class PlanStore {
       if (c.energyTier != null && (c.energyTier! < 1 || c.energyTier! > 4)) throw const FormatException('context.energyTier is 1-4');
       n = n.copyWith(context: c.isEmpty ? null : c);
     }
-    if (a['scheduledEventId'] case final String v) n = n.copyWith(scheduledEventId: v.isEmpty ? null : v);
     return n;
   }
 
@@ -364,7 +381,7 @@ class PlanStore {
     for (final item in items) {
       final taskId = '${item['taskId'] ?? ''}';
       final task = _nodeOf(data, taskId);
-      if (task.isFromCalendar) throw FormatException('$taskId is a calendar event');
+      if (task.kind == NodeKind.event) throw FormatException('$taskId is an Event, not a Task');
       final updated = _planning(task, item).copyWith(updatedAt: now);
       if (updated != task.copyWith(updatedAt: now)) {
         writes.add(DocWrite(PlanCollections.nodes, task.id, before: task.toFields(), after: updated.toFields()));
@@ -443,8 +460,9 @@ class PlanStore {
     return {'changeId': id, 'nodeId': node.id, 'linkId': ?linkId, 'canvas': canvas?.name};
   }
 
-  /// Changes any field of a node. Calendar events keep the calendar's title,
-  /// kind and times (those change through calendar_propose).
+  /// Changes any field of a node. What is in Google Calendar keeps the
+  /// calendar's title and times (those change through calendar_propose); its
+  /// kind may change between those that can be scheduled.
   Future<Map<String, Object?>> updateNode(String id, Map<String, Object?> a) async {
     final data = await load();
     final node = _nodeOf(data, id);
@@ -469,15 +487,16 @@ class PlanStore {
         'estMinutes' => n.copyWith(estMinutes: null),
         'objectives' => n.copyWith(objectives: null),
         'context' => n.copyWith(context: null),
-        'scheduledEventId' => n.copyWith(scheduledEventId: null),
         'reminders' => n.copyWith(reminders: null),
-        _ => throw const FormatException('clear takes startAt, endAt, dueAt, area, sequence, recurrence, estMinutes, objectives, context, scheduledEventId, reminders'),
+        _ => throw const FormatException('clear takes startAt, endAt, dueAt, area, sequence, recurrence, estMinutes, objectives, context, reminders'),
       };
     }
     if (n.kind.isPoint) n = n.copyWith(endAt: null);
-    if (node.isFromCalendar &&
-        (n.title != node.title || n.startAt != node.startAt || n.endAt != node.endAt || n.kind != node.kind)) {
-      throw const FormatException('a calendar event keeps its title, kind and times; change it with calendar_propose');
+    if (node.isFromCalendar) {
+      if (n.title != node.title || n.startAt != node.startAt || n.endAt != node.endAt) {
+        throw FormatException('it is in Google Calendar (calendar ${node.calendarId}, event ${node.eventId}): change its title and times with calendar_propose');
+      }
+      if (!n.kind.canHoldEvent) throw FormatException('it is in Google Calendar: only an event, task, subtask or session can be');
     }
     _checkTimes(n);
     final change = _edits(data).updateNodes([n]);
@@ -490,8 +509,9 @@ class PlanStore {
   Future<Map<String, Object?>> deleteNodes(List<String> ids, {String reason = ''}) async {
     final data = await load();
     for (final id in ids) {
-      if (_nodeOf(data, id).isFromCalendar) {
-        throw FormatException('$id is a calendar event: it goes when the calendar event does');
+      final n = _nodeOf(data, id);
+      if (n.isFromCalendar && n.status != NodeStatus.dropped) {
+        throw FormatException('"${n.title}" is in Google Calendar (calendar ${n.calendarId}, event ${n.eventId}): delete that event with calendar_propose first');
       }
     }
     final change = _edits(data).deleteNodes(ids.toSet());

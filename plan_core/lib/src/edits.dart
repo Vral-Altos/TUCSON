@@ -2,6 +2,7 @@ import 'analysis.dart';
 import 'changes.dart';
 import 'models.dart';
 import 'processing.dart';
+import 'reconcile.dart';
 
 /// Builds [Change]s against the plan as it is now ([data]). Pure: nothing is
 /// written until the change is applied (by the app, or by TUCSON's server).
@@ -131,17 +132,11 @@ class PlanEdits {
   /// ([scheduledEvents]); the calendar is remembered for the next time.
   Change unschedule(Set<String> ids, {String by = 'operator', String detail = ''}) {
     final timed = [for (final id in ids) if (data.nodes[id] case final n? when n.isTimed) n];
-    // A Session's own Event node goes too (the Session is the object).
-    final companions = {
-      for (final n in timed)
-        if (data.nodes[n.scheduledEventId] case final e? when !ids.contains(e.id)) e.id,
-    };
     final now = _clock();
     return Change(timed.length == 1 ? 'Unschedule' : 'Unschedule ${timed.length}', [
       for (final n in timed)
         _node(n, n.copyWith(
           startAt: null, endAt: null, source: null, eventId: null, link: null, color: null, scheduledEventId: null,
-          calendarId: n.calendarId ?? data.nodes[n.scheduledEventId]?.calendarId,
           googleReminders: null, googleDefault: false, seriesId: null,
         )),
       // Off every timescale; its place on a Flow canvas stays.
@@ -152,16 +147,87 @@ class PlanEdits {
         _processing(data.processing[n.id], ProcessingItem(
           nodeId: n.id, reason: ProcessingReason.unscheduled, detail: detail, by: by, createdAt: now,
         )),
-      if (companions.isNotEmpty) ..._delete(companions).writes,
     ]);
   }
 
   /// The nodes whose Google events [unschedule] of [ids] takes away.
   List<PlanNode> scheduledEvents(Set<String> ids) => {
     for (final id in ids)
-      for (final n in [data.nodes[id], data.nodes[data.nodes[id]?.scheduledEventId]])
-        if (n != null && n.isFromCalendar && n.calendarId != null && n.eventId != null && n.status != NodeStatus.dropped) n,
+      if (data.nodes[id] case final n? when n.isFromCalendar && n.calendarId != null && n.eventId != null && n.status != NodeStatus.dropped) n,
   }.toList();
+
+  /// Makes one node of two that are the same thing: the Event [dropId] goes
+  /// into [keepId], which keeps its name and (unless it is over) its time, and
+  /// takes the other's Google event, notes, links, cards, reminders and
+  /// further status where it has none. [calendar]: what Google Calendar needs
+  /// for it (null: nothing), done by the caller in the same step.
+  ({Change change, PlanNode node, EventAdjustment? calendar}) merge(String keepId, String dropId) {
+    final keep = data.nodes[keepId]!, drop = data.nodes[dropId]!;
+    bool holds(PlanNode n) => n.isFromCalendar && n.calendarId != null && n.eventId != null;
+    final takes = !holds(keep) && holds(drop);
+    final both = holds(keep) && holds(drop) && (keep.eventId != drop.eventId || keep.calendarId != drop.calendarId);
+    const rank = [NodeStatus.dropped, NodeStatus.planned, NodeStatus.active, NodeStatus.done];
+    final (a, b) = (keep.notes.trim(), drop.notes.trim());
+    var node = keep.copyWith(
+      scheduledEventId: null,
+      notes: b.isEmpty || a.contains(b) ? keep.notes : (a.isEmpty ? drop.notes : '$a\n\n$b'),
+      status: rank.indexOf(drop.status) > rank.indexOf(keep.status) ? drop.status : keep.status,
+      priority: drop.priority > keep.priority ? drop.priority : keep.priority,
+      dueAt: keep.dueAt ?? drop.dueAt,
+      reminders: keep.reminders ?? drop.reminders,
+      context: keep.context ?? drop.context,
+      area: keep.area ?? drop.area,
+    );
+    // What is over happened when the calendar says.
+    final past = takes && (drop.effectiveEnd?.isBefore(_clock()) ?? false);
+    if (!node.isTimed || past) node = node.copyWith(startAt: drop.startAt, endAt: drop.endAt);
+    if (takes) {
+      node = node.copyWith(
+        source: NodeSources.calendar, calendarId: drop.calendarId, eventId: drop.eventId, link: drop.link, color: drop.color,
+        googleReminders: drop.googleReminders, googleDefault: drop.googleDefault, seriesId: drop.seriesId,
+      );
+    }
+    final says = node.title == drop.title && node.startAt == drop.startAt && node.endAt == drop.endAt;
+
+    final ends = {for (final l in data.links.values) if (l.from != dropId && l.to != dropId) (l.from, l.to, l.kind)};
+    final hasParent = data.liveLinks.any((l) => l.to == keepId && l.kind == LinkKind.breakdown);
+    final links = <DocWrite>[];
+    for (final l in data.links.values) {
+      if (l.from != dropId && l.to != dropId) continue;
+      final moved = l.copyWith(from: l.from == dropId ? keepId : l.from, to: l.to == dropId ? keepId : l.to);
+      final extra = moved.from == moved.to || (moved.to == keepId && l.kind == LinkKind.breakdown && hasParent) ||
+          !ends.add((moved.from, moved.to, moved.kind));
+      links.add(_link(l, extra ? null : moved));
+    }
+    return (
+      change: Change('Merge', [
+        if (node != keep) _node(keep, node),
+        ...links,
+        for (final p in data.placements.values)
+          if (p.nodeId == dropId) ...[
+            _placement(p, null),
+            if (!data.placements.containsKey(placementId(p.canvasId, keepId))) _placement(null, p.copyWith(nodeId: keepId)),
+          ],
+        if (data.processing[dropId] case final i?) _processing(i, null),
+        if (data.processing[keepId] case final i? when i.reason == ProcessingReason.duplicate && i.doneAt == null)
+          _processing(i, i.copyWith(doneAt: _clock(), answer: 'Merged')),
+        _node(drop, null),
+      ]),
+      node: node,
+      calendar: both
+          ? EventAdjustment.remove(drop.calendarId!, drop.eventId!, node)
+          : (takes && !says ? EventAdjustment.patch(drop.calendarId!, drop.eventId!, node) : null),
+    );
+  }
+
+  /// Settles a question for good ([PlanAnswer]).
+  Change remember(PlanAnswer answer) {
+    final before = data.answers[answer.key];
+    return Change('Remember', [
+      if (before?.answer != answer.answer)
+        DocWrite(PlanCollections.answers, answer.id, before: before?.toFields(), after: answer.copyWith(at: _clock()).toFields()),
+    ]);
+  }
 
   /// Puts [ids] on the Processing list (again).
   Change process(Set<String> ids, {ProcessingReason reason = ProcessingReason.added, String detail = '', ProcessingSuggestion? suggestion, String by = 'operator'}) =>
@@ -290,7 +356,8 @@ class PlanEdits {
       // A copy of a calendar event is the operator's own event, not the calendar's.
       final copy = n.copyWith(
         id: newId(PlanCollections.nodes), createdAt: now, status: NodeStatus.planned,
-        source: null, calendarId: null, eventId: null, link: null, color: null,
+        source: null, calendarId: null, eventId: null, link: null, color: null, scheduledEventId: null,
+        googleReminders: null, googleDefault: false, seriesId: null,
       );
       map[id] = copy.id;
       writes.add(_node(null, copy));

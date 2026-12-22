@@ -244,6 +244,7 @@ class HistoryNotifier extends Notifier<HistoryState> {
       PlanCollections.canvases => data.canvases[w.id]?.toFields(),
       PlanCollections.placements => data.placements[w.id]?.toFields(),
       PlanCollections.processing => data.processing[w.id]?.toFields(),
+      PlanCollections.answers => data.answers.values.where((a) => a.id == w.id).firstOrNull?.toFields(),
       _ => null,
     };
     final now = {for (final w in c.change.writes) w.path: current(w)};

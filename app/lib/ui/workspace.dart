@@ -541,7 +541,7 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
 
   void _tap(BuildContext context, String id) {
     final n = ref.read(planProvider).nodes[id];
-    if (n != null && n.kind == NodeKind.event && n.isTimed && n.status != NodeStatus.dropped) {
+    if (n != null && n.kind.canHoldEvent && n.isTimed && n.status != NodeStatus.dropped) {
       _open(PhoneEdit(nodeId: n.id, start: n.startAt!, end: n.endAt ?? n.startAt!.add(const Duration(hours: 1)), seq: ++_seq));
     } else {
       _close();

@@ -60,6 +60,8 @@ def main():
     page = page.replace('</head>', '  ' + '\n  '.join(hints) + '\n</head>')
     page = page.replace('src="assets/', f'src="/{base}/assets/').replace(tag, f'<script>\n{boot}\n</script>')
     (BUILD / 'index.html').write_text(page)
+    # What open tabs compare themselves with (lib/ui/update_notice.dart).
+    (BUILD / 'build.json').write_text(json.dumps({'build': base}))
     print(base)
 
 

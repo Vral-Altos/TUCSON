@@ -24,6 +24,7 @@ void main() {
   late Firestore db;
   late MemoryCredentials secret;
   late ServerConnection server;
+  late CalendarApi calendar;
 
   setUpAll(() async => emulator = await FirestoreEmulator.start());
   tearDownAll(() => emulator.stop());
@@ -32,9 +33,10 @@ void main() {
     secret = MemoryCredentials(creds);
     final credentials = Credentials(secret);
     final pipe = StreamChannelController<String>();
+    calendar = CalendarApi(credentials, apiBase: apis.calendarBase, tokenEndpoint: apis.tokenEndpoint);
     TucsonServer(
       pipe.foreign,
-      calendar: CalendarApi(credentials, apiBase: apis.calendarBase, tokenEndpoint: apis.tokenEndpoint),
+      calendar: calendar,
       db: db,
       environment: env,
     );
@@ -503,7 +505,7 @@ void main() {
       expect(await db.get('${PlanCollections.links}/${made['linkId']}'), isNull);
     });
 
-    test('the calendar mirror: events become Event nodes, keep the operator\'s fields, drop when gone, link to their node', () async {
+    test('the calendar mirror: events become Event nodes, keep the operator\'s fields, drop when gone; one made for a Task is that Task', () async {
       final now = DateTime.now().toUtc();
       String at(int h) => now.add(Duration(hours: h)).toIso8601String();
       final standup = apis.addEvent('Standup', at(20), at(21));
@@ -520,17 +522,18 @@ void main() {
       apis.hidden.add('family');
 
       final r = await ok('calendar_sync');
-      expect((r['calendars'], r['events'], r['created'], r['linked']), (1, 3, 3, 1));
+      expect((r['calendars'], r['events'], r['created'], r['linked']), (1, 3, 2, 1));
       final sid = calendarNodeId('primary', standup['id'] as String);
       var n = (await db.get('${PlanCollections.nodes}/$sid'))!.data;
       expect((n['kind'], n['title'], n['source'], n['link']), ('event', 'Standup', 'calendar', 'https://calendar.google.com/x'));
       expect(n['color'], '#a2845e'); // its calendar's colour
-      expect((await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', block['id'] as String)}'))!.data['color'],
-          '#dc2127'); // its own colour (event palette)
       final offsite = (await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', allDay['id'] as String)}'))!.data;
       expect(offsite['startAt'], DateTime.parse('${day}T00:00:00+08:00').toUtc()); // local midnight
-      final bid = calendarNodeId('primary', block['id'] as String);
-      expect((await db.get('${PlanCollections.links}/gcal_link_$bid'))!.data['from'], 'pack');
+      // Made for a Task: the Task has its time and its event; no second node.
+      const bid = 'pack';
+      final pack = (await db.get('${PlanCollections.nodes}/pack'))!.data;
+      expect((pack['kind'], pack['eventId'], pack['startAt'], pack['color']), ('task', block['id'], DateTime.parse(at(30)), '#dc2127')); // its own colour (event palette)
+      expect(await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', block['id'] as String)}'), isNull);
 
       // The operator's own fields survive; the calendar's change follows.
       await db.set('${PlanCollections.nodes}/$sid', {'notes': 'bring numbers', 'status': 'done'}, mask: ['notes', 'status']);
@@ -556,6 +559,26 @@ void main() {
       await fails('plan_update_node', {'id': bid, 'title': 'Other'});
       await fails('plan_delete_nodes', {'ids': [bid]});
       await ok('plan_update_node', {'id': bid, 'notes': 'fine to edit'});
+      await ok('plan_update_node', {'id': bid, 'kind': 'session'});
+      await fails('plan_update_node', {'id': bid, 'kind': 'milestone'});
+      expect((await ok('calendar_sync'))['updated'], 0); // the mirror leaves its kind alone
+
+      // A second event for it, and one for a milestone: Events, to ask about.
+      await db.set('${PlanCollections.nodes}/ms', const PlanNode(id: 'ms', kind: NodeKind.milestone, title: 'Draft in').toFields());
+      for (final (title, node) in [('Pack more', 'pack'), ('Write draft', 'ms')]) {
+        apis.addEvent(title, at(50), at(51))['extendedProperties'] = {'private': {'tucsonNode': node}};
+      }
+      expect((await ok('calendar_sync'))['created'], 2);
+      final asked = {for (final d in await db.list(PlanCollections.processing)) (d.data['reason'], ((d.data['suggestion'] as Map)['params'] as Map)['parentId'])};
+      expect(asked, {('looksLikeWork', null), ('looksLikeWork', 'ms')});
+
+      // Deleted in Google: the open Session waits for a new time, itself intact.
+      block['status'] = 'cancelled';
+      expect((await ok('calendar_sync'))['unscheduled'], 1);
+      final off = (await db.get('${PlanCollections.nodes}/pack'))!.data;
+      expect((off['kind'], off['status'], off['startAt'], off['eventId'], off['notes']), ('session', 'planned', null, null, 'fine to edit'));
+      expect((await db.get('${PlanCollections.processing}/pack'))!.data['reason'], 'unscheduled');
+      expect((await ok('calendar_sync'))['unscheduled'], 0);
     });
 
     test('the calendar mirror: Google reminders, calendar defaults, a series\' TUCSON reminders, remindAt; TUCSON\'s own kept', () async {
@@ -627,6 +650,81 @@ void main() {
       final list = ((await db.get(CalendarMirror.statusPath))!.data['calendarList'] as List).cast<Map>();
       expect(list.map((c) => (c['id'], c['primary'], c['writable'])).toSet(), {('primary', true, true), ('work', false, true)});
       expect(list.first['color'], startsWith('#'));
+    });
+
+    test('reconcile: pairs become one, the second Google event goes; doubts are asked once; both undo; guests are never touched', () async {
+      final now = DateTime.now().toUtc();
+      final base = DateTime.utc(now.year, now.month, now.day, now.hour).add(const Duration(days: 1));
+      DateTime at(int h) => base.add(Duration(hours: h));
+      Map<String, dynamic> google(String title, int from, int to) => apis.addEvent(title, at(from).toIso8601String(), at(to).toIso8601String());
+      Future<void> put(PlanNode n) => db.set('${PlanCollections.nodes}/${n.id}', n.toFields());
+      Future<Map<String, Object?>?> node(String id) async => (await db.get('${PlanCollections.nodes}/$id'))?.data;
+      PlanNode mirrored(Map<String, dynamic> e, {String notes = ''}) => PlanNode(
+        id: calendarNodeId('primary', e['id'] as String), kind: NodeKind.event, title: e['summary'] as String, notes: notes,
+        startAt: DateTime.parse((e['start'] as Map)['dateTime'] as String), endAt: DateTime.parse((e['end'] as Map)['dateTime'] as String),
+        source: NodeSources.calendar, calendarId: 'primary', eventId: e['id'] as String);
+
+      // Before one object was one node: a Session and the Event beside it.
+      final e1 = google('Draft intro', 1, 2);
+      await put(mirrored(e1, notes: 'quiet room'));
+      await put(PlanNode(id: 'ses', kind: NodeKind.session, title: 'Draft intro', scheduledEventId: e1['id'] as String));
+      await db.set('${PlanCollections.links}/gcal_link_${mirrored(e1).id}', PlanLink(id: '', from: 'ses', to: mirrored(e1).id, kind: LinkKind.breakdown).toFields());
+      // The same dinner twice in Google.
+      final e2 = google('Dinner with Ann', 5, 6), e3 = google('Dinner with Ann', 5, 6);
+      e3['description'] = 'Table for four';
+      await put(mirrored(e2, notes: 'bring the book'));
+      await put(mirrored(e3));
+      // The same, but with a guest.
+      final e4 = google('Budget review', 9, 10), e5 = google('Budget review', 9, 10);
+      for (final e in [e4, e5]) {
+        e['attendees'] = [{'email': 'a@example.com'}];
+        await put(mirrored(e));
+      }
+      // Perhaps the same.
+      await put(mirrored(google('Weekly budget planning', 14, 15)));
+      await put(PlanNode(id: 'maybe', kind: NodeKind.event, title: 'Budget planning', startAt: at(14), endAt: at(16)));
+
+      final dry = await ok('calendar_reconcile');
+      expect(((dry['merged'] as List).length, (dry['toAsk'] as List).length), (2, 2));
+      expect(await node(mirrored(e1).id), isNotNull);
+      expect(apis.calendars['primary']![e3['id']]!['status'], 'confirmed'); // nothing written
+
+      expect(await Reconcile(db, PlanStore(db), Schedule(calendar, db), calendar).afterSync(changed: true), isNull); // not before a run by hand
+      final done = await ok('calendar_reconcile', {'apply': true});
+      expect((done['merged'] as List), hasLength(2));
+      final ses = (await node('ses'))!;
+      expect((ses['kind'], ses['eventId'], ses['startAt'], ses['notes'], ses['scheduledEventId']), ('session', e1['id'], at(1), 'quiet room', null));
+      expect(await node(mirrored(e1).id), isNull);
+      expect(apis.calendars['primary']![e1['id']]!['status'], 'confirmed'); // its one event stays
+      expect(apis.calendars['primary']![e3['id']]!['status'], 'cancelled');
+      expect((await node(mirrored(e2).id))!['notes'], allOf(contains('bring the book'), contains('Table for four')));
+      expect([for (final e in [e4, e5]) apis.calendars['primary']![e['id']]!['status']], ['confirmed', 'confirmed']);
+      final items = [for (final d in await db.list(PlanCollections.processing)) d.data];
+      expect(items.map((i) => i['reason']), ['duplicate', 'duplicate']);
+
+      // Again: nothing to do, nothing asked twice, and the mirror agrees.
+      final again = await ok('calendar_reconcile', {'apply': true});
+      expect([again['merged'], again['toAsk'], again['planChanges']], [isEmpty, isEmpty, null]);
+      final sync = await ok('calendar_sync');
+      expect((sync['created'], sync['dropped'], sync['deleted']), (0, 0, 0));
+      expect(await Reconcile(db, PlanStore(db), Schedule(calendar, db), calendar).afterSync(changed: true), isNotNull);
+
+      // Undone exactly, in the plan and in Google.
+      await ok('calendar_rollback', {'versionId': (done['calendarVersions'] as List).single, 'reason': 'test'});
+      expect(apis.calendars['primary']![e3['id']]!['status'], 'confirmed');
+      await ok('plan_revert', {'changeId': (done['planChanges'] as List).single, 'force': true});
+      expect(((await node(mirrored(e1).id))!['notes'], (await node('ses'))!['scheduledEventId']), ('quiet room', e1['id']));
+    });
+
+    test('an edit made while a change was worked out is not overwritten', () async {
+      final store = PlanStore(db);
+      final base = await store.load();
+      final n = base.nodes['pack']!;
+      final change = PlanEdits(base, store.newId).updateNodes([n.copyWith(notes: 'mine')]);
+      await db.set('${PlanCollections.nodes}/pack', {'notes': 'his'}, mask: ['notes']);
+      await expectLater(store.apply(change, base: base, summary: 'x'), throwsA(isA<PreconditionFailed>()));
+      expect((await db.get('${PlanCollections.nodes}/pack'))!.data['notes'], 'his');
+      expect(await store.apply(change, base: await store.load(), summary: 'x'), isNotNull);
     });
 
     test('the USO: frontload a task (subtasks, Sessions, context) atomically; uso_get lists it; pin, reorder', () async {
@@ -730,8 +828,9 @@ void main() {
       expect(made.first['extendedProperties']['private']['tucsonNode'], 's1');
       expect(made.first['description'], 'Section s1');
       final s1 = (await db.get('${PlanCollections.nodes}/s1'))!.data;
-      expect(s1['scheduledEventId'], made.first['id']);
-      expect(s1['startAt'], isNull); // the Session stays date-agnostic; its event has the time
+      // One object: the Session has the time and the event; no Event beside it.
+      expect((s1['kind'], s1['eventId'], s1['startAt']), ('session', made.first['id'], DateTime.parse('${day(1)}T19:10:00+08:00').toUtc()));
+      expect([for (final d in await db.list(PlanCollections.nodes)) d.data['title']].where((t) => t == 'Draft s1'), hasLength(1));
 
       final again = await ok('schedule_sessions', {'days': 5, 'commit': true, 'approval': 'yes'});
       expect(again['placed'], isEmpty);

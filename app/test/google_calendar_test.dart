@@ -293,6 +293,48 @@ void main() {
       expect(cal.events['primary']!['e1']!['status'], 'confirmed');
     });
 
+    test('work holds its own event: made with it, kept when its kind changes, refused for a kind that can\'t', () async {
+      final end = t9.add(const Duration(hours: 1));
+      final cal = FakeCalendar();
+      final empty = PlanData(nodes: const {});
+      final (c, id) = EventEdits(cal.client(), empty, PlanEdits(empty, (_) => 'n1')).create(
+        kind: NodeKind.session, title: 'Draft (1)', canvasId: 'c', x: 0, y: 0, startAt: t9, endAt: end, calendar: work, place: false);
+      final step = (c as CalendarChange).steps.single as InsertStep;
+      expect((step.calendarId, step.event['summary']), ('work', 'Draft (1)'));
+      final made = PlanNode.fromFields(id, c.writes.single.after!);
+      expect((made.kind, made.isFromCalendar, made.isCalendarEvent, made.eventId), (NodeKind.session, true, false, step.eventId));
+
+      final data = PlanData(nodes: {id: made});
+      final events = EventEdits(cal.client(), data, PlanEdits(data, (_) => 'x'));
+      final task = await events.update(made, made.copyWith(kind: NodeKind.task));
+      expect(task, isNot(isA<CalendarChange>()), reason: 'nothing changes in Google Calendar');
+      final after = PlanNode.fromFields(id, task.writes.single.after!);
+      expect((after.kind, after.eventId), (NodeKind.task, made.eventId));
+      await expectLater(events.update(made, made.copyWith(kind: NodeKind.milestone)), throwsA(isA<CalendarWriteError>()));
+
+      // Without an end it is a moment, not a block: plan only.
+      final (point, _) = EventEdits(cal.client(), empty, PlanEdits(empty, (_) => 'n2')).create(
+        kind: NodeKind.task, title: 'Someday', canvasId: 'c', x: 0, y: 0, startAt: null, endAt: null, calendar: work, place: false);
+      expect(point, isNot(isA<CalendarChange>()));
+    });
+
+    test('merge: the second Google event goes, the kept one stays; an only event moves to the kept node', () async {
+      final end = t9.add(const Duration(hours: 1));
+      final cal = FakeCalendar()..add('e1', t9, end)..add('e2', t9, end);
+      final s = node('e1', t9, end).copyWith(kind: NodeKind.session, title: 'e1');
+      final e = node('e2', t9, end).copyWith(notes: 'room 4');
+      final p = PlanNode(id: 'p', kind: NodeKind.session, title: 'e2', startAt: t9, endAt: end);
+      final data = PlanData(nodes: {for (final n in [s, e, p]) n.id: n});
+      final events = EventEdits(cal.client(), data, PlanEdits(data, (_) => 'id'));
+      final both = await events.merge(s.id, e.id) as CalendarChange;
+      expect((both.steps.single as DeleteStep).eventId, 'e2');
+      final kept = PlanNode.fromFields(s.id, both.writes.firstWhere((w) => w.id == s.id).after!);
+      expect((kept.eventId, kept.notes, kept.kind), ('e1', 'room 4', NodeKind.session));
+      final only = await events.merge('p', e.id);
+      expect(only, isNot(isA<CalendarChange>()), reason: 'the event already says the same');
+      expect(PlanNode.fromFields('p', only.writes.firstWhere((w) => w.id == 'p').after!).eventId, 'e2');
+    });
+
     test('unschedule: times and Google event go, the node waits in Processing with its links; undo restores both', () async {
       final cal = FakeCalendar()..add('e1', t9, t9.add(const Duration(minutes: 30)));
       final n = node('e1', t9, t9.add(const Duration(minutes: 30))).copyWith(notes: 'bring the form');
@@ -331,10 +373,11 @@ void main() {
       await expectLater(events.unschedule({b.id}), throwsA(isA<CalendarWriteError>()));
     });
 
-    test('an unscheduled Event given a time goes back to its calendar; a Task does not', () async {
+    test('what was unscheduled and gets a time goes back to its calendar, an Event or a Task; a milestone does not', () async {
       const e = PlanNode(id: 'e', kind: NodeKind.event, title: 'Dentist', calendarId: 'primary');
       const t = PlanNode(id: 't', kind: NodeKind.task, title: 'Write', calendarId: 'primary');
-      final data = PlanData(nodes: const {'e': e, 't': t});
+      const m = PlanNode(id: 'm', kind: NodeKind.milestone, title: 'Beta', calendarId: 'primary');
+      final data = PlanData(nodes: const {'e': e, 't': t, 'm': m});
       final edits = PlanEdits(data, (_) => 'id');
       final events = EventEdits(FakeCalendar().client(), data, edits, calendars: const [CalendarInfo(id: 'primary', name: 'Me', color: '#112233')]);
       final c = await events.update(e, e.copyWith(startAt: t9, endAt: t9.add(const Duration(hours: 1)))) as CalendarChange;
@@ -342,7 +385,8 @@ void main() {
       expect(step.event['summary'], 'Dentist');
       final after = PlanNode.fromFields('e', c.writes.single.after!);
       expect((after.isFromCalendar, after.eventId, after.color), (true, step.eventId, '#112233'));
-      expect(await events.update(t, t.copyWith(startAt: t9)), isNot(isA<CalendarChange>()));
+      expect(await events.update(t, t.copyWith(startAt: t9)), isA<CalendarChange>());
+      expect(await events.update(m, m.copyWith(startAt: t9)), isNot(isA<CalendarChange>()));
     });
 
     test('the calendars: the mirror\'s list, else the ones the plan\'s events come from; +token matches a name or a word of it', () {

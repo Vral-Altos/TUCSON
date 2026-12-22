@@ -65,7 +65,7 @@ class Uso {
     final byArea = <String, List<PlanNode>>{};
     final recurring = <PlanNode>[];
     for (final n in data.nodes.values) {
-      if (!open(n) || n.isFromCalendar) continue;
+      if (!open(n) || n.isCalendarEvent) continue;
       if (n.recurrence != null) {
         recurring.add(n);
         continue;
@@ -164,6 +164,6 @@ class UsoItem {
     if (node.recurrence != null) 'recurrence': node.recurrence,
     if (node.area != null) 'area': node.area,
     if (node.dueAt != null) 'dueAt': node.dueAt!.toUtc().toIso8601String(),
-    if (node.scheduledEventId != null) 'scheduledEventId': node.scheduledEventId,
+    if (node.startAt != null) 'startAt': node.startAt!.toUtc().toIso8601String(),
   };
 }

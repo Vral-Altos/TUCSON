@@ -17,13 +17,16 @@ abstract final class PlanCollections {
   /// The Processing list ([ProcessingItem], by node id).
   static const processing = 'tucson_plan_processing';
 
+  /// What he settled for good ([PlanAnswer]).
+  static const answers = 'tucson_plan_answers';
+
   /// TUCSON's own edits, kept for review and revert ([AgentChange]).
   static const changes = 'tucson_plan_changes';
 }
 
 /// Where a node came from when TUCSON did not make it by hand.
 abstract final class NodeSources {
-  /// Mirrored from Google Calendar: title and times belong to the calendar.
+  /// Has a Google Calendar event: title and times are the event's too.
   static const calendar = 'calendar';
 }
 
@@ -88,6 +91,13 @@ enum NodeKind {
     event => 'Event',
     decision => 'Decision',
     note => 'Note',
+  };
+
+  /// Can hold a Google Calendar event: an Event, or work placed on the
+  /// schedule (one node, whatever its kind).
+  bool get canHoldEvent => switch (this) {
+    event || task || subtask || session => true,
+    _ => false,
   };
 
   static NodeKind parse(Object? v) =>
@@ -207,7 +217,9 @@ abstract class PlanNode with _$PlanNode {
     /// What the work needs (LETR): see [WorkContext].
     WorkContext? context,
 
-    /// A Session placed on the calendar: its Event node's id.
+    /// Retired (22/12/26): a scheduled Session was once an untimed node
+    /// beside an Event node, and this was that event's id. Now it carries its
+    /// own times and event. Read only so old documents merge ([Reconciler]).
     String? scheduledEventId,
 
     // ── Push reminders (DECISIONS.md 11/12/26) ──
@@ -231,8 +243,12 @@ abstract class PlanNode with _$PlanNode {
 
   bool get isTimed => startAt != null;
 
-  /// Mirrored from Google Calendar: its title and times change there, not here.
+  /// Has a Google Calendar event ([calendarId]/[eventId]), whatever its kind:
+  /// its title and times change there too.
   bool get isFromCalendar => source == NodeSources.calendar;
+
+  /// An Event in Google Calendar (not work that is scheduled there).
+  bool get isCalendarEvent => isFromCalendar && kind == NodeKind.event;
 
   /// The end used for layout and checks: [endAt], or [startAt] for points.
   DateTime? get effectiveEnd => endAt ?? startAt;
@@ -240,8 +256,15 @@ abstract class PlanNode with _$PlanNode {
   Duration? get duration =>
       startAt != null && endAt != null ? endAt!.difference(startAt!) : null;
 
+  /// The shape of a stored node. Raise it when nodes get a field or a meaning
+  /// that older code would lose by writing the node back: the rules refuse a
+  /// write of an older model over a newer one (a tab open since before).
+  /// 3: Tasks and Sessions hold their own Google event.
+  static const model = 3;
+
   /// Plain fields as stored (timestamps as [DateTime]); `id` is the document id.
   Map<String, Object?> toFields() => {
+    'model': model,
     'kind': kind.name,
     'title': title,
     'notes': notes,
@@ -511,11 +534,13 @@ class PlanData {
     Map<String, PlanCanvas>? canvases,
     Map<String, Placement>? placements,
     Map<String, ProcessingItem>? processing,
+    Map<String, PlanAnswer>? answers,
   }) : nodes = nodes ?? const {},
        links = links ?? const {},
        canvases = canvases ?? const {},
        placements = placements ?? const {},
-       processing = processing ?? const {};
+       processing = processing ?? const {},
+       answers = answers ?? const {};
 
   final Map<String, PlanNode> nodes;
   final Map<String, PlanLink> links;
@@ -526,6 +551,9 @@ class PlanData {
 
   /// The Processing list's items, by node id (dealt with and snoozed ones too).
   final Map<String, ProcessingItem> processing;
+
+  /// Questions he answered for good, by [PlanAnswer.key]: never asked again.
+  final Map<String, PlanAnswer> answers;
 
   /// The open items, oldest first.
   List<ProcessingItem> openProcessing(DateTime now) =>

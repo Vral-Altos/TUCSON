@@ -12,3 +12,6 @@ void bootDone() {}
 
 /// Loads the page again (no-op off the web).
 void reloadPage() {}
+
+/// The deployed build is newer than this page (never off the web).
+Future<bool> updateWaiting() async => false;

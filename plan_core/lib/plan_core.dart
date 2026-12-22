@@ -8,5 +8,6 @@ export 'src/edits.dart';
 export 'src/models.dart';
 export 'src/processing.dart';
 export 'src/quick_entry.dart';
+export 'src/reconcile.dart';
 export 'src/reminders.dart';
 export 'src/uso.dart';

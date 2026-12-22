@@ -144,6 +144,7 @@ class _PlanFeed {
   Map<String, PlanCanvas>? _canvases;
   Map<String, Placement>? _placements;
   Map<String, ProcessingItem>? _processing;
+  Map<String, PlanAnswer>? _answers;
   late DateTime _from, _to;
   Timer? _settle;
   bool _ready = false, _queued = false, _stopped = false, _fromCache = true, _oldWrites = false;
@@ -160,6 +161,7 @@ class _PlanFeed {
     _watch(PlanCollections.canvases, PlanCanvas.fromFields, () => _canvases, (m) => _canvases = m, metadata: true);
     // Not waited for: the plan opens without it.
     _watch(PlanCollections.processing, ProcessingItem.fromFields, () => _processing, (m) => _processing = m, optional: true);
+    _watch(PlanCollections.answers, (_, f) => PlanAnswer.fromFields(f), () => _answers, (m) => _answers = m, optional: true);
   }
 
   Future<void> stop() async {
@@ -280,7 +282,8 @@ class _PlanFeed {
       }
       _fetchReferenced();
       out.add((
-        PlanData(nodes: _nodes, links: _links, canvases: _canvases, placements: _placements, processing: _processing ?? const {}),
+        PlanData(nodes: _nodes, links: _links, canvases: _canvases, placements: _placements, processing: _processing ?? const {},
+            answers: _answers ?? const {}),
         SyncState(pendingWrites: repo._writing > 0 || _oldWrites, fromCache: _fromCache),
       ));
     });

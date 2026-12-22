@@ -184,7 +184,7 @@ class NodeCard extends StatelessWidget {
     if (flags.blocked) return Icon(Icons.lock_outline_rounded, size: size, color: VaColors.muted);
     if (node.status == NodeStatus.active) return Icon(Icons.play_circle_outline_rounded, size: size, color: hue);
     if (flags.openDecision) return Icon(Icons.help_outline_rounded, size: size, color: VaColors.warning);
-    if (node.isFromCalendar) return Icon(Icons.calendar_month_rounded, size: size, color: hue);
+    if (node.isCalendarEvent) return Icon(Icons.calendar_month_rounded, size: size, color: hue);
     return Icon(kindIcon(node.kind), size: size, color: hue);
   }
 
@@ -230,7 +230,7 @@ class NodeCard extends StatelessWidget {
     final w = size.width;
     final label = node.title.isEmpty ? 'Untitled' : node.title;
     final dashed = flags.contingent && !flags.offPath;
-    final icon = node.status == NodeStatus.done || flags.blocked || node.isFromCalendar || _neutral;
+    final icon = node.status == NodeStatus.done || flags.blocked || node.isCalendarEvent || _neutral;
     final bar = Container(
       decoration: BoxDecoration(
         color: _neutral ? VaColors.panel : barFill(hue),

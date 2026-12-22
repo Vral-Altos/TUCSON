@@ -542,10 +542,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final title = q.title.isEmpty ? text : q.title;
     final Change change;
     final String id;
-    if (kind == NodeKind.event) {
-      // An Event goes in a calendar: `+name`, else the one used last.
+    if (kind == NodeKind.event || (kind.canHoldEvent && start != null && end != null)) {
+      // What has a time goes in a calendar: `+name`, else the one used last.
       (change, id) = ref.read(eventEditsProvider).create(
-        title: title, canvasId: widget.canvas.id, x: x, y: y, startAt: start, endAt: end, priority: q.priority ?? 0,
+        kind: kind, title: title, canvasId: widget.canvas.id, x: x, y: y, startAt: start, endAt: end, priority: q.priority ?? 0,
         dueAt: q.dueAt, linkFrom: e.linkFrom, linkFromKind: e.linkFromKind, place: place,
         calendar: _calendarFor(q.calendar, remember: true),
       );
@@ -703,13 +703,13 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       updated = updated.copyWith(endAt: node.startAt!.add(q.duration!));
     }
     // A calendar event's new title or times go to Google Calendar too; `+name`
-    // puts an Event in that calendar.
+    // puts it in that calendar.
     final events = ref.read(eventEditsProvider);
-    final calendar = q.calendar != null && updated.kind == NodeKind.event ? _calendarFor(q.calendar, remember: true) : null;
+    final calendar = q.calendar != null && updated.kind.canHoldEvent ? _calendarFor(q.calendar, remember: true) : null;
     _applyCalendar(() => events.update(node, updated, label: 'Rename')).then((_) {
-      if (q.calendar == null || updated.kind != NodeKind.event || !mounted) return;
+      if (q.calendar == null || !updated.kind.canHoldEvent || !mounted) return;
       // As just written (the plan may not show it yet).
-      _applyCalendar(() => ref.read(eventEditsProvider).setCalendar(updated.copyWith(kind: NodeKind.event), calendar));
+      _applyCalendar(() => ref.read(eventEditsProvider).setCalendar(updated, calendar));
     });
     if (next == Continuation.child) _addChild(nodeId);
     if (next == Continuation.sibling) _addSibling(nodeId);
@@ -1788,7 +1788,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     });
   }
 
-  /// The calendar an Event being typed goes in, for the editor's preview.
+  /// The calendar what is being typed goes in, for the editor's preview.
   (String, String?)? _calendarChip(String? token) {
     final calendars = ref.read(calendarsProvider);
     final (matched, c) = token == null ? (true, LastCalendar.of(calendars)) : CalendarInfo.match(token, calendars);
@@ -1880,7 +1880,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final hit = layout.value.hit(world, slop: 8);
     final n = hit == null ? null : _data.nodes[hit.id];
     if (n != null) {
-      if (n.kind != NodeKind.event || !n.isTimed || n.status == NodeStatus.dropped) return;
+      if (!n.kind.canHoldEvent || n.kind.isPoint || !n.isTimed || n.status == NodeStatus.dropped) return;
       HapticFeedback.selectionClick();
       ref.read(selectionProvider.notifier).nodes({n.id});
       _phoneMove = (id: n.id, node: n, startWorld: world);

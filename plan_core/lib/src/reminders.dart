@@ -386,11 +386,14 @@ abstract class ReminderSettings with _$ReminderSettings {
     return jsonEncode([for (final c in cals) '$c=${list(calendars[c]!)}', gd, list(sessions), list(deadlines)]);
   }
 
+  /// An Event, or work with a Google event: the calendar's defaults apply.
+  static bool _onCalendar(PlanNode n) => n.kind == NodeKind.event || n.isFromCalendar;
+
   /// The defaults that apply to [n] when it has no list of its own.
   List<(Reminder, ReminderSource)> defaultsFor(PlanNode n) => [
-    if (n.kind == NodeKind.event && n.calendarId != null)
+    if (_onCalendar(n) && n.calendarId != null)
       for (final r in calendars[n.calendarId] ?? const <Reminder>[]) (r, ReminderSource.calendarDefault),
-    if (n.kind == NodeKind.session && n.scheduledEventId == null)
+    if (n.kind == NodeKind.session && !n.isFromCalendar)
       for (final r in sessions) (r, ReminderSource.sessionDefault),
     if (n.dueAt != null)
       for (final r in deadlines) (r, ReminderSource.deadlineDefault),
@@ -402,9 +405,9 @@ abstract class ReminderSettings with _$ReminderSettings {
 
   /// Google's reminders of [n] (a mirrored event).
   List<(Reminder, ReminderSource)> googleFor(PlanNode n) => [
-    if (n.kind == NodeKind.event)
+    if (_onCalendar(n))
       for (final m in n.googleReminders ?? const <int>[]) (Reminder(minutes: m), ReminderSource.google),
-    if (n.kind == NodeKind.event && n.googleDefault && n.calendarId != null && googleDefaults.contains(n.calendarId))
+    if (_onCalendar(n) && n.googleDefault && n.calendarId != null && googleDefaults.contains(n.calendarId))
       for (final m in googleCalendarDefaults[n.calendarId] ?? const <int>[]) (Reminder(minutes: m), ReminderSource.googleDefault),
   ];
 

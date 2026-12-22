@@ -8,19 +8,22 @@ import 'reminder_store.dart';
 /// start at local midnight.
 const operatorOffset = '+08:00';
 
-/// Mirrors Google Calendar into the plan: each event in the window becomes
-/// one `event` node (`calendarNodeId`), so the Timescale shows the calendar
-/// as TUCSON's own Events. The calendar owns title, times, link and colour;
-/// notes, priority, status, links and placements stay the operator's. An
-/// event that disappears from the calendar is dropped (kept, struck through,
-/// so links to it survive) when the operator added any of those, else
-/// deleted. An event TUCSON committed for a plan node
-/// (`extendedProperties.private.tucsonNode`) is linked to that node. An
-/// event already in the plan under another id (made in the app, or moved to
-/// another calendar there) is matched by its calendar and event id, so it
-/// comes back as the same node. The status document also lists the calendars
-/// (`calendars`: id, name, colour, primary, writable) for the app's pickers:
-/// the app's own Google token has only the `calendar.events` scope.
+/// Mirrors Google Calendar into the plan. One object is one node (DECISIONS.md
+/// 22/12/26): a calendar event is the node that holds its id, whatever its
+/// kind. An event nobody holds goes to the Task or Session it was made for
+/// (`extendedProperties.private.tucsonNode`), else becomes an Event node
+/// (`calendarNodeId`). The calendar owns title, times, link and colour; kind,
+/// notes, priority, status, links and placements stay the operator's.
+///
+/// An event that disappears from the calendar: an Event is dropped (kept,
+/// struck through, so links to it survive) when the operator added to it, else
+/// deleted; an open Task or Session goes back to the Processing list for a new
+/// time. The status document also lists the calendars (`calendars`: id, name,
+/// colour, primary, writable) for the app's pickers: the app's own Google
+/// token has only the `calendar.events` scope.
+///
+/// Every write is conditional on what was read (an edit in the app wins), and
+/// the pass is made again when it loses.
 ///
 /// Reminders (DECISIONS.md 11/12/26): an event's own popup reminders in
 /// Google (`reminders.overrides`) become `googleReminders`, `useDefault`
@@ -42,7 +45,7 @@ class CalendarMirror {
 
   /// Fields the calendar owns.
   static const owned = [
-    'kind', 'title', 'startAt', 'endAt', 'source', 'calendarId', 'eventId', 'link', 'color',
+    'title', 'startAt', 'endAt', 'source', 'calendarId', 'eventId', 'link', 'color',
     'googleReminders', 'googleDefault', 'seriesId',
   ];
 
@@ -71,157 +74,282 @@ class CalendarMirror {
 
   Future<Map<String, Object?>> sync() async {
     final now = _clock().toUtc();
-    final from = now.subtract(back), to = now.add(ahead);
     try {
-      final calendars = await _calendars();
-      // An event's colour as Google Calendar shows it: its own (colorId in the
-      // event palette), else its calendar's (the operator's colour for it).
-      final eventPalette = ((await calendar.colors())['event'] as Map?) ?? const {};
-      final settings = await ReminderStore(db).settings();
-      final existing = {
-        for (final d in await db.query(PlanCollections.nodes, where: {'source': NodeSources.calendar}))
-          d.id: PlanNode.fromFields(d.id, d.data),
-      };
-      // TUCSON reminders per recurring series, from its latest instance with some.
-      final series = <String, PlanNode>{};
-      for (final n in existing.values) {
-        if (n.seriesId == null || n.reminders == null) continue;
-        final had = series[n.seriesId!];
-        if (had == null || (n.updatedAt ?? DateTime(0)).isAfter(had.updatedAt ?? DateTime(0))) series[n.seriesId!] = n;
-      }
-      final byEvent = {
-        for (final n in existing.values)
-          if (n.calendarId != null && n.eventId != null) '${n.calendarId}/${n.eventId}': n.id,
-      };
-      final links = await db.list(PlanCollections.links, max: 10000);
-      final linkIds = {for (final d in links) d.id};
-      final linked = {for (final d in links) ...[d.data['from'], d.data['to']]};
-      final placed = {for (final d in await db.list(PlanCollections.placements, max: 10000)) d.data['nodeId']};
-      final seen = <String>{};
-      final writes = <Map<String, Object?>>[];
-      var created = 0, updated = 0, dropped = 0, deleted = 0, linkedCount = 0, events = 0;
-      for (final c in calendars) {
-        final calId = c['id'] as String;
-        final calendarColor = _hex(c['backgroundColor']);
-        for (final e in await calendar.listEvents(calId, timeMin: from, timeMax: to, max: 2500)) {
-          if (e['status'] == 'cancelled') continue;
-          final start = _time(e['start']), end = _time(e['end']);
-          if (start == null) continue;
-          events++;
-          final id = byEvent['$calId/${e['id']}'] ?? calendarNodeId(calId, e['id'] as String);
-          seen.add(id);
-          final fields = <String, Object?>{
-            'kind': NodeKind.event.name,
-            'title': (e['summary'] as String?)?.trim().isNotEmpty == true ? (e['summary'] as String).trim() : '(busy)',
-            'startAt': start,
-            'endAt': end != null && end.isAfter(start) ? end : null,
-            'source': NodeSources.calendar,
-            'calendarId': calId,
-            'eventId': e['id'],
-            'link': e['htmlLink'],
-            'color': _hex((eventPalette[e['colorId']] as Map?)?['background']) ?? calendarColor,
-            'googleReminders': switch (popups((e['reminders'] as Map?)?['overrides'])) { final l when l.isNotEmpty => l, _ => null },
-            'googleDefault': (e['reminders'] as Map?)?['useDefault'] == true ? true : null,
-            'seriesId': e['recurringEventId'],
-          };
-          final old = existing[id];
-          if (old == null) {
-            final fromSeries = series[e['recurringEventId']]?.reminders?.where((r) => !r.isAbsolute).toList();
-            final doc = {
-              ...fields,
-              'notes': '',
-              'status': NodeStatus.planned.name,
-              'priority': 0,
-              'dueAt': null,
-              if (fromSeries != null) 'reminders': Reminder.fieldsOf(fromSeries),
-              'createdAt': now,
-              'updatedAt': now,
-            };
-            writes.add(db.updateWrite('${PlanCollections.nodes}/$id', {
-              ...doc,
-              ReminderSettings.remindAtField: settings.remindAt(PlanNode.fromFields(id, doc), now),
-            }));
-            created++;
-          } else {
-            final mine = {for (final k in owned) k: old.toFields()[k]};
-            final reopened = old.status == NodeStatus.dropped;
-            if (!sameFields(mine, fields) || reopened) {
-              final after = {...old.toFields(), ...fields, if (reopened) 'status': NodeStatus.planned.name};
-              writes.add(db.updateWrite('${PlanCollections.nodes}/$id', {
-                ...fields,
-                if (reopened) 'status': NodeStatus.planned.name,
-                ReminderSettings.remindAtField: settings.remindAt(PlanNode.fromFields(id, after), now),
-                'updatedAt': now,
-              }));
-              updated++;
-            }
-          }
-          // The plan node this event was made for (calendar_propose).
-          final nodeFor = ((e['extendedProperties'] as Map?)?['private'] as Map?)?['tucsonNode'];
-          final linkId = 'gcal_link_$id';
-          if (nodeFor is String && nodeFor.isNotEmpty && nodeFor != id && !linkIds.contains(linkId)) {
-            if (await db.get('${PlanCollections.nodes}/$nodeFor') != null) {
-              writes.add(db.updateWrite('${PlanCollections.links}/$linkId', {
-                'from': nodeFor,
-                'to': id,
-                'kind': LinkKind.breakdown.name,
-                'condition': '',
-                'outcome': BranchOutcome.pending.name,
-                'createdAt': now,
-                'updatedAt': now,
-              }));
-              linkedCount++;
-            }
-          }
+      for (var tries = 1; ; tries++) {
+        try {
+          final result = await _pass(now);
+          await db.set(statusPath, result);
+          return result;
+        } on PreconditionFailed {
+          if (tries == 4) rethrow;
         }
       }
-      for (final n in existing.values) {
-        final inWindow = n.startAt != null && !n.startAt!.isBefore(from) && n.startAt!.isBefore(to);
-        if (seen.contains(n.id) || !inWindow || n.status == NodeStatus.dropped) continue;
-        // Gone from its calendar, or the calendar is no longer shown. Kept
-        // (dropped) when the operator added to it; otherwise nothing would be
-        // lost, so it goes (a recurring series moved from the canvas comes
-        // back as new instances).
-        final untouched = !linked.contains(n.id) && !placed.contains(n.id) && n.notes.trim().isEmpty &&
-            n.priority == 0 && n.status == NodeStatus.planned;
-        if (untouched) {
-          writes.add(db.deleteWrite('${PlanCollections.nodes}/${n.id}'));
-          deleted++;
-        } else {
-          writes.add(db.updateWrite('${PlanCollections.nodes}/${n.id}', {'status': NodeStatus.dropped.name, ReminderSettings.remindAtField: null, 'updatedAt': now}));
-          dropped++;
-        }
-      }
-      for (var i = 0; i < writes.length; i += 400) {
-        await db.commit(writes.sublist(i, i + 400 > writes.length ? writes.length : i + 400));
-      }
-      final result = {
-        'at': now,
-        'calendars': calendars.length,
-        'events': events,
-        'created': created,
-        'updated': updated,
-        'dropped': dropped,
-        'deleted': deleted,
-        'linked': linkedCount,
-        'error': null,
-        'calendarList': [
-          for (final c in calendars)
-            {
-              'id': c['id'],
-              'name': (c['summaryOverride'] as String?) ?? (c['summary'] as String?) ?? c['id'],
-              'color': _hex(c['backgroundColor']),
-              'primary': c['primary'] == true,
-              'writable': c['accessRole'] == 'owner' || c['accessRole'] == 'writer',
-              'defaultReminders': popups(c['defaultReminders']),
-            },
-        ],
-      };
-      await db.set(statusPath, result);
-      return result;
     } catch (e) {
       await db.set(statusPath, {'at': now, 'error': '$e'}, mask: ['at', 'error']);
       rethrow;
     }
   }
+
+  Future<Map<String, Object?>> _pass(DateTime now) async {
+    final from = now.subtract(back), to = now.add(ahead);
+    // The plan first: an edit made while Google answers makes the write fail
+    // (and the pass run again) instead of being overwritten.
+    final docs = {
+      for (final d in await db.query(PlanCollections.nodes, where: {'source': NodeSources.calendar})) d.id: d,
+    };
+    final existing = {for (final d in docs.values) d.id: PlanNode.fromFields(d.id, d.data)};
+    final settings = await ReminderStore(db).settings();
+    final calendars = await _calendars();
+    // An event's colour as Google Calendar shows it: its own (colorId in the
+    // event palette), else its calendar's (the operator's colour for it).
+    final palette = ((await calendar.colors())['event'] as Map?) ?? const {};
+    final events = <_Event>[
+      for (final c in calendars)
+        for (final e in await calendar.listEvents(c['id'] as String, timeMin: from, timeMax: to, max: 2500))
+          if (e['status'] != 'cancelled' && _time(e['start']) != null) _Event(c['id'] as String, _hex(c['backgroundColor']), e),
+    ];
+
+    // Whose event is it?
+    final holder = {
+      for (final n in existing.values)
+        if (n.calendarId != null && n.eventId != null) '${n.calendarId}/${n.eventId}': n.id,
+    };
+    final owner = <String, _Event>{}; // node id → its event
+    void claim(String id, _Event e) => owner[id] = e;
+    final rest = <_Event>[];
+    for (final e in events) {
+      final id = holder[e.key];
+      id == null ? rest.add(e) : claim(id, e);
+    }
+    // Moved to another calendar in Google.
+    final byEventId = {for (final n in existing.values) if (n.eventId != null && !owner.containsKey(n.id)) n.eventId!: n.id};
+    rest.removeWhere((e) {
+      final id = byEventId.remove(e.id);
+      if (id != null) claim(id, e);
+      return id != null;
+    });
+    // Not in the list, but nodes hold them: moved out of the window, or gone.
+    final listed = {for (final c in calendars) c['id'] as String: c};
+    final gone = <PlanNode>[];
+    final missing = [
+      for (final n in existing.values)
+        if (!owner.containsKey(n.id) && n.status != NodeStatus.dropped && n.startAt != null &&
+            !n.startAt!.isBefore(from) && n.startAt!.isBefore(to)) n,
+    ];
+    for (var i = 0; i < missing.length; i += 10) {
+      await Future.wait([
+        for (final n in missing.skip(i).take(10))
+          () async {
+            final c = listed[n.calendarId];
+            // Its calendar is no longer shown: an Event goes with it, work stays.
+            if (c == null) return n.kind == NodeKind.event ? gone.add(n) : null;
+            final e = n.eventId == null ? null : await calendar.getEvent(n.calendarId!, n.eventId!);
+            e == null || e['status'] == 'cancelled' || _time(e['start']) == null
+                ? gone.add(n)
+                : claim(n.id, _Event(n.calendarId!, _hex(c['backgroundColor']), e));
+          }(),
+      ]);
+    }
+    // Made for a Task or Session that has no event yet: it is that node's. An
+    // Event node of an earlier sync, or one cut loose, takes its own back.
+    var linked = 0;
+    final forOther = <String, PlanNode>{}; // new Event node → the node it was made for
+    for (final e in rest) {
+      final own = calendarNodeId(e.calendarId, e.id);
+      final madeFor = e.madeFor;
+      if (madeFor != null && madeFor != own && e.json['recurringEventId'] == null) {
+        final d = docs[madeFor] ?? await db.get('${PlanCollections.nodes}/$madeFor');
+        if (d != null) {
+          final n = existing[madeFor] ?? PlanNode.fromFields(madeFor, d.data);
+          if (n.kind.canHoldEvent && !n.isFromCalendar && n.scheduledEventId == null && n.status != NodeStatus.dropped && !owner.containsKey(madeFor)) {
+            docs[madeFor] = d;
+            existing[madeFor] = n;
+            claim(madeFor, e);
+            linked++;
+            continue;
+          }
+          if (n.kind != NodeKind.event) forOther[own] = n;
+        }
+      }
+      if (await db.get('${PlanCollections.nodes}/$own') case final d?) {
+        docs[own] = d;
+        existing[own] = PlanNode.fromFields(own, d.data);
+        forOther.remove(own);
+      }
+      claim(own, e);
+    }
+
+    // TUCSON reminders per recurring series, from its latest instance with some.
+    final series = <String, PlanNode>{};
+    for (final n in existing.values) {
+      if (n.seriesId == null || n.reminders == null) continue;
+      final had = series[n.seriesId!];
+      if (had == null || (n.updatedAt ?? DateTime(0)).isAfter(had.updatedAt ?? DateTime(0))) series[n.seriesId!] = n;
+    }
+    final writes = <Map<String, Object?>>[];
+    Map<String, Object?> when(String id, Map<String, Object?> write) => {
+      ...write,
+      if (docs[id]?.updateTime case final t?) 'currentDocument': {'updateTime': t},
+    };
+    var created = 0, updated = 0, dropped = 0, deleted = 0, unscheduled = 0;
+    for (final MapEntry(key: id, value: e) in owner.entries) {
+      final j = e.json;
+      final start = _time(j['start'])!, end = _time(j['end']);
+      final fields = <String, Object?>{
+        'title': (j['summary'] as String?)?.trim().isNotEmpty == true ? (j['summary'] as String).trim() : '(busy)',
+        'startAt': start,
+        'endAt': end != null && end.isAfter(start) ? end : null,
+        'source': NodeSources.calendar,
+        'calendarId': e.calendarId,
+        'eventId': e.id,
+        'link': j['htmlLink'],
+        'color': _hex((palette[j['colorId']] as Map?)?['background']) ?? e.calendarColor,
+        'googleReminders': switch (popups((j['reminders'] as Map?)?['overrides'])) { final l when l.isNotEmpty => l, _ => null },
+        'googleDefault': (j['reminders'] as Map?)?['useDefault'] == true ? true : null,
+        'seriesId': j['recurringEventId'],
+      };
+      final old = existing[id];
+      if (old == null) {
+        final fromSeries = series[j['recurringEventId']]?.reminders?.where((r) => !r.isAbsolute).toList();
+        final doc = {
+          ...fields,
+          'kind': NodeKind.event.name,
+          'notes': '',
+          'status': NodeStatus.planned.name,
+          'priority': 0,
+          'dueAt': null,
+          if (fromSeries != null) 'reminders': Reminder.fieldsOf(fromSeries),
+          'createdAt': now,
+          'updatedAt': now,
+        };
+        writes.add(db.createWrite('${PlanCollections.nodes}/$id', {
+          ...doc,
+          ReminderSettings.remindAtField: settings.remindAt(PlanNode.fromFields(id, doc), now),
+        }));
+        created++;
+        if (forOther[id] case final n?) {
+          writes.add(db.updateWrite('${PlanCollections.processing}/$id', _madeFor(id, n, now).toFields()));
+        }
+        continue;
+      }
+      final mine = {for (final k in owned) k: old.toFields()[k]};
+      final reopened = old.kind == NodeKind.event && old.status == NodeStatus.dropped;
+      if (sameFields(mine, fields) && !reopened) continue;
+      final after = {...old.toFields(), ...fields, if (reopened) 'status': NodeStatus.planned.name};
+      writes.add(when(id, db.updateWrite('${PlanCollections.nodes}/$id', {
+        ...fields,
+        if (reopened) 'status': NodeStatus.planned.name,
+        ReminderSettings.remindAtField: settings.remindAt(PlanNode.fromFields(id, after), now),
+        'updatedAt': now,
+      })));
+      updated++;
+    }
+
+    if (gone.isNotEmpty) {
+      final (links, placements) = await (
+        db.list(PlanCollections.links, max: 10000),
+        db.list(PlanCollections.placements, max: 20000),
+      ).wait;
+      final work = {for (final n in gone) if (n.kind != NodeKind.event && !n.status.isClosed) n.id};
+      if (work.isNotEmpty) {
+        // Off every timescale, as when he unschedules it.
+        final timescales = {for (final d in await db.query(PlanCollections.canvases, where: {'kind': CanvasKind.timescale.name})) d.id};
+        for (final d in placements) {
+          if (work.contains(d.data['nodeId']) && timescales.contains(d.data['canvasId'])) writes.add(db.deleteWrite(d.path));
+        }
+      }
+      final tied = {
+        for (final d in links) ...[d.data['from'], d.data['to']],
+        for (final d in placements) d.data['nodeId'],
+      };
+      for (final n in gone) {
+        final path = '${PlanCollections.nodes}/${n.id}';
+        if (n.kind != NodeKind.event) {
+          // Work keeps its place in the plan. Done: it keeps its time too.
+          writes.add(when(n.id, db.updateWrite(path, {
+            for (final k in owned) if (!const {'title', 'startAt', 'endAt', 'calendarId'}.contains(k)) k: null,
+            if (!n.status.isClosed) ...{'startAt': null, 'endAt': null, ReminderSettings.remindAtField: settings.remindAt(n.copyWith(startAt: null, endAt: null), now)},
+            'updatedAt': now,
+          })));
+          if (!n.status.isClosed) {
+            writes.add(db.updateWrite('${PlanCollections.processing}/${n.id}', ProcessingItem(
+              nodeId: n.id, reason: ProcessingReason.unscheduled, detail: 'Its Google Calendar event was deleted', by: 'tucson', createdAt: now, updatedAt: now,
+            ).toFields()));
+          }
+          unscheduled++;
+        } else if (!tied.contains(n.id) && n.notes.trim().isEmpty && n.priority == 0 && n.status == NodeStatus.planned) {
+          // Nothing would be lost (a recurring series moved from the canvas
+          // comes back as new instances).
+          writes.add(when(n.id, db.deleteWrite(path)));
+          deleted++;
+        } else {
+          writes.add(when(n.id, db.updateWrite(path, {'status': NodeStatus.dropped.name, ReminderSettings.remindAtField: null, 'updatedAt': now})));
+          dropped++;
+        }
+      }
+    }
+    for (var i = 0; i < writes.length; i += 400) {
+      await db.commit(writes.sublist(i, i + 400 > writes.length ? writes.length : i + 400));
+    }
+    return {
+      'at': now,
+      'calendars': calendars.length,
+      'events': events.length,
+      'created': created,
+      'updated': updated,
+      'dropped': dropped,
+      'deleted': deleted,
+      'linked': linked,
+      'unscheduled': unscheduled,
+      'error': null,
+      'calendarList': [
+        for (final c in calendars)
+          {
+            'id': c['id'],
+            'name': (c['summaryOverride'] as String?) ?? (c['summary'] as String?) ?? c['id'],
+            'color': _hex(c['backgroundColor']),
+            'primary': c['primary'] == true,
+            'writable': c['accessRole'] == 'owner' || c['accessRole'] == 'writer',
+            'defaultReminders': popups(c['defaultReminders']),
+          },
+      ],
+    };
+  }
+
+  /// An event made for [n], which cannot hold it (a milestone, or a Task that
+  /// has one): work, probably.
+  static ProcessingItem _madeFor(String id, PlanNode n, DateTime now) {
+    final task = n.kind == NodeKind.task || n.kind == NodeKind.subtask;
+    final kind = task ? NodeKind.session : NodeKind.task;
+    final parent = task || n.kind == NodeKind.milestone || n.kind == NodeKind.feature;
+    return ProcessingItem(
+      nodeId: id,
+      reason: ProcessingReason.looksLikeWork,
+      detail: 'Made for the ${n.kind.label} "${n.title}"',
+      suggestion: ProcessingSuggestion(
+        action: 'convert',
+        text: 'Make it a ${kind.label}${parent ? ' under "${n.title}"' : ''}',
+        params: {'kind': kind.name, if (parent) 'parentId': n.id},
+      ),
+      by: 'tucson',
+      createdAt: now,
+      updatedAt: now,
+    );
+  }
+}
+
+class _Event {
+  _Event(this.calendarId, this.calendarColor, this.json);
+  final String calendarId;
+  final String? calendarColor;
+  final Map<String, dynamic> json;
+
+  String get id => json['id'] as String;
+  String get key => '$calendarId/$id';
+
+  /// The plan node it was made for (calendar_propose, schedule_sessions).
+  String? get madeFor => switch (((json['extendedProperties'] as Map?)?['private'] as Map?)?['tucsonNode']) {
+    final String s when s.isNotEmpty => s,
+    _ => null,
+  };
 }

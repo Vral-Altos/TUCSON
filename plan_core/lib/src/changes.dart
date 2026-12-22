@@ -1,4 +1,5 @@
 import 'models.dart';
+import 'processing.dart';
 
 /// One document's state before and after an edit (null = absent). Fields are
 /// plain Dart values (timestamps as [DateTime]).
@@ -35,6 +36,18 @@ class Change {
   bool get isEmpty => writes.isEmpty;
 
   Change get inverse => Change(label, [for (final w in writes.reversed) w.inverse]);
+
+  /// Several edits made one after the other as one: each document once, from
+  /// its first state to its last.
+  factory Change.join(String label, Iterable<Change> changes) {
+    final all = <String, DocWrite>{};
+    for (final c in changes) {
+      for (final w in c.writes) {
+        all[w.path] = DocWrite(w.collection, w.id, before: all.containsKey(w.path) ? all[w.path]!.before : w.before, after: w.after);
+      }
+    }
+    return Change(label, [for (final w in all.values) if (w.before != null || w.after != null) w]);
+  }
 
   /// Both changes, applied together, under [label].
   Change merge(Change other, {String? label}) => Change(label ?? this.label, [...writes, ...other.writes]);
@@ -91,8 +104,8 @@ class AgentChange {
   ];
 }
 
-/// Two documents' fields are the same (ignoring `updatedAt` and the derived
-/// `remindAt`).
+/// Two documents' fields are the same (ignoring `updatedAt`, the derived
+/// `remindAt`, and which version of the code wrote them).
 bool sameFields(Map<String, Object?>? a, Map<String, Object?>? b) {
   if (a == null || b == null) return a == null && b == null;
   Object? norm(Object? v) => switch (v) {
@@ -102,7 +115,7 @@ bool sameFields(Map<String, Object?>? a, Map<String, Object?>? b) {
     List l => [for (final x in l) norm(x)],
     _ => v,
   };
-  final keys = {...a.keys, ...b.keys}..remove('updatedAt')..remove('remindAt');
+  final keys = {...a.keys, ...b.keys}..remove('updatedAt')..remove('remindAt')..remove('model');
   for (final k in keys) {
     if ('${norm(a[k])}' != '${norm(b[k])}') return false;
   }
@@ -152,3 +165,36 @@ const double minCardWidth = 140, maxCardWidth = 720, minCardHeight = 44, maxCard
   NodeKind.note => (width: 240, height: 54),
   _ => (width: 228, height: 54),
 };
+
+extension AppliedChange on PlanData {
+  /// The plan with [change] written, as the database would have it.
+  PlanData after(Change change) {
+    final n = {...nodes}, l = {...links}, c = {...canvases}, p = {...placements}, i = {...processing}, a = {...answers};
+    void put<T>(Map<String, T> into, DocWrite w, T Function(Map<String, Object?> f) parse, [String Function(T)? key]) {
+      if (w.after == null) {
+        into.removeWhere((k, v) => (key?.call(v) ?? k) == w.id);
+      } else {
+        final v = parse(w.after!);
+        into[v is PlanAnswer ? v.key : w.id] = v;
+      }
+    }
+
+    for (final w in change.writes) {
+      switch (w.collection) {
+        case PlanCollections.nodes:
+          put(n, w, (f) => PlanNode.fromFields(w.id, f));
+        case PlanCollections.links:
+          put(l, w, (f) => PlanLink.fromFields(w.id, f));
+        case PlanCollections.canvases:
+          put(c, w, (f) => PlanCanvas.fromFields(w.id, f));
+        case PlanCollections.placements:
+          put(p, w, Placement.fromFields);
+        case PlanCollections.processing:
+          put(i, w, (f) => ProcessingItem.fromFields(w.id, f));
+        case PlanCollections.answers:
+          put(a, w, PlanAnswer.fromFields, (v) => v.id);
+      }
+    }
+    return PlanData(nodes: n, links: l, canvases: c, placements: p, processing: i, answers: a);
+  }
+}

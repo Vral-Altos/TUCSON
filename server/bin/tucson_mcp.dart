@@ -24,8 +24,12 @@ import 'package:tucson_server/tucson_server.dart';
 ///   tucson_mcp check
 ///       Verifies both connections (counts only, no content).
 ///   tucson_mcp sync-calendar
-///       Mirrors Google Calendar into the plan as Event nodes (the cloud
-///       runner runs it on its sweep, every 30 minutes).
+///       Mirrors Google Calendar into the plan, then makes one object of what
+///       is there twice (the cloud runner runs it on its sweep, every 30
+///       minutes).
+///   tucson_mcp reconcile [--apply] [--all]
+///       Lists the plan's duplicates, or merges them; --all: also those of
+///       more than two weeks ago.
 ///   tucson_mcp schedule-sessions [--daily] [--days N]
 ///   tucson_mcp reminders   (push reminders; each sweep, and ticks it schedules)
 ///       Schedules unscheduled Sessions for the next N days (default 7) and
@@ -73,10 +77,22 @@ Future<void> main(List<String> args) async {
       try {
         final r = await CalendarMirror(calendar, db).sync();
         stderr.writeln('Calendar mirrored: ${r['events']} events in ${r['calendars']} calendars; '
-            '${r['created']} new, ${r['updated']} changed, ${r['dropped']} gone, ${r['linked']} linked.');
+            '${r['created']} new, ${r['updated']} changed, ${r['dropped']} gone, ${r['linked']} of Tasks and Sessions, ${r['unscheduled']} to reschedule.');
+        final changed = ['created', 'updated', 'linked'].any((k) => r[k] != 0);
+        final m = await _reconcile(db, calendar).afterSync(changed: changed);
+        if (m != null) stderr.writeln('Reconciled: ${(m['merged'] as List).length} merged, ${(m['toAsk'] as List).length} to ask about.');
         exit(0);
       } catch (e) {
         stderr.writeln('Calendar mirror failed: $e');
+        exit(1);
+      }
+    case 'reconcile':
+      try {
+        final r = await _reconcile(Firestore(rest), calendar).run(apply: args.contains('--apply'), all: args.contains('--all'));
+        stdout.writeln(const JsonEncoder.withIndent(' ').convert(r));
+        exit(0);
+      } catch (e) {
+        stderr.writeln('Reconcile failed: $e');
         exit(1);
       }
     case 'schedule-sessions':
@@ -143,7 +159,7 @@ Future<void> main(List<String> args) async {
       exit(0);
     case 'backup':
       if (args.length < 2) _fail('usage: tucson_mcp backup DIR');
-      final counts = await Backup.save(Firestore(rest), Directory(args[1]));
+      final counts = await Backup.save(Firestore(rest), Directory(args[1]), calendar: calendar);
       stderr.writeln('Backed up to ${args[1]}: ${counts.entries.map((e) => '${e.key} ${e.value}').join(', ')}.');
       exit(0);
     case 'check':
@@ -167,9 +183,11 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, schedule-sessions, reminders, set-context-blocks, backup (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, reminders, set-context-blocks, backup (none = serve).');
   }
 }
+
+Reconcile _reconcile(Firestore db, CalendarApi calendar) => Reconcile(db, PlanStore(db), Schedule(calendar, db), calendar);
 
 Never _fail(String message) {
   stderr.writeln(message);

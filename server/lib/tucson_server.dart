@@ -16,6 +16,7 @@ import 'package:service_mesh/service_mesh.dart';
 import 'src/calendar_api.dart';
 import 'src/calendar_mirror.dart';
 import 'src/plan.dart';
+import 'src/reconcile.dart';
 import 'src/reminder_store.dart';
 import 'src/schedule.dart';
 import 'src/sessions.dart';
@@ -25,6 +26,7 @@ export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
 export 'src/plan.dart';
+export 'src/reconcile.dart';
 export 'src/reminder_store.dart';
 export 'src/reminders.dart';
 export 'src/schedule.dart';
@@ -52,7 +54,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
              'written) then calendar_commit only after the operator approves. '
              'Every commit is a version: calendar_versions and calendar_rollback. '
           "The operator's plan (goals → subtasks, dependencies, conditional branches, scheduled blocks; calendar "
-          'events mirrored in as Event nodes) is in plan_overview; follow taken branches, treat contingent items '
+          'events are its Events, scheduled Tasks and Sessions) is in plan_overview; follow taken branches, treat contingent items '
           'as possible, ignore off-plan ones. Edit the plan with the plan_* tools on your own judgement: every '
           'edit is logged (plan_changes) and revertible (plan_revert).',
        ) {
@@ -354,7 +356,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'from the calendar), around events with a buffer. Sessions already on the calendar are kept (minimum '
           'disruption; running it again changes nothing). Returns what it placed and why the rest were not, as '
           'one calendar proposal; commit: true commits it at once (Full Permissions, or quote the approval) and '
-          'links each Session to its event (scheduledEventId). It also runs daily at 06:30 SGT on the cloud runner.',
+          'gives each Session its time and Google event. It also runs daily at 06:30 SGT on the cloud runner.',
           {
             'from': Schema.string(description: 'ISO 8601; default now.'),
             'days': Schema.int(description: 'How far ahead from `from`, 1-28. Default 7.'),
@@ -406,9 +408,20 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'reason': Schema.string(),
           }, required: ['blocks', 'reason']): (a) => sessions.setBlocks(a, reason: '${a['reason'] ?? ''}'),
       _tool('calendar_sync',
-          'Mirrors the calendars shown in Google Calendar (14 days back, 90 ahead) into the plan as Event nodes now '
-          '(it also runs every 30 minutes and after each commit).',
+          'Mirrors the calendars shown in Google Calendar (14 days back, 90 ahead) into the plan now (it also runs '
+          'every 30 minutes and after each commit). One object is one node: an event made for a Task or Session '
+          '(extendedProperties.private.tucsonNode) is that node\'s own; the rest are Event nodes. An open Task or '
+          'Session whose event was deleted in Google goes to the Processing list.',
           {}): (_) => mirror.sync(),
+      _tool('calendar_reconcile',
+          'Finds what is in the plan twice (an Event that is a Task\'s or Session\'s, two Events for one thing) and '
+          'makes each pair one object: sure pairs are merged and a second Google event deleted, doubtful ones go on '
+          'the Processing list. Default a dry run: read it first. Undo: plan_revert the planChanges and '
+          'calendar_rollback the calendarVersions. It also runs by itself after the calendar changes.',
+          {
+            'apply': Schema.bool(description: 'Merge. Default false (dry run).'),
+            'all': Schema.bool(description: 'The whole plan, not only the last two weeks and what is to come.'),
+          }): (a) => Reconcile(db, plan, schedule, calendar, clock: _clock).run(apply: a['apply'] == true, all: a['all'] == true),
     };
     tools.forEach((tool, handler) => registerTool(tool, _wrap(tool.name, handler)));
   }
@@ -498,7 +511,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         'resources': Schema.list(items: Schema.string(), description: 'Docs, repos, tools.'),
       },
     ),
-    'scheduledEventId': Schema.string(description: "A Session placed on the calendar: its Event node's id."),
     'reminders': Schema.list(
       items: Schema.string(),
       description: "Push reminders (TUCSON's own; replaces the node's list; [] = none, clear: [reminders] = the "
@@ -663,12 +675,25 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   Future<Object?> _propose(Map<String, Object?> a) async {
     final changes = a['changes'];
     if (changes is! List) throw const FormatException('changes must be a list');
+    final all = [for (final c in changes) Change.fromJson((c as Map).cast<String, dynamic>())];
     return schedule.propose(
       summary: _str(a, 'summary'),
       reason: _str(a, 'reason'),
       trigger: a['trigger'] as String?,
-      changes: [for (final c in changes) Change.fromJson((c as Map).cast<String, dynamic>())],
+      changes: [for (final c in all) await _named(c)],
     );
+  }
+
+  /// An event for a Task or Session is that node on the calendar: it has the
+  /// node's name.
+  Future<Change> _named(Change c) async {
+    final id = ((c.event['extendedProperties'] as Map?)?['private'] as Map?)?['tucsonNode'];
+    if (c.action != 'create' || id is! String || id.isEmpty) return c;
+    final d = await db.get('${PlanCollections.nodes}/$id');
+    if (d == null) throw FormatException('tucsonNode: no node $id in the plan');
+    final n = PlanNode.fromFields(id, d.data);
+    if (n.kind == NodeKind.event || !n.kind.canHoldEvent || n.isFromCalendar) return c;
+    return Change(action: c.action, calendarId: c.calendarId, event: {...c.event, 'summary': n.title}, why: c.why);
   }
 
   Future<Object?> _commit(Map<String, Object?> a) async =>

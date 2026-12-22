@@ -91,7 +91,7 @@ void main() {
       expect(s.fires(sess), isEmpty);
       final d = ReminderSettings(sessions: [Reminder.parse('10m')]);
       expect(d.fires(sess).single.source, ReminderSource.sessionDefault);
-      expect(d.fires(sess.copyWith(scheduledEventId: 'e')), isEmpty);
+      expect(d.fires(sess.copyWith(source: NodeSources.calendar, calendarId: 'home', eventId: 'e')), isEmpty);
     });
 
     test('deadlines keep 09:00 the day before and on the day; a node can turn them off', () {

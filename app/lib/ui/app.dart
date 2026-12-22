@@ -8,6 +8,7 @@ import '../data/platform/browser.dart';
 import '../data/providers.dart';
 import 'notifications.dart';
 import 'theme.dart';
+import 'update_notice.dart';
 import 'workspace.dart';
 
 class TucsonApp extends ConsumerWidget {
@@ -60,7 +61,7 @@ class AuthGate extends ConsumerWidget {
             action: TextButton(onPressed: auth.signOut, child: const Text('Sign out')),
           );
         }
-        return const PushPresence(onOpenUrl: openPushLink, child: Workspace());
+        return const PushPresence(onOpenUrl: openPushLink, child: UpdateNotice(child: Workspace()));
       },
     );
   }

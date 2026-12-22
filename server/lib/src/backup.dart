@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:service_mesh/service_mesh.dart';
 
+import 'calendar_api.dart';
+
 /// Full copies of TUCSON's collections as JSON files (one per collection,
 /// values in Firestore's own encoding, so nothing is lost), taken before a
 /// migration. A backup holds the operator's plan: keep it out of git.
@@ -10,11 +12,13 @@ abstract final class Backup {
   static const collections = [
     'tucson_plan_nodes', 'tucson_plan_links', 'tucson_plan_canvases', 'tucson_plan_placements',
     'tucson_plan_changes', 'tucson_plan_sync', 'tucson_proposals', 'tucson_versions',
-    'tucson_overrides', 'tucson_preferences', 'tucson_plan_processing',
+    'tucson_overrides', 'tucson_preferences', 'tucson_plan_processing', 'tucson_plan_answers',
   ];
 
-  /// Writes every collection to [dir]; returns the count of each.
-  static Future<Map<String, int>> save(Firestore db, Directory dir) async {
+  /// Writes every collection to [dir], and with [calendar] every Google event
+  /// from a month back to a year ahead (`google_events.json`: calendar id →
+  /// events as Google returns them); returns the count of each.
+  static Future<Map<String, int>> save(Firestore db, Directory dir, {CalendarApi? calendar}) async {
     if (dir.existsSync() && dir.listSync().isNotEmpty) throw FormatException('${dir.path} is not empty');
     dir.createSync(recursive: true);
     final counts = <String, int>{};
@@ -22,6 +26,16 @@ abstract final class Backup {
       final docs = await db.list(c, max: 100000);
       File('${dir.path}/$c.json').writeAsStringSync(jsonEncode({for (final d in docs) d.id: encodeFields(d.data)}));
       counts[c] = docs.length;
+    }
+    if (calendar != null) {
+      final now = DateTime.now();
+      final ids = [for (final c in await calendar.listCalendars()) c['id'] as String];
+      final events = await Future.wait([
+        for (final id in ids)
+          calendar.listEvents(id, timeMin: now.subtract(const Duration(days: 31)), timeMax: now.add(const Duration(days: 366)), max: 100000),
+      ]);
+      File('${dir.path}/google_events.json').writeAsStringSync(jsonEncode(Map.fromIterables(ids, events)));
+      counts['google_events'] = events.fold(0, (n, e) => n + e.length);
     }
     return counts;
   }

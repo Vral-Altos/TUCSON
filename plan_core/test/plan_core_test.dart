@@ -1,6 +1,7 @@
 import 'package:plan_core/plan_core.dart';
 import 'package:test/test.dart';
 
+
 PlanNode n(String id, NodeKind kind, {NodeStatus status = NodeStatus.planned, DateTime? start, DateTime? end, DateTime? due, int priority = 0}) =>
     PlanNode(id: id, kind: kind, title: id, status: status, startAt: start, endAt: end, dueAt: due, priority: priority);
 
@@ -16,12 +17,11 @@ void main() {
   final now = DateTime(2026, 11, 18, 10); // a Wednesday
 
   group('Processing', () {
-    final s = n('s', NodeKind.session, start: now, end: now.add(const Duration(hours: 1))).copyWith(scheduledEventId: 'ev', notes: 'keep');
-    final ev = n('ev', NodeKind.event, start: now, end: now.add(const Duration(hours: 1)))
-        .copyWith(source: NodeSources.calendar, calendarId: 'work', eventId: 'e');
+    final s = n('s', NodeKind.session, start: now, end: now.add(const Duration(hours: 1)))
+        .copyWith(source: NodeSources.calendar, calendarId: 'work', eventId: 'e', notes: 'keep');
     PlanData data() => PlanData(
-      nodes: {'s': s, 'ev': ev, 'u': n('u', NodeKind.task)},
-      links: {'gl': l('gl', 's', 'ev', LinkKind.breakdown), 'd': l('d', 'u', 's', LinkKind.dependency)},
+      nodes: {'s': s, 'u': n('u', NodeKind.task)},
+      links: {'d': l('d', 'u', 's', LinkKind.dependency)},
       canvases: const {
         'f': PlanCanvas(id: 'f', name: 'Plan', kind: CanvasKind.flow),
         't': PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale),
@@ -31,57 +31,34 @@ void main() {
         't__s': Placement(canvasId: 't', nodeId: 's', x: 1, y: 1),
       },
     );
-    PlanData after(PlanData d, Change c) {
-      final m = {
-        for (final x in d.nodes.values) '${PlanCollections.nodes}/${x.id}': x.toFields(),
-        for (final x in d.links.values) '${PlanCollections.links}/${x.id}': x.toFields(),
-        for (final x in d.placements.values) '${PlanCollections.placements}/${x.id}': x.toFields(),
-        for (final x in d.processing.values) '${PlanCollections.processing}/${x.nodeId}': x.toFields(),
-      };
-      for (final w in c.writes) {
-        w.after == null ? m.remove(w.path) : m[w.path] = w.after!;
-      }
-      Map<String, T> of<T>(String c, T Function(String, Map<String, Object?>) f) => {
-        for (final e in m.entries)
-          if (e.key.startsWith('$c/')) e.key.substring(c.length + 1): f(e.key.substring(c.length + 1), e.value),
-      };
-      return PlanData(
-        nodes: of(PlanCollections.nodes, PlanNode.fromFields),
-        links: of(PlanCollections.links, PlanLink.fromFields),
-        canvases: d.canvases,
-        placements: of(PlanCollections.placements, (_, f) => Placement.fromFields(f)),
-        processing: of(PlanCollections.processing, ProcessingItem.fromFields),
-      );
-    }
-
     test('unschedule: the times go, the object stays with its notes, links and Flow card; its Google event is named', () {
       final d = data();
       final edits = PlanEdits(d, (_) => 'id', clock: () => now);
-      expect(edits.scheduledEvents({'s', 'u'}).map((x) => x.id), ['ev']);
+      expect(edits.scheduledEvents({'s', 'u'}).map((x) => x.id), ['s']);
       final c = edits.unschedule({'s', 'u'});
-      final a = after(d, c);
+      final a = d.after(c);
       final node = a.nodes['s']!;
-      expect((node.isTimed, node.scheduledEventId, node.calendarId, node.notes), (false, null, 'work', 'keep'));
-      expect(a.nodes.keys, {'s', 'u'}); // the Session's own Event node went
+      expect((node.isTimed, node.eventId, node.calendarId, node.notes), (false, null, 'work', 'keep'));
+      expect(a.nodes.keys, {'s', 'u'});
       expect(a.links.keys, {'d'});
       expect(a.placements.keys, {'f__s'});
       expect(a.openProcessing(now).map((i) => (i.nodeId, i.reason)), [('s', ProcessingReason.unscheduled)]);
-      expect(after(a, c.inverse).nodes['s']!.copyWith(updatedAt: null), s);
-      expect(after(a, c.inverse).processing, isEmpty);
+      expect(a.after(c.inverse).nodes['s']!.copyWith(updatedAt: null), s);
+      expect(a.after(c.inverse).processing, isEmpty);
     });
 
     test('an item closes when its node has a time again, is done, snoozed, or closed; deleting the node takes it along', () {
       final d = data();
-      final a = after(d, PlanEdits(d, (_) => 'id', clock: () => now).unschedule({'s'}));
+      final a = d.after(PlanEdits(d, (_) => 'id', clock: () => now).unschedule({'s'}));
       final edits = PlanEdits(a, (_) => 'id', clock: () => now);
-      expect(after(a, edits.updateNodes([a.nodes['s']!.copyWith(startAt: now)])).openProcessing(now), isEmpty);
+      expect(a.after(edits.updateNodes([a.nodes['s']!.copyWith(startAt: now)])).openProcessing(now), isEmpty);
       final item = a.processing['s']!;
-      expect(after(a, edits.updateProcessing([item.copyWith(doneAt: now)])).openProcessing(now), isEmpty);
-      final snoozed = after(a, edits.updateProcessing([item.copyWith(snoozedUntil: now.add(const Duration(days: 1)))]));
+      expect(a.after(edits.updateProcessing([item.copyWith(doneAt: now)])).openProcessing(now), isEmpty);
+      final snoozed = a.after(edits.updateProcessing([item.copyWith(snoozedUntil: now.add(const Duration(days: 1)))]));
       expect(snoozed.openProcessing(now), isEmpty);
       expect(snoozed.openProcessing(now.add(const Duration(days: 2))), hasLength(1));
-      expect(after(a, edits.deleteNodes({'s'})).processing, isEmpty);
-      expect(after(a, edits.process({'u'}, detail: 'break it down')).openProcessing(now), hasLength(2));
+      expect(a.after(edits.deleteNodes({'s'})).processing, isEmpty);
+      expect(a.after(edits.process({'u'}, detail: 'break it down')).openProcessing(now), hasLength(2));
     });
 
     test('round-trip, and unknown reasons are read', () {

@@ -63,7 +63,7 @@ void main() {
   }
 
   final now = sgt(12, 7, 0);
-  SessionPlan run(PlanData data) => SessionPlanner.plan(data, cfg, now: now, from: now, to: now.add(const Duration(days: 7)), existing: {});
+  SessionPlan run(PlanData data) => SessionPlanner.plan(data, cfg, now: now, from: now, to: now.add(const Duration(days: 7)));
   Map<String, SessionSlot> byId(SessionPlan p) => {for (final s in p.placed) s.session.id: s};
 
   test('rota days come from the shift event: shift, then off-shift day 1 and 2', () {
@@ -107,15 +107,16 @@ void main() {
     final first = run(data);
     final nodes = {...data.nodes};
     for (final (i, s) in first.placed.indexed) {
-      nodes['gcal_ev$i'] = event('ev$i', s.start, s.end, calendar: s.calendarId, title: s.session.title);
-      nodes[s.session.id] = nodes[s.session.id]!.copyWith(scheduledEventId: 'ev$i');
+      nodes[s.session.id] = nodes[s.session.id]!.copyWith(
+          startAt: s.start, endAt: s.end, source: NodeSources.calendar, calendarId: s.calendarId, eventId: 'ev$i');
     }
     final again = run(PlanData(nodes: nodes, links: data.links));
     expect(again.placed, isEmpty);
     expect(again.kept.toSet(), first.placed.map((s) => s.session.id).toSet());
     expect(again.unplaced.keys.toSet(), first.unplaced.keys.toSet());
-    // Its event gone from the calendar (and not confirmed there): placed again.
-    nodes.remove('gcal_ev0');
+    // Taken off the schedule: placed again, around the others.
+    final off = first.placed.first.session.id;
+    nodes[off] = nodes[off]!.copyWith(startAt: null, endAt: null, source: null, eventId: null);
     final redo = run(PlanData(nodes: nodes, links: data.links));
     expect(redo.placed.map((s) => s.session.id), [first.placed.first.session.id]);
   });

@@ -214,11 +214,12 @@ class _NodePanel extends ConsumerWidget {
             Icon(kindIcon(node.kind), size: 16, color: hue),
             const SizedBox(width: 6),
             PopupMenuButton<NodeKind>(
-              enabled: !readOnly && !fromCalendar,
+              enabled: !readOnly,
               tooltip: 'Kind',
               onSelected: (k) => save(node.copyWith(kind: k, endAt: k.isPoint ? null : node.endAt), 'Kind'),
               itemBuilder: (_) => [
                 for (final k in NodeKind.values)
+                  if (!fromCalendar || k.canHoldEvent)
                   PopupMenuItem(value: k, height: 34, child: Row(children: [
                     Icon(kindIcon(k), size: 15, color: kindColor(k)),
                     const SizedBox(width: 8),
@@ -227,7 +228,7 @@ class _NodePanel extends ConsumerWidget {
               ],
               child: Row(children: [
                 Text(node.kind.label.toUpperCase(), style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: hue)),
-                if (!readOnly && !fromCalendar) Icon(Icons.expand_more_rounded, size: 16, color: VaColors.muted),
+                if (!readOnly) Icon(Icons.expand_more_rounded, size: 16, color: VaColors.muted),
               ]),
             ),
             const Spacer(),
@@ -265,7 +266,7 @@ class _NodePanel extends ConsumerWidget {
           color: (v) => v == 3 ? VaColors.danger : (v > 0 ? VaColors.warning : null),
           onSelect: readOnly ? null : (v) => save(node.copyWith(priority: v), 'Priority'),
         ),
-        if (node.kind == NodeKind.event) ...[
+        if (node.kind == NodeKind.event || fromCalendar || (node.kind.canHoldEvent && node.isTimed && node.endAt != null)) ...[
           _label('Calendar'),
           _CalendarPicker(node: node, readOnly: readOnly),
         ],
@@ -319,7 +320,7 @@ class _NodePanel extends ConsumerWidget {
           _label('Reminders'),
           NodeReminders(node: node, readOnly: readOnly),
         ],
-        if (!readOnly && !fromCalendar) ...[
+        if (!readOnly && !node.isTimed && node.kind.canHoldEvent) ...[
           const SizedBox(height: 10),
           _AskTucson(node: node),
         ],
@@ -335,7 +336,7 @@ class _NodePanel extends ConsumerWidget {
           readOnly: readOnly,
           onCommit: (v) => save(node.copyWith(notes: v), 'Notes'),
         ),
-        if (!fromCalendar && node.kind != NodeKind.event) _Planning(node: node, readOnly: readOnly, save: save),
+        if (node.kind != NodeKind.event) _Planning(node: node, readOnly: readOnly, save: save),
         if (parents.isNotEmpty || children.isNotEmpty || dependsOn.isNotEmpty || unlocks.isNotEmpty) _label('Relations'),
         if (parents.isNotEmpty) _Relation('Part of', parents, name, onFocusNode),
         if (children.isNotEmpty) _Relation('Breaks down into', children, name, onFocusNode),
@@ -475,8 +476,6 @@ class _Planning extends StatelessWidget {
             onCommit: (v) => saveContext(ctx.copyWith(resources: [for (final r in v.split(',')) if (r.trim().isNotEmpty) r.trim()]), 'Needs'),
           )),
         ],
-        if (node.scheduledEventId != null)
-          _row('Scheduled', Text('in Google Calendar', style: TextStyle(fontSize: 12, color: VaColors.success))),
         if (node.pin != null) _row('Pinned', Text('on the Standing Order', style: TextStyle(fontSize: 12, color: VaColors.accentText))),
       ],
     );
@@ -831,8 +830,8 @@ class _MultiPanel extends ConsumerWidget {
 }
 
 /// "From Google Calendar", with a link to the event.
-/// Which calendar an Event is in: picking one puts it there (made, moved, or
-/// for None, deleted from Google Calendar and kept as a plan-only event).
+/// Which calendar an Event, Task or Session is in: picking one puts it there (made, moved, or
+/// for None, deleted from Google Calendar and kept as plan only).
 class _CalendarPicker extends ConsumerWidget {
   const _CalendarPicker({required this.node, required this.readOnly});
   final PlanNode node;
@@ -893,9 +892,8 @@ class _CalendarBadge extends StatelessWidget {
   }
 }
 
-/// Hands a node to TUCSON: a calendar proposal for a timed node (you approve
-/// it in the Console, as for any calendar change), or a slot search for an
-/// untimed one. The committed event comes back as a linked Event node.
+/// Hands a node without a time to TUCSON, to find it a slot. The node itself
+/// takes the time and the Google Calendar event.
 class _AskTucson extends ConsumerStatefulWidget {
   const _AskTucson({required this.node});
   final PlanNode node;
@@ -908,15 +906,11 @@ class _AskTucsonState extends ConsumerState<_AskTucson> {
   bool _busy = false;
 
   static String requestFor(PlanNode n) {
-    final when = n.startAt != null
-        ? 'When: ${formatSpan(n.startAt!, n.endAt)} (Asia/Singapore).'
-        : 'When: find a slot that fits the LETR factors'
-            '${n.dueAt != null ? ', before it is due ${formatDateTime(n.dueAt!)}' : ''}.';
-    return 'Propose a Google Calendar block for this plan node, and wait for my approval before committing.\n'
+    return 'Find a slot for this plan node and propose it.\n'
         'Node: ${n.id} — ${n.kind.label.toLowerCase()} "${n.title}".\n'
-        '$when\n'
+        'When: a slot that fits the LETR factors${n.dueAt != null ? ', before it is due ${formatDateTime(n.dueAt!)}' : ''}.\n'
         'Read its context with plan_overview. In calendar_propose, set '
-        'extendedProperties.private.tucsonNode to "${n.id}" so the plan links the event to it.';
+        'extendedProperties.private.tucsonNode to "${n.id}": the node carries the event itself.';
   }
 
   Future<void> _send() async {
@@ -948,13 +942,12 @@ class _AskTucsonState extends ConsumerState<_AskTucson> {
 
   @override
   Widget build(BuildContext context) {
-    final timed = widget.node.isTimed;
     return Align(
       alignment: Alignment.centerLeft,
       child: OutlinedButton.icon(
         onPressed: _busy ? null : _send,
-        icon: Icon(timed ? Icons.event_available_rounded : Icons.auto_awesome_rounded, size: 16),
-        label: Text(timed ? 'Propose to Calendar' : 'Schedule with TUCSON'),
+        icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+        label: const Text('Schedule with TUCSON'),
       ),
     );
   }

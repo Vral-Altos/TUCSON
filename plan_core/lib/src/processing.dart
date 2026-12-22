@@ -73,6 +73,39 @@ abstract class ProcessingSuggestion with _$ProcessingSuggestion {
       : null;
 }
 
+/// Something he settled for good (`tucson_plan_answers`): an Event that
+/// really is one, two objects that are not the same. TUCSON never asks again.
+@freezed
+abstract class PlanAnswer with _$PlanAnswer {
+  const PlanAnswer._();
+
+  const factory PlanAnswer({
+    required String key,
+
+    /// In words ("It really is an event").
+    required String answer,
+    @Default('operator') String by,
+    DateTime? at,
+  }) = _PlanAnswer;
+
+  /// [a] and [b] are different things.
+  static String differentKey(String a, String b) => a.compareTo(b) < 0 ? 'different:$a|$b' : 'different:$b|$a';
+
+  /// The document's id for [key].
+  static String idOf(String key) => key.replaceAll('/', '_');
+
+  String get id => idOf(key);
+
+  Map<String, Object?> toFields() => {'key': key, 'answer': answer, 'by': by, 'at': at};
+
+  static PlanAnswer fromFields(Map<String, Object?> f) => PlanAnswer(
+    key: '${f['key'] ?? ''}',
+    answer: '${f['answer'] ?? ''}',
+    by: f['by'] is String ? f['by'] as String : 'operator',
+    at: f['at'] is DateTime ? f['at'] as DateTime : null,
+  );
+}
+
 /// One node on the Processing list (`tucson_plan_processing`, the document id
 /// is the node's id): objects to break down further, to schedule, or to
 /// decide about.

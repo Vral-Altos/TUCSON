@@ -186,7 +186,7 @@ class _Preview extends StatelessWidget {
       end = kind.isPoint ? null : (q.duration != null ? start.add(q.duration!) : w.fixedTime!.$2);
     }
     final small = TextStyle(fontSize: 12, color: VaColors.muted);
-    final cal = kind == NodeKind.event ? w.calendarChip?.call(q.calendar) : null;
+    final cal = kind == NodeKind.event || (kind.canHoldEvent && start != null && end != null) ? w.calendarChip?.call(q.calendar) : null;
     final chips = <Widget>[
       _chip(Icon(kindIcon(kind), size: 12, color: kindColor(kind)), kind.label, kindColor(kind)),
       if (start != null) _chip(Icon(Icons.schedule_rounded, size: 12, color: VaColors.muted), formatSpan(start, end), null),

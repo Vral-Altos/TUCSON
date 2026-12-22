@@ -532,14 +532,15 @@ with sync_playwright() as pw:
     page.keyboard.press('Meta+0')
     settle(page, 900)
 
-    # ── A calendar event: its colour; dragging it writes Google Calendar ─
+    # ── A Session that holds its own Google event: its colour; dragging it
+    #    writes Google Calendar, and it stays a Session ──────────────────────
     CAL_WRITES.clear()
     ev_start = slot + dt.timedelta(hours=6)
     CAL['e2e1'] = {'id': 'e2e1', 'status': 'confirmed', 'summary': 'Standup (calendar)',
                    'start': {'dateTime': ev_start.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'timeZone': 'Asia/Singapore'},
                    'end': {'dateTime': (ev_start + dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'timeZone': 'Asia/Singapore'}}
     put('tucson_plan_nodes/gcal_e2e_1', {
-        'kind': 'event', 'title': 'Standup (calendar)', 'notes': '', 'status': 'planned', 'priority': 0,
+        'kind': 'session', 'title': 'Standup (calendar)', 'notes': '', 'status': 'planned', 'priority': 0,
         'startAt': ev_start, 'endAt': ev_start + dt.timedelta(hours=1), 'dueAt': None,
         'source': 'calendar', 'calendarId': 'primary', 'eventId': 'e2e1', 'link': 'https://calendar.google.com/',
         'color': '#16a765', 'createdAt': now, 'updatedAt': now,
@@ -565,8 +566,8 @@ with sync_playwright() as pw:
     moved = ev_start + dt.timedelta(hours=1)
     cal_start = CAL['e2e1']['start']['dateTime']
     check(CAL_WRITES == ['PATCH e2e1'] and cal_start == moved.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
-          and ev['startAt'] == moved and ev['endAt'] == moved + dt.timedelta(hours=1),
-          f'dragging a calendar event moves it in Google Calendar and in the plan (writes {CAL_WRITES}, {cal_start})')
+          and ev['kind'] == 'session' and ev['startAt'] == moved and ev['endAt'] == moved + dt.timedelta(hours=1),
+          f'dragging a scheduled Session moves it in Google Calendar and in the plan (writes {CAL_WRITES}, {cal_start})')
     page.keyboard.press('Meta+z')
     settle(page, 900)
     check(CAL_WRITES == ['PATCH e2e1', 'PATCH e2e1'] and docs('tucson_plan_nodes')['gcal_e2e_1']['startAt'] == ev_start,

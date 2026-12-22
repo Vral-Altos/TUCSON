@@ -25,6 +25,7 @@ Future<void> rollout(FakeFirebaseFirestore db, String id, String name, List<Stri
 
 NodeCard card(WidgetTester tester, String id) => tester.widget<NodeCard>(find.byKey(ValueKey(id)));
 
+// A drag right after a tap grabs elsewhere: at the same spot it is a double-click.
 void main() {
   setUp(() {
     Prefs.set('rollouts', 'false');
@@ -133,7 +134,7 @@ void main() {
     expect((await x())['rollouts'], ['rain']);
     expect(((await x())['eventId'], (await x())['calendarId']), (null, 'primary'));
     // A drag moves it, in the plan only.
-    final g = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('x'))), kind: PointerDeviceKind.mouse);
+    final g = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('x'))) + const Offset(12, 0), kind: PointerDeviceKind.mouse);
     for (var i = 0; i < 4; i++) {
       await g.moveBy(const Offset(15, 0));
       await tester.pump();

@@ -65,6 +65,12 @@ Future<void> unmount(WidgetTester tester) async {
 }
 
 void main() {
+  // Panels a test left open would cover the next one's cards.
+  setUp(() {
+    for (final panel in const ['uso', 'processing', 'rollouts', 'contexts']) {
+      Prefs.set(panel, 'false');
+    }
+  });
   testWidgets('a new plan gets a Flow and a Timescale canvas and shows how to start', (tester) async {
     final db = await pumpWorkspace(tester);
     final canvases = await docs(db, PlanCollections.canvases);

@@ -37,16 +37,18 @@ in `state/profile.md`). This repo holds:
   objectives and context for tasks as one change).
 - **Session scheduler** (`server/lib/src/sessions.dart`): `schedule_sessions`
   fits unscheduled Sessions, in Standing Order priority with dependencies
-  first, into free time in their context blocks on off-shift days (shift
-  days: "Shift…" events in the configured calendar), around events with a
+  first, into free time in their contexts, around events with a
   buffer, as one calendar proposal; `commit: true` commits it, and each
-  Session then holds its own times and Google event. Placed Sessions are kept, so it is idempotent. The
-  blocks are data in `tucson_preferences/context_blocks`
-  (`tucson_context_blocks`, `tucson_set_context_blocks`, or
-  `tucson_mcp set-context-blocks FILE`). The runner's sweep runs
+  Session then holds its own times and Google event. Placed Sessions are kept, so it is idempotent. The runner's sweep runs
   `tucson_mcp schedule-sessions --daily` (once a day from 06:30 SGT, under
   the operator's confirmed standing preference; without it, proposes only;
   last run in `tucson_plan_sync/sessions`).
+- **Contexts** (`plan_core` `ContextResolver`, `tucson_contexts`;
+  `context_list`, `context_save`, `context_delete`, `context_settings`): LETR
+  properties over time, from fixed hours, events, other contexts or by hand;
+  the scheduler, the digest and the app's timescale read the same answer.
+  `tucson_mcp seed-contexts` made the first ones from the old context blocks
+  and the doctrine.
 - **One object, one node**: a scheduled Task or Session holds its own Google
   event (`calendarId`/`eventId`), as an Event does; there is no second node.
 - **Calendar mirror**: Google Calendar → the node that holds the event, else a

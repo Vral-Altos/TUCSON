@@ -167,6 +167,18 @@ final focusedRolloutProvider = Provider<Rollout?>((ref) => ref.watch(planProvide
 /// The Rollouts panel (W): open or not, kept in this browser.
 final rolloutsOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('rollouts', false));
 
+/// The Contexts panel (E): open or not, kept in this browser.
+final contextsOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('contexts', false));
+
+/// The context being edited, as the form has it: the timescale shows it.
+final contextPreviewProvider = NotifierProvider<ContextPreviewNotifier, LetrContext?>(ContextPreviewNotifier.new);
+
+class ContextPreviewNotifier extends Notifier<LetrContext?> {
+  @override
+  LetrContext? build() => null;
+  void set(LetrContext? c) => state = c;
+}
+
 /// Edits against the plan as it is when read (`ref.read(editsProvider)`).
 final editsProvider = Provider<PlanEdits>((ref) {
   final repo = ref.watch(repositoryProvider);

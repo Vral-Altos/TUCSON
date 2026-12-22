@@ -146,6 +146,11 @@ class _PlanFeed {
   Map<String, ProcessingItem>? _processing;
   Map<String, PlanAnswer>? _answers;
   Map<String, Rollout>? _rollouts;
+
+  /// Contexts, and the document `settings` among them.
+  Map<String, Map<String, Object?>>? _contextDocs;
+  Map<String, LetrContext> _contexts = const {};
+  ContextSettings _contextSettings = const ContextSettings();
   late DateTime _from, _to;
   Timer? _settle;
   bool _ready = false, _queued = false, _stopped = false, _fromCache = true, _oldWrites = false;
@@ -164,6 +169,11 @@ class _PlanFeed {
     _watch(PlanCollections.processing, ProcessingItem.fromFields, () => _processing, (m) => _processing = m, optional: true);
     _watch(PlanCollections.answers, (_, f) => PlanAnswer.fromFields(f), () => _answers, (m) => _answers = m, optional: true);
     _watch(PlanCollections.rollouts, Rollout.fromFields, () => _rollouts, (m) => _rollouts = m, optional: true);
+    _watch(PlanCollections.contexts, (_, f) => f, () => _contextDocs, (m) {
+      _contextDocs = m;
+      _contexts = {for (final e in m.entries) if (e.key != ContextSettings.docId) e.key: LetrContext.fromFields(e.key, e.value)};
+      _contextSettings = ContextSettings.fromFields(m[ContextSettings.docId] ?? const {});
+    }, optional: true);
   }
 
   Future<void> stop() async {
@@ -285,7 +295,7 @@ class _PlanFeed {
       _fetchReferenced();
       out.add((
         PlanData(nodes: _nodes, links: _links, canvases: _canvases, placements: _placements, processing: _processing ?? const {},
-            answers: _answers ?? const {}, rollouts: _rollouts ?? const {}),
+            answers: _answers ?? const {}, rollouts: _rollouts ?? const {}, contexts: _contexts, contextSettings: _contextSettings),
         SyncState(pendingWrites: repo._writing > 0 || _oldWrites, fromCache: _fromCache),
       ));
     });

@@ -26,7 +26,7 @@ class PlanStore {
       String.fromCharCodes(List.generate(20, (_) => _alphabet.codeUnitAt(_random.nextInt(_alphabet.length))));
 
   Future<PlanData> load() async {
-    final (nodes, links, canvases, placements, processing, answers, rollouts) = await (
+    final (nodes, links, canvases, placements, processing, answers, rollouts, contexts) = await (
       db.list(PlanCollections.nodes, max: 5000),
       db.list(PlanCollections.links, max: 10000),
       db.list(PlanCollections.canvases, max: 200),
@@ -34,6 +34,7 @@ class PlanStore {
       db.list(PlanCollections.processing, max: 5000),
       db.list(PlanCollections.answers, max: 5000),
       db.list(PlanCollections.rollouts, max: 500),
+      db.list(PlanCollections.contexts, max: 500),
     ).wait;
     final data = PlanData(
       nodes: {for (final d in nodes) d.id: PlanNode.fromFields(d.id, d.data)},
@@ -43,9 +44,11 @@ class PlanStore {
       processing: {for (final d in processing) d.id: ProcessingItem.fromFields(d.id, d.data)},
       answers: {for (final d in answers) if (PlanAnswer.fromFields(d.data) case final a) a.key: a},
       rollouts: {for (final d in rollouts) d.id: Rollout.fromFields(d.id, d.data)},
+      contexts: {for (final d in contexts) if (d.id != ContextSettings.docId) d.id: LetrContext.fromFields(d.id, d.data)},
+      contextSettings: ContextSettings.fromFields(contexts.where((d) => d.id == ContextSettings.docId).firstOrNull?.data ?? const {}),
     );
     _read[data] = {
-      for (final docs in [nodes, links, canvases, placements, processing, answers, rollouts])
+      for (final docs in [nodes, links, canvases, placements, processing, answers, rollouts, contexts])
         for (final d in docs) d.path: d.updateTime,
     };
     return data;
@@ -796,6 +799,109 @@ class PlanStore {
       data = data.after(c);
     }
     return {'changeId': await apply(Change.join('Processing', steps), summary: 'Processing: ${a['answer']} ${_titles(data, ids)}', reason: '${a['reason'] ?? ''}')};
+  }
+
+  // ───────────────────────────── contexts ─────────────────────────────
+
+  static LetrContext _contextOf(PlanData data, String ref) =>
+      data.contexts[ref] ??
+      data.contexts.values.where((c) => c.name.toLowerCase() == ref.trim().toLowerCase()).firstOrNull ??
+      (throw FormatException('No context "$ref"'));
+
+  static Map<String, Object?> _clocks(Map<String, Object?> rule) => {
+    for (final e in rule.entries)
+      e.key: const {'start', 'end', 'startFrom', 'startTo'}.contains(e.key) && e.value is num ? ClockTime.text((e.value! as num).toInt())
+          : e.value is List ? [for (final x in e.value! as List) x is Map ? _clocks(x.cast<String, Object?>()) : x] : e.value,
+  };
+
+  Map<String, Object?> _describe(LetrContext c) => {
+    'id': c.id,
+    ...c.toFields()..remove('createdAt'),
+    'rules': [for (final r in c.rules) {..._clocks(r.toFields()), 'text': r.text}],
+  };
+
+  /// The contexts, and what they come to between [from] and [to].
+  Future<Map<String, Object?>> contexts({DateTime? from, DateTime? to}) async {
+    final data = await load();
+    final start = from ?? _clock(), end = to ?? start.add(const Duration(days: 2));
+    if (!end.isAfter(start) || end.difference(start) > const Duration(days: 60)) throw const FormatException('from – to: up to 60 days');
+    final s = data.contextSettings, resolver = ContextResolver(data);
+    String local(DateTime t) => t.toUtc().add(s.offset).toIso8601String().substring(0, 16).replaceFirst('T', ' ');
+    return {
+      'contexts': [for (final c in data.contexts.values.toList()..sort((a, b) => b.priority.compareTo(a.priority))) _describe(c)],
+      'settings': {...s.toFields(), 'offDay1Start': ClockTime.text(s.offDay1Start)},
+      'segments': [
+        for (final x in resolver.segments(start, end))
+          {
+            'from': local(x.start), 'to': local(x.end), 'day': resolver.rotaDay(x.start), 'context': ?x.context?.name,
+            if (x.modifiers.isNotEmpty) 'changedBy': [for (final m in x.modifiers) m.name],
+            'energy': ?x.tier, 'location': ?x.location, 'minBlockMinutes': ?x.minBlockMinutes, if (x.interruptible) 'interruptible': true,
+            'why': x.why,
+          },
+      ],
+    };
+  }
+
+  static List<Map<String, Object?>> _maps(Object? v, String what) => [
+    for (final x in v is List ? v : const []) x is Map ? x.cast<String, Object?>() : (throw FormatException('$what: objects')),
+  ];
+
+  /// Adds a context, or changes the one [a] names.
+  Future<Map<String, Object?>> saveContext(Map<String, Object?> a) async {
+    final data = await load();
+    final old = a['context'] == null ? null : _contextOf(data, '${a['context']}');
+    final name = a['name'] is String ? (a['name'] as String).trim() : old?.name ?? '';
+    if (data.contexts.values.any((c) => c.id != old?.id && c.name.toLowerCase() == name.toLowerCase())) throw FormatException('there is a context "$name" already');
+    final clear = {for (final x in a['clear'] is List ? a['clear'] as List : const []) '$x'};
+    if (a['tier'] case final num t when t < 1 || t > 5) throw const FormatException('tier: 1 (peak) … 5 (trough)');
+    if (a['tierDelta'] case final num t when t == 0 || t.abs() > 2) throw const FormatException('tierDelta: -2, -1, 1 or 2 (negative is better)');
+    final fields = {
+      ...?old?.toFields(),
+      for (final k in const ['name', 'color', 'priority', 'location', 'tier', 'tierDelta', 'minBlockMinutes', 'interruptible', 'resources', 'advisory', 'enabled', 'notes'])
+        if (a[k] != null) k: a[k],
+      if (a['rules'] is List) 'rules': _maps(a['rules'], 'rules'),
+    }..removeWhere((k, _) => clear.contains(k) && k != 'name');
+    fields['rules'] = [..._maps(fields['rules'], 'rules'), ..._maps(a['addRules'], 'addRules')];
+    fields['except'] = [..._maps(fields['except'], 'except'), ..._maps(a['addExcept'], 'addExcept')];
+    // By name too: "after": "gym".
+    fields['rules'] = [
+      for (final r in fields['rules'] as List) {...(r as Map).cast<String, Object?>(), if (r['after'] != null) 'after': _contextOf(data, '${r['after']}').id},
+    ];
+    final next = LetrContext.fromFields(old?.id ?? '', fields).copyWith(by: 'tucson', reason: '${a['reason'] ?? ''}');
+    if (next.problem case final p?) throw FormatException(p);
+    if (next.except.length != (fields['except'] as List).length) throw const FormatException('except: {from, to}, ISO 8601');
+    final (change, id) = _edits(data).saveContext(next);
+    final changeId = await apply(change, summary: '${old == null ? 'New context' : 'Context'} "${next.name}"', reason: next.reason);
+    return {'changeId': changeId, 'context': _describe(data.after(change).contexts[id]!)};
+  }
+
+  Future<Map<String, Object?>> deleteContext(String ref, {String reason = ''}) async {
+    final data = await load();
+    final c = _contextOf(data, ref);
+    return {'changeId': await apply(_edits(data).deleteContext(c.id), summary: 'Deleted context "${c.name}"', reason: reason)};
+  }
+
+  Future<Map<String, Object?>> saveContextSettings(Map<String, Object?> a) async {
+    final data = await load();
+    if (a['offDay1Start'] != null && ClockTime.parse(a['offDay1Start']) == null) throw const FormatException('offDay1Start: a time like 11:00');
+    final next = ContextSettings.fromFields({...data.contextSettings.toFields(), for (final e in a.entries) if (e.key != 'reason' && e.value != null) e.key: e.value});
+    return {'changeId': await apply(_edits(data).saveContextSettings(next), summary: 'Context settings', reason: '${a['reason'] ?? ''}'), 'settings': next.toFields()};
+  }
+
+  /// His first contexts, from the scheduler's old context blocks and the
+  /// doctrine. Nothing when there are contexts already.
+  Future<String> seedContexts() async {
+    final data = await load();
+    if (data.contexts.isNotEmpty) return 'There are ${data.contexts.length} contexts already; nothing changed.';
+    final old = await db.get('tucson_preferences/context_blocks');
+    if (old == null) return 'No tucson_preferences/context_blocks to start from.';
+    final now = _clock().toUtc();
+    final seed = ContextSeeds.from(old.data, now: now);
+    final id = await apply(Change('Contexts', [
+      DocWrite(PlanCollections.contexts, ContextSettings.docId, after: seed.settings.toFields()),
+      for (final c in seed.contexts) DocWrite(PlanCollections.contexts, c.id, after: c.toFields()),
+    ]), summary: '${seed.contexts.length} contexts from the doctrine', reason: 'TUCSON v3: contexts replace the context blocks');
+    return 'Made ${seed.contexts.length} contexts (change $id): ${seed.contexts.map((c) => c.name).join(', ')}.';
   }
 
   // ───────────────────────────── history ─────────────────────────────

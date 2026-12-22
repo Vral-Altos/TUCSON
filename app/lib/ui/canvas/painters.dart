@@ -6,6 +6,7 @@ import 'package:plan_core/plan_core.dart';
 
 import '../format.dart';
 import '../theme.dart';
+import 'context_lane.dart';
 import 'layout.dart';
 import 'node_card.dart';
 import 'view.dart';
@@ -140,7 +141,7 @@ class RulerMark {
 /// While something is made, moved or resized, its exact start and end are
 /// written at its edges ([RulerMark]).
 class RulerPainter extends CustomPainter {
-  RulerPainter(this.view, this.now, this.mark, {this.bottomInset = 0}) : super(repaint: Listenable.merge([view, mark]));
+  RulerPainter(this.view, this.now, this.mark, {this.bottomInset = 0, this.contexts}) : _contexts = contexts?.version, super(repaint: Listenable.merge([view, mark]));
   final CanvasView view;
   final DateTime now;
 
@@ -150,12 +151,47 @@ class RulerPainter extends CustomPainter {
   /// Vertical: how much of the bottom is under something (tabs, the phone sheet).
   final double bottomInset;
 
+  /// What the background is filled with: the context of each stretch of time.
+  final ContextLane? contexts;
+  final int? _contexts;
+
   static const height = VaTimeAxis.rulerHeight;
+
+  static const _background = Color(0xEB080F19);
+
+  /// The fill for [s]: its colour, dark enough for the labels over it.
+  static Color contextFill(ContextSegment s) {
+    final c = calendarColor(s.shown.color) ?? VaColors.muted;
+    // A light colour is laid on thinner, so the labels stay legible.
+    return Color.alphaBlend(c.withValues(alpha: (s.context == null ? 0.22 : 0.40) - 0.10 * c.computeLuminance()), const Color(0xFF080F19));
+  }
+
+  /// The timescale's own background, contexts and all; what changes one (a
+  /// coffee) is a line along its outer edge.
+  void _paintBackground(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = _background);
+    final lane = contexts;
+    if (lane == null || view.pxPerHour < ContextLane.minPxPerHour) return;
+    final v = view.vertical;
+    final length = v ? size.height : size.width;
+    final from = view.timeAtScreen(Offset.zero), to = view.timeAtScreen(v ? Offset(0, length) : Offset(length, 0));
+    for (final s in lane.segments(from, to)) {
+      final a = math.max(0.0, view.screenPosOf(s.start)), b = math.min(length, view.screenPosOf(s.end));
+      if (b - a < 0.5) continue;
+      Rect rect(double near, double far) => v ? Rect.fromLTRB(near, a, far, b) : Rect.fromLTRB(a, near, b, far);
+      canvas.drawRect(rect(0, v ? size.width : size.height), Paint()..color = contextFill(s));
+      for (final (i, m) in s.modifiers.indexed) {
+        canvas.drawRect(rect(i * 4.0, i * 4.0 + 3), Paint()..color = calendarColor(m.color) ?? VaColors.muted);
+      }
+    }
+  }
+
 
   @override
   void paint(Canvas canvas, Size size) {
     final scale = view.time;
     final m = mark.value;
+    _paintBackground(canvas, size);
     if (view.vertical) {
       VaTimeAxis.paintGutter(
         canvas,
@@ -165,6 +201,7 @@ class RulerPainter extends CustomPainter {
         from: view.timeAtScreen(Offset.zero),
         to: view.timeAtScreen(Offset(0, size.height)),
         now: now,
+        background: Colors.transparent,
       );
       if (m != null) _paintMarkVertical(canvas, size, m);
       return;
@@ -178,6 +215,7 @@ class RulerPainter extends CustomPainter {
       from: scale.timeAt(view.toWorld(Offset.zero).dx),
       to: scale.timeAt(view.toWorld(Offset(size.width, 0)).dx),
       now: now,
+      background: Colors.transparent,
     );
     if (m != null) _paintMark(canvas, size, m, x);
   }
@@ -255,7 +293,7 @@ class RulerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(RulerPainter old) =>
-      old.now != now || old.mark != mark || old.view != view || old.bottomInset != bottomInset;
+      old.now != now || old.mark != mark || old.view != view || old.bottomInset != bottomInset || old._contexts != _contexts;
 }
 
 /// Connectors. Breakdown: a quiet line. Dependency: an arrow (red when the

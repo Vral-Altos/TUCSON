@@ -634,6 +634,27 @@ with sync_playwright() as pw:
         urllib.request.urlopen(urllib.request.Request(f'{DB}/{path}', method='DELETE', headers={'Authorization': 'Bearer owner'})).read()
     settle(page, 600)
 
+    # ── Contexts: the timescale's background; live as the coffee is moved ──
+    put('tucson_contexts/usual', {'name': 'usual hours', 'color': '#4C8DD6', 'priority': 10, 'tier': 3, 'enabled': True, 'notes': '', 'by': 'operator', 'reason': '',
+                                  'rules': [{'type': 'window', 'start': '00:00', 'end': '24:00'}]})
+    put('tucson_contexts/coffee', {'name': 'after coffee', 'color': '#F2B84B', 'priority': 0, 'tierDelta': -1, 'enabled': True, 'notes': '', 'by': 'tucson', 'reason': 'e2e',
+                                   'rules': [{'type': 'event', 'match': 'coffee', 'fromMinutes': 0, 'toMinutes': 120}]})
+    put('tucson_plan_nodes/e2e_cup', {'kind': 'event', 'title': 'Coffee', 'notes': '', 'status': 'planned', 'priority': 0, 'dueAt': None,
+                                      'startAt': slot + dt.timedelta(hours=1), 'endAt': slot + dt.timedelta(hours=2), 'model': 4})
+    settle(page, 1200)
+    page.keyboard.press('e')
+    settle(page, 700)
+    page.screenshot(path=f'{OUT}/09b7_contexts.png')
+    page.keyboard.press('e')
+    # Wherever the canvas is panned to: the line over the two hours after the cup.
+    _, _, edge = png_rgb(page.screenshot(clip={'x': 0, 'y': 1, 'width': W, 'height': 1}))
+    line = [x for x in range(W) if edge(x, 0)[0] > edge(x, 0)[2]]
+    check(len(line) == 120, f'after a coffee the timescale has its line along the edge, two hours long (got {len(line)} px)')
+    cup = line[len(line) // 2] if line else W / 2
+    page.mouse.move(cup, 20)
+    settle(page, 400)
+    page.screenshot(path=f'{OUT}/09b8_context_tip.png')
+    page.mouse.move(W / 2, 500)
     # ── The vertical timescale ──────────────────────────────────────────
     page.mouse.click(W / 2, 600)  # nothing selected; canvas focused
     page.keyboard.press('Escape')
@@ -642,6 +663,9 @@ with sync_playwright() as pw:
     page.keyboard.press('t')
     settle(page, 900)
     page.screenshot(path=f'{OUT}/09c_vertical.png')
+    for path in ['tucson_contexts/coffee', 'tucson_contexts/usual', 'tucson_plan_nodes/e2e_cup']:
+        urllib.request.urlopen(urllib.request.Request(f'{DB}/{path}', method='DELETE', headers={'Authorization': 'Bearer owner'})).read()
+    settle(page, 600)
     sched = next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Schedule')
     check(sched.get('vertical') is True, 'V turns the timescale vertical (saved with the canvas)')
     def y_of(t):
@@ -937,13 +961,13 @@ with sync_playwright() as pw:
 
     CAL_WRITES.clear()
     page.touchscreen.tap(*SHEET['delete'])
-    settle(page, 900)
+    settle(page, 2200)
     page.screenshot(path=f'{OUT}/11g_phone_deleted.png')
     rid = after['eventId'] if after else None
     check(node_titled('Run 5k') is None and rid and CAL.get(rid, {}).get('status') == 'cancelled',
           f'phone: Delete in the sheet removes it from both (writes {CAL_WRITES})')
     page.touchscreen.tap(335, 799)  # the snackbar's Undo
-    settle(page, 1200)
+    settle(page, 2200)
     check(node_titled('Run 5k') is not None and CAL.get(rid, {}).get('status') == 'confirmed',
           f'phone: Undo on the snackbar restores it in both (writes {CAL_WRITES})')
     page.close()

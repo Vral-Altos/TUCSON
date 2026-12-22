@@ -2,6 +2,7 @@ import 'analysis.dart';
 import 'audit.dart';
 import 'cascade.dart';
 import 'changes.dart';
+import 'contexts.dart';
 import 'models.dart';
 import 'processing.dart';
 import 'reconcile.dart';
@@ -338,6 +339,33 @@ class PlanEdits {
       if (data.nodes[id] case final n?) remember(PlanAnswer(key: entry.finding?.answerKey ?? PlanAudit.eventKey(n), answer: 'It really is an event')),
     if (entry.reason == ProcessingReason.wrongLevel) standAlone(entry.nodeIds.toSet()),
     if (entry.item != null && entry.item!.doneAt == null) settle(entry, answer: 'It really is an event'),
+  ]);
+
+  // ── Contexts ──
+
+  DocWrite _context(LetrContext? before, LetrContext? after) => DocWrite(
+    PlanCollections.contexts,
+    (after ?? before)!.id,
+    before: before?.toFields(),
+    after: after?.copyWith(updatedAt: _clock()).toFields(),
+  );
+
+  /// Adds or changes [c] (with an empty id: a new one).
+  (Change, String) saveContext(LetrContext c) {
+    final old = data.contexts[c.id];
+    final next = c.id.isEmpty ? c.copyWith(id: newId(PlanCollections.contexts), createdAt: _clock()) : c;
+    return (Change(old == null ? 'New context' : 'Edit context', [if (old != next) _context(old, next)]), next.id);
+  }
+
+  /// Removes [id]; what followed it no longer does.
+  Change deleteContext(String id) => Change('Delete context', [
+    if (data.contexts[id] case final c?) _context(c, null),
+    for (final c in data.contexts.values)
+      if (c.id != id && c.rules.any((r) => r.after == id)) _context(c, c.copyWith(rules: [for (final r in c.rules) if (r.after != id) r])),
+  ]);
+
+  Change saveContextSettings(ContextSettings s) => Change('Context settings', [
+    DocWrite(PlanCollections.contexts, ContextSettings.docId, before: data.contextSettings.toFields(), after: s.toFields()),
   ]);
 
   // ── Rollouts ──

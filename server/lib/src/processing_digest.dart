@@ -2,8 +2,6 @@ import 'package:plan_core/plan_core.dart';
 import 'package:service_mesh/service_mesh.dart' hide Placement;
 
 import 'plan.dart';
-import 'schedule.dart' show TucsonCollections;
-import 'sessions.dart';
 
 /// TUCSON's questions about the plan, asked when he can answer them: at most
 /// one push a day, at a free moment, grouped. What he settled is never asked
@@ -36,8 +34,7 @@ class ProcessingDigest {
     final store = PlanStore(db, clock: _clock);
     final data = await store.load();
     if (_busy(data, now) case final what?) return 'processing: not now ($what)';
-    final cfg = (await db.get('${TucsonCollections.preferences}/${ContextBlocks.docId}'))?.data;
-    if (cfg != null && SessionPlanner.tierAt(data, ContextBlocks.fromFields(cfg), now) == 1) return 'processing: not now (peak block)';
+    if (ContextResolver(data).at(now)?.tier == 1) return 'processing: not now (peak block)';
 
     final entries = [
       for (final e in PlanProcessing.of(data, now: now))

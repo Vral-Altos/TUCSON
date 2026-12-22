@@ -189,11 +189,12 @@ class StatusBar extends ConsumerWidget {
     required this.onUso,
     required this.onProcessing,
     required this.onRollouts,
+    required this.onContexts,
     this.chatOpen = false,
     this.onSplit,
     this.split = false,
   });
-  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso, onProcessing, onRollouts;
+  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso, onProcessing, onRollouts, onContexts;
   final bool chatOpen;
 
   /// ⌘\: two canvases side by side (or back to one).
@@ -270,6 +271,11 @@ class StatusBar extends ConsumerWidget {
                 child: Icon(Icons.close_rounded, size: 14, color: VaColors.muted),
               ),
           ]),
+        ),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'Contexts: what your time is good for, behind the timescale (E)',
+          child: link(key: const ValueKey('contexts-button'), 'Contexts', VaColors.muted, onContexts),
         ),
         if (onSplit != null) ...[
           const SizedBox(width: 4),
@@ -479,6 +485,7 @@ class HelpSheet extends StatelessWidget {
       ('U', 'Unschedule: off the schedule (and Google Calendar), into Processing'),
       ('Q', 'The selection to Processing; nothing selected: the Processing list'),
       ('W', 'Rollouts: other ways the days could go; one in focus shows alone'),
+      ('E', 'Contexts: what your time is good for, behind the timescale'),
       ('Y · K (link)', 'Take branch · cycle link kind'),
       ('⌘D · ⌫', 'Duplicate · delete'),
       ('Arrows', 'Nudge (timescale: by the snap step)'),

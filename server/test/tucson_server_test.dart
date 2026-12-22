@@ -883,7 +883,7 @@ void main() {
       expect((await db.get('${PlanCollections.nodes}/late'))!.data.containsKey('recurrence'), isFalse);
     });
 
-    test('schedule_sessions: Sessions into their context blocks around the rota, committed and linked; again changes nothing', () async {
+    test('schedule_sessions: Sessions into their contexts around the rota, committed and linked; again changes nothing', () async {
       // Today (Singapore) is a shift; tomorrow is off-shift day 1.
       final sg = DateTime.now().toUtc().add(const Duration(hours: 8));
       String day(int plus) {
@@ -903,17 +903,24 @@ void main() {
       await put(PlanCollections.links, 'dep', const PlanLink(id: 'dep', from: 's1', to: 's2', kind: LinkKind.dependency).toFields());
       await ok('calendar_sync');
 
-      expect((await fails('schedule_sessions'))['error'], contains('No context blocks'));
-      await fails('tucson_set_context_blocks', {'reason': 'x', 'blocks': [{'name': 'peak', 'start': '18:00', 'end': '17:00'}]});
-      await ok('tucson_set_context_blocks', {
+      expect((await fails('schedule_sessions'))['error'], contains('No contexts'));
+      await fails('context_save', {'reason': 'x', 'name': 'peak', 'rules': [{'type': 'window', 'start': '18:00'}]});
+      await fails('context_save', {'reason': 'x', 'name': 'peak', 'tier': 7});
+      await ok('context_save', {
         'reason': 'doctrine §4',
-        'blocks': [{'name': 'peak', 'tier': 1, 'start': '18:00', 'end': '22:30'}],
-        'offDay1Start': '11:00',
-        'bufferMinutes': 10,
-        'areaCalendars': {'project': 'primary'},
+        'name': 'peak', 'tier': 1,
+        'rules': [{'type': 'window', 'days': ['off1', 'off2'], 'start': '18:00', 'end': '22:30'}],
       });
-      expect(((await ok('tucson_context_blocks'))['blocks'] as List).single['name'], 'peak');
-      expect(((await call('tucson_preferences')).content.single as TextContent).text, isNot(contains('peak'))); // not a rule
+      await ok('context_settings', {'reason': 'doctrine §5', 'offDay1Start': '11:00', 'bufferMinutes': 10, 'areaCalendars': {'project': 'primary'}});
+      await fails('context_save', {'reason': 'x', 'name': 'Peak'}); // there is one already
+      // One more, that changes others; what they come to; then gone.
+      await ok('context_save', {'reason': 'he works better after it', 'name': 'after dinner', 'tierDelta': 1, 'rules': [{'type': 'event', 'match': 'dinner', 'toMinutes': 60}]});
+      var seen = await ok('context_list', {'from': '${day(1)}T18:00:00+08:00', 'to': '${day(1)}T23:00:00+08:00'});
+      expect([for (final c in seen['contexts'] as List) (c['name'], c['by'])], unorderedEquals([('peak', 'tucson'), ('after dinner', 'tucson')]));
+      expect([for (final x in seen['segments'] as List) x['energy']], [1, 2, 1]);
+      await ok('context_delete', {'context': 'after dinner', 'reason': 'wrong'});
+      seen = await ok('context_list', {'from': '${day(1)}T18:00:00+08:00', 'to': '${day(1)}T23:00:00+08:00'});
+      expect((seen['segments'] as List).single['context'], 'peak');
 
       // Proposed only: nothing written.
       final proposed = await ok('schedule_sessions', {'days': 5});

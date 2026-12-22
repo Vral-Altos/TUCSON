@@ -16,6 +16,8 @@ import '../actions.dart';
 import '../format.dart';
 import '../phone/phone_edit.dart';
 import '../theme.dart';
+import '../overlays/contexts.dart' show ContextTip;
+import 'context_lane.dart';
 import 'context_menu.dart';
 import 'inline_editor.dart';
 import 'layout.dart';
@@ -184,6 +186,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   double _laidOutWidth = 0;
   Map<String, Placement> _placementOverrides = const {};
   Map<String, PlanNode> _nodeOverrides = const {};
+
+  /// The contexts behind the timescale's labels, and the one pointed at.
+  final contextLane = ContextLane();
+  final contextTip = ValueNotifier<(Offset, ContextSegment)?>(null);
   bool _clearOverridesOnData = false;
   Timer? _overrideTimeout;
   Timer? _saveView;
@@ -370,6 +376,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   void _setOverrides(Map<String, Placement> placements, Map<String, PlanNode> nodes, {bool sizes = false}) {
     _placementOverrides = placements;
     _nodeOverrides = nodes;
+    contextLane.overrides = nodes;
     _relayout(rebuild: sizes);
   }
 
@@ -942,6 +949,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
   void _onDown(PointerDownEvent e) {
     focus.requestFocus();
     _pointer = e.localPosition;
+    contextTip.value = null;
     if (_edit != null) return; // the editor commits as it loses focus
     if (_menu != null) {
       setState(() => _dropMenu());
@@ -1406,8 +1414,18 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     _setOverrides(const {}, const {}, sizes: true);
   }
 
+  /// Shows the context of the timescale under [screen] (none: hides it).
+  /// True when [screen] is on the timescale's labels.
+  bool _pointContext(Offset screen) {
+    final on = isTimescale && (isVertical ? screen.dx < VaTimeAxis.gutterWidth : screen.dy < RulerPainter.height);
+    final s = !on || view.pxPerHour < ContextLane.minPxPerHour ? null : contextLane.at(view.timeAtScreen(screen));
+    contextTip.value = s == null ? null : (screen, s);
+    return on;
+  }
+
   void _updateHover(Offset screen) {
     _pointer = screen;
+    if (_drag == null) _pointContext(screen);
     if (_drag != null) return;
     final world = view.toWorld(screen);
     final hit = layout.value.hit(world);
@@ -1727,8 +1745,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         _overrideTimeout?.cancel();
         _placementOverrides = const {};
         _nodeOverrides = const {};
+        contextLane.overrides = const {};
       }
     }
+    if (isTimescale) contextLane.update(data, preview: ref.watch(contextPreviewProvider), rolloutId: ref.read(focusedRolloutProvider)?.id);
     final l = _computeLayout(data);
     layout.value = l;
     selectedNodes.value = selection.nodes;
@@ -1837,7 +1857,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               top: 0,
               bottom: 0,
               width: VaTimeAxis.gutterWidth,
-              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerMark, bottomInset: widget.phoneEdit?.value != null ? _sheetInset : (widget.readOnly ? 0 : 56)))),
+              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerMark, bottomInset: widget.phoneEdit?.value != null ? _sheetInset : (widget.readOnly ? 0 : 56), contexts: contextLane))),
             )
           else if (isTimescale)
             Positioned(
@@ -1845,8 +1865,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               right: 0,
               top: 0,
               height: RulerPainter.height,
-              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerMark))),
+              child: IgnorePointer(child: CustomPaint(painter: RulerPainter(view, now, rulerMark, contexts: contextLane))),
             ),
+          if (isTimescale) ContextTip(tip: contextTip, vertical: isVertical, size: view.size),
           if (data.nodes.isEmpty && !widget.readOnly) const _EmptyHint(),
         ],
       );
@@ -1864,6 +1885,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
               cursor: _cursor,
               onHover: (e) => _updateHover(e.localPosition),
               onExit: (_) {
+                contextTip.value = null;
                 if (interaction.value.hovered != null) interaction.value = const InteractionState();
               },
               child: Listener(
@@ -2178,7 +2200,10 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       a.hour == 0 && a.minute == 0 && b.hour == 0 && b.minute == 0 && b.difference(a).inHours >= 24;
 
   Widget _readOnlyGestures(Widget child) => Listener(
-    onPointerDown: (e) => _downAt = e.localPosition,
+    onPointerDown: (e) {
+      _downAt = e.localPosition;
+      contextTip.value = null;
+    },
     child: _readOnlyDetector(child),
   );
 
@@ -2220,6 +2245,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     },
     onTapUp: (d) {
       if (_phoneHandleAt(d.localPosition) != null) return; // on a handle: nothing
+      if (_pointContext(d.localPosition) && contextTip.value != null) return; // the timescale: its context
       final hit = layout.value.hit(view.toWorld(d.localPosition), slop: 8);
       if (hit != null) {
         ref.read(selectionProvider.notifier).nodes({hit.id});

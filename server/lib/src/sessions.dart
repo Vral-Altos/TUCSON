@@ -5,128 +5,12 @@ import 'calendar_api.dart';
 import 'plan.dart';
 import 'schedule.dart';
 
-/// The operator's context blocks (doctrine §4–5, kept as data in
-/// `tucson_preferences/context_blocks`): when each kind of work can happen,
-/// on which rota days, and where Sessions go.
-class ContextBlocks {
-  const ContextBlocks({
-    required this.blocks,
-    this.utcOffsetMinutes = 480,
-    this.shiftTitlePrefix = 'Shift',
-    this.shiftCalendarId,
-    this.offDay1StartMinutes = 0,
-    this.bufferMinutes = 0,
-    this.areaCalendars = const {},
-    this.defaultCalendar = 'primary',
-  });
-
-  static const docId = 'context_blocks';
-  static const dayTypes = {'shift', 'off1', 'off2'};
-
-  final List<ContextBlock> blocks;
-
-  /// The operator's time zone as a fixed offset (Singapore: +08:00, no DST).
-  final int utcOffsetMinutes;
-
-  /// A day with an event whose title starts with this (in [shiftCalendarId],
-  /// when given) is a shift day; the next is off-shift day 1, then day 2.
-  final String shiftTitlePrefix;
-  final String? shiftCalendarId;
-
-  /// Off-shift day 1 starts late (he is home ~10:30–11:00).
-  final int offDay1StartMinutes;
-
-  /// Kept free around every event.
-  final int bufferMinutes;
-
-  /// Area (`project`, `admin`, …) → the calendar its Sessions go in.
-  final Map<String, String> areaCalendars;
-  final String defaultCalendar;
-
-  Duration get offset => Duration(minutes: utcOffsetMinutes);
-
-  static int _hm(Object? v, String what) {
-    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch('${v ?? ''}');
-    final h = int.tryParse(m?[1] ?? ''), min = int.tryParse(m?[2] ?? '');
-    if (h == null || min == null || h > 24 || min > 59 || h * 60 + min > 1440) throw FormatException('$what: a time like 18:00');
-    return h * 60 + min;
-  }
-
-  static String hm(int minutes) => '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
-
-  /// Parses and checks the stored (or proposed) definitions.
-  static ContextBlocks fromFields(Map<String, Object?> f) {
-    final raw = f['blocks'];
-    if (raw is! List || raw.isEmpty) throw const FormatException('blocks: at least one block');
-    final blocks = <ContextBlock>[];
-    for (final (i, b) in raw.indexed) {
-      if (b is! Map) throw FormatException('blocks[$i]: an object');
-      final name = '${b['name'] ?? ''}'.trim();
-      if (name.isEmpty) throw FormatException('blocks[$i]: a name');
-      final start = _hm(b['start'], 'blocks[$i].start'), end = _hm(b['end'], 'blocks[$i].end');
-      if (end <= start) throw FormatException('blocks[$i] ($name): end after start');
-      final days = [for (final d in (b['days'] is List ? b['days'] as List : const ['off1', 'off2'])) '$d'];
-      if (days.isEmpty || days.any((d) => !dayTypes.contains(d))) throw FormatException('blocks[$i] ($name).days: shift | off1 | off2');
-      final tier = b['tier'];
-      if (tier != null && (tier is! num || tier < 1 || tier > 5)) throw FormatException('blocks[$i] ($name).tier: 1-5');
-      blocks.add(ContextBlock(name: name, tier: (tier as num?)?.toInt(), start: start, end: end, days: days.toSet(), note: b['note'] as String?));
-    }
-    final areas = f['areaCalendars'];
-    return ContextBlocks(
-      blocks: blocks,
-      utcOffsetMinutes: (f['utcOffsetMinutes'] as num?)?.toInt() ?? 480,
-      shiftTitlePrefix: (f['shiftTitlePrefix'] as String?) ?? 'Shift',
-      shiftCalendarId: f['shiftCalendarId'] as String?,
-      offDay1StartMinutes: f['offDay1Start'] == null ? 0 : _hm(f['offDay1Start'], 'offDay1Start'),
-      bufferMinutes: (f['bufferMinutes'] as num?)?.toInt() ?? 0,
-      areaCalendars: areas is Map ? {for (final e in areas.entries) '${e.key}': '${e.value}'} : const {},
-      defaultCalendar: (f['defaultCalendar'] as String?) ?? 'primary',
-    );
-  }
-
-  Map<String, Object?> toFields() => {
-    'blocks': [for (final b in blocks) b.toFields()],
-    'utcOffsetMinutes': utcOffsetMinutes,
-    'shiftTitlePrefix': shiftTitlePrefix,
-    'shiftCalendarId': ?shiftCalendarId,
-    'offDay1Start': hm(offDay1StartMinutes),
-    'bufferMinutes': bufferMinutes,
-    'areaCalendars': areaCalendars,
-    'defaultCalendar': defaultCalendar,
-  };
-
-  /// The calendar a Session in [area] goes in.
-  String calendarFor(String area) => areaCalendars[area] ?? defaultCalendar;
-}
-
-class ContextBlock {
-  const ContextBlock({required this.name, required this.start, required this.end, required this.days, this.tier, this.note});
-  final String name;
-
-  /// Energy tier 1 (peak) … 5 (trough).
-  final int? tier;
-
-  /// Minutes after local midnight.
-  final int start, end;
-  final Set<String> days;
-  final String? note;
-
-  Map<String, Object?> toFields() => {
-    'name': name,
-    'tier': ?tier,
-    'start': ContextBlocks.hm(start),
-    'end': ContextBlocks.hm(end),
-    'days': days.toList()..sort(),
-    'note': ?note,
-  };
-}
-
-/// One Session placed in a block.
+/// One Session placed in a context.
 class SessionSlot {
   const SessionSlot(this.session, this.start, this.end, this.block, this.calendarId, this.area);
   final PlanNode session;
   final DateTime start, end;
-  final ContextBlock block;
+  final LetrContext block;
   final String calendarId, area;
 }
 
@@ -144,7 +28,7 @@ class SessionPlan {
   final Map<String, String> days;
 }
 
-/// Fits unscheduled Sessions into free time in their context blocks, in
+/// Fits unscheduled Sessions into free time in their contexts ([ContextResolver]), in
 /// Standing Order priority: project order, then sequence, dependencies
 /// first (TUCSON vNext part 6). Pure: [plan] reads the plan and returns
 /// slots; [SessionScheduler] proposes and commits them.
@@ -159,42 +43,29 @@ abstract final class SessionPlanner {
     return midnight(s) && midnight(e) && e.difference(s).inHours % 24 == 0;
   }
 
-  static bool _isShift(PlanNode n, ContextBlocks cfg) =>
-      n.isCalendarEvent && n.title.trim().toLowerCase().startsWith(cfg.shiftTitlePrefix.toLowerCase()) &&
-      (cfg.shiftCalendarId == null || n.calendarId == cfg.shiftCalendarId);
-
-  /// Every local day a shift covers.
-  static Iterable<String> _shiftDays(PlanNode n, Duration offset) sync* {
-    final end = (n.endAt ?? n.startAt!.add(const Duration(hours: 24))).toUtc().add(offset);
-    for (var d = n.startAt!.toUtc().add(offset); d.isBefore(end); d = d.add(const Duration(days: 1))) {
-      yield _date(d);
+  /// [s] is time for a Session needing [ctx]: its context by name, else its
+  /// energy tier. Energy that dropped below what the context usually has (an
+  /// early night) does not do; energy that rose does.
+  static bool _suits(ContextSegment s, WorkContext? ctx) {
+    final block = ctx?.block, tier = ctx?.energyTier;
+    if (ctx?.location != null && s.location != null && ctx!.location!.trim().toLowerCase() != s.location!.trim().toLowerCase()) return false;
+    if (s.interruptible && (ctx?.minBlockMinutes ?? 0) > 30) return false;
+    if (block != null) {
+      final own = [?s.context, ...s.also].where((c) => c.name.toLowerCase() == block.trim().toLowerCase() || c.id == block).firstOrNull;
+      return own != null && (s.tier == null || own.tier == null || s.tier! <= own.tier!);
     }
-  }
-
-  static String _dayType(Set<String> shiftDays, DateTime wallDay) {
-    if (shiftDays.contains(_date(wallDay))) return 'shift';
-    return shiftDays.contains(_date(wallDay.subtract(const Duration(days: 1)))) ? 'off1' : 'off2';
-  }
-
-  /// The energy tier of the context block [at] is in (null: none).
-  static int? tierAt(PlanData data, ContextBlocks cfg, DateTime at) {
-    final rollouts = Rollouts(data);
-    final shifts = {
-      for (final n in data.nodes.values)
-        if (n.startAt != null && n.status != NodeStatus.dropped && _isShift(n, cfg) && rollouts.stateOf(n) == RolloutState.on) ..._shiftDays(n, cfg.offset),
-    };
-    final wall = at.toUtc().add(cfg.offset), minutes = wall.hour * 60 + wall.minute, day = _dayType(shifts, wall);
-    return cfg.blocks.where((b) => b.days.contains(day) && b.start <= minutes && minutes < b.end).firstOrNull?.tier;
+    return tier != null && s.tier != null && (s.tier == tier || s.baseTier == tier && s.tier! < tier);
   }
 
   /// A Session with a time is on the calendar already, however it got there.
   static SessionPlan plan(
-    PlanData data,
-    ContextBlocks cfg, {
+    PlanData data, {
     required DateTime now,
     required DateTime from,
     required DateTime to,
   }) {
+    final cfg = data.contextSettings;
+    final contexts = ContextResolver(data);
     final offset = cfg.offset;
     now = now.toUtc();
     final start = (from.isBefore(now) ? now : from).toUtc();
@@ -202,8 +73,6 @@ abstract final class SessionPlanner {
     DateTime wall(DateTime t) => t.toUtc().add(offset);
     DateTime instant(DateTime day, int minutes) => DateTime.utc(day.year, day.month, day.day).add(Duration(minutes: minutes)).subtract(offset);
 
-    // Rota days from the calendar's shift events.
-    final shiftDays = <String>{};
     final busy = <(DateTime, DateTime)>[];
     final buffer = Duration(minutes: cfg.bufferMinutes);
     final rollouts = Rollouts(data);
@@ -212,15 +81,12 @@ abstract final class SessionPlanner {
       if (n.startAt == null || n.status == NodeStatus.dropped || rollouts.stateOf(n) != RolloutState.on) continue;
       // Scheduled work and Events take up time, in Google Calendar or not.
       if (!n.isFromCalendar && (n.endAt == null || !n.kind.canHoldEvent)) continue;
-      if (_isShift(n, cfg)) {
-        shiftDays.addAll(_shiftDays(n, offset));
-        continue;
-      }
+      if (contexts.isShift(n)) continue; // the day's kind, not one block of it
       if (_allDay(n, offset)) continue; // holidays, reminders: not busy
       busy.add((n.startAt!.toUtc().subtract(buffer), (n.endAt ?? n.startAt!.add(const Duration(minutes: 30))).toUtc().add(buffer)));
     }
 
-    String dayType(DateTime wallDay) => _dayType(shiftDays, wallDay);
+    final segments = contexts.segments(start, to, advisory: false);
 
     // Sessions in Standing Order order, each with its list (for sequence).
     final uso = Uso.of(data, now: now, horizon: to.difference(now).isNegative ? Duration.zero : to.difference(now));
@@ -252,7 +118,7 @@ abstract final class SessionPlanner {
     final kept = <String>[];
     final days = <String, String>{};
     for (var d = wall(start); !instant(d, 0).isAfter(to); d = d.add(const Duration(days: 1))) {
-      days[_date(d)] = dayType(d);
+      days[_date(d)] = contexts.rotaDay(d.subtract(offset));
     }
 
     bool free(DateTime s, DateTime e) => !busy.any((b) => s.isBefore(b.$2) && b.$1.isBefore(e));
@@ -273,14 +139,12 @@ abstract final class SessionPlanner {
         continue;
       }
       final ctx = s.context;
-      final blocks = [
-        for (final b in cfg.blocks)
-          if (ctx?.block != null ? b.name == ctx!.block : (ctx?.energyTier != null && b.tier == ctx!.energyTier)) b,
-      ];
-      if (blocks.isEmpty) {
-        unplaced[s.id] = ctx?.block != null
-            ? 'no context block named "${ctx!.block}" (known: ${cfg.blocks.map((b) => b.name).join(', ')})'
-            : 'no context block or energy tier';
+      if (ctx?.block == null && ctx?.energyTier == null) {
+        unplaced[s.id] = 'no context or energy tier';
+        continue;
+      }
+      if (ctx?.block case final name? when !data.contexts.values.any((c) => c.enabled && (c.name.toLowerCase() == name.trim().toLowerCase() || c.id == name))) {
+        unplaced[s.id] = 'no context named "$name" (known: ${data.contexts.values.where((c) => !c.isModifier).map((c) => c.name).join(', ')})';
         continue;
       }
       // After what it (or the task it serves) waits for.
@@ -304,32 +168,32 @@ abstract final class SessionPlanner {
       final need = Duration(minutes: ctx?.minBlockMinutes != null && ctx!.minBlockMinutes! > minutes ? ctx.minBlockMinutes! : minutes);
       final length = Duration(minutes: minutes);
       SessionSlot? slot;
-      for (var d = wall(earliest); slot == null && !instant(d, 0).isAfter(to); d = d.add(const Duration(days: 1))) {
-        final type = dayType(d);
-        final windows = [
-          for (final b in blocks)
-            if (b.days.contains(type)) (b, type == 'off1' && b.start < cfg.offDay1StartMinutes ? cfg.offDay1StartMinutes : b.start),
-        ]..sort((x, y) => x.$2.compareTo(y.$2));
-        for (final (b, from) in windows) {
-          if (from >= b.end) continue;
-          var t = instant(d, from);
-          final close = instant(d, b.end);
-          if (t.isBefore(earliest)) t = earliest;
-          // Step through the window in 5-minute steps from each obstacle.
-          while (!t.add(need).isAfter(close) && !t.add(length).isAfter(to)) {
-            if (free(t, t.add(need))) {
-              slot = SessionSlot(s, t, t.add(length), b, cfg.calendarFor(area), area);
-              break;
-            }
-            final blocking = busy.where((x) => t.isBefore(x.$2) && x.$1.isBefore(t.add(need))).map((x) => x.$2).reduce((a, b) => a.isAfter(b) ? a : b);
-            final m = blocking.minute % 5;
-            t = m == 0 ? blocking : blocking.add(Duration(minutes: 5 - m));
-          }
-          if (slot != null) break;
+      // Stretches that suit it, joined where they follow on.
+      final windows = <(DateTime, DateTime, LetrContext)>[];
+      for (final x in segments) {
+        if (!x.end.isAfter(earliest) || !_suits(x, ctx)) continue;
+        if (windows.isNotEmpty && windows.last.$2 == x.start) {
+          windows.last = (windows.last.$1, x.end, windows.last.$3);
+        } else {
+          windows.add((x.start, x.end, x.shown));
         }
       }
+      for (final (open, close, block) in windows) {
+        var t = open.isBefore(earliest) ? earliest : open;
+        // Step through the window in 5-minute steps from each obstacle.
+        while (!t.add(need).isAfter(close) && !t.add(length).isAfter(to)) {
+          if (free(t, t.add(need))) {
+            slot = SessionSlot(s, t, t.add(length), block, cfg.calendarFor(area), area);
+            break;
+          }
+          final blocking = busy.where((x) => t.isBefore(x.$2) && x.$1.isBefore(t.add(need))).map((x) => x.$2).reduce((a, b) => a.isAfter(b) ? a : b);
+          final m = blocking.minute % 5;
+          t = m == 0 ? blocking : blocking.add(Duration(minutes: 5 - m));
+        }
+        if (slot != null) break;
+      }
       if (slot == null) {
-        unplaced[s.id] = 'no free ${need.inMinutes} min in ${blocks.map((b) => '${b.name} (${ContextBlocks.hm(b.start)}–${ContextBlocks.hm(b.end)})').join(' / ')} before ${_date(wall(to))}';
+        unplaced[s.id] = 'no free ${need.inMinutes} min in ${ctx?.block ?? 'energy ${ctx?.energyTier}'} before ${_date(wall(to))}';
         continue;
       }
       placed.add(slot);
@@ -352,21 +216,8 @@ class SessionScheduler {
   final CalendarApi calendar;
   final DateTime Function() _clock;
 
-  static const _path = '${TucsonCollections.preferences}/${ContextBlocks.docId}';
-
   /// The daily run's last date and outcome.
   static const statusPath = 'tucson_plan_sync/sessions';
-
-  Future<ContextBlocks?> blocks() async {
-    final d = await db.get(_path);
-    return d == null ? null : ContextBlocks.fromFields(d.data);
-  }
-
-  Future<Map<String, Object?>> setBlocks(Map<String, Object?> fields, {String reason = ''}) async {
-    final cfg = ContextBlocks.fromFields(fields); // validates
-    await db.set(_path, {...cfg.toFields(), 'kind': 'contextBlocks', 'reason': reason, 'updatedAt': _clock().toUtc()});
-    return cfg.toFields();
-  }
 
   String _iso(DateTime t, Duration offset) {
     final w = t.toUtc().add(offset);
@@ -380,13 +231,11 @@ class SessionScheduler {
   /// words, Full Permissions or his standing approval) commits them: each
   /// Session then has its time and its Google event.
   Future<Map<String, Object?>> run({required DateTime from, required DateTime to, String? approval, String trigger = ''}) async {
-    final cfg = await blocks();
-    if (cfg == null) {
-      throw ScheduleError('No context blocks defined: set them with tucson_set_context_blocks (doctrine §4–5).');
-    }
     final data = await plan.load();
+    if (data.contexts.isEmpty) throw ScheduleError('No contexts defined: add them with context_save (doctrine §4–5).');
+    final cfg = data.contextSettings;
     final now = _clock().toUtc();
-    final p = SessionPlanner.plan(data, cfg, now: now, from: from, to: to);
+    final p = SessionPlanner.plan(data, now: now, from: from, to: to);
     final out = <String, Object?>{
       'placed': [
         for (final s in p.placed)
@@ -406,7 +255,7 @@ class SessionScheduler {
     if (p.placed.isEmpty) return {...out, 'proposal': null};
     final proposal = await schedule.propose(
       summary: 'Schedule ${p.placed.length} Session${p.placed.length == 1 ? '' : 's'}',
-      reason: 'Standing Order priority (project order, sequence, dependencies) into matching context blocks (doctrine §4–5).',
+      reason: 'Standing Order priority (project order, sequence, dependencies) into matching contexts (doctrine §4–5).',
       trigger: trigger.isEmpty ? null : trigger,
       changes: [
         for (final s in p.placed)
@@ -420,7 +269,7 @@ class SessionScheduler {
               'end': {'dateTime': _iso(s.end, cfg.offset)},
               'extendedProperties': {'private': {'tucsonNode': s.session.id, 'tucsonSession': 'true'}},
             },
-            why: '${s.block.name} block${s.block.tier == null ? '' : ' (tier ${s.block.tier})'}, ${s.area}',
+            why: '${s.block.name}${s.block.tier == null ? '' : ' (tier ${s.block.tier})'}, ${s.area}',
           ),
       ],
     );

@@ -1,3 +1,4 @@
+import 'contexts.dart';
 import 'models.dart';
 import 'processing.dart';
 import 'rollouts.dart';
@@ -170,7 +171,8 @@ const double minCardWidth = 140, maxCardWidth = 720, minCardHeight = 44, maxCard
 extension AppliedChange on PlanData {
   /// The plan with [change] written, as the database would have it.
   PlanData after(Change change) {
-    final n = {...nodes}, l = {...links}, c = {...canvases}, p = {...placements}, i = {...processing}, a = {...answers}, r = {...rollouts};
+    final n = {...nodes}, l = {...links}, c = {...canvases}, p = {...placements}, i = {...processing}, a = {...answers}, r = {...rollouts}, x = {...contexts};
+    var settings = contextSettings;
     void put<T>(Map<String, T> into, DocWrite w, T Function(Map<String, Object?> f) parse, [String Function(T)? key]) {
       if (w.after == null) {
         into.removeWhere((k, v) => (key?.call(v) ?? k) == w.id);
@@ -196,8 +198,12 @@ extension AppliedChange on PlanData {
           put(a, w, PlanAnswer.fromFields, (v) => v.id);
         case PlanCollections.rollouts:
           put(r, w, (f) => Rollout.fromFields(w.id, f));
+        case PlanCollections.contexts when w.id == ContextSettings.docId:
+          settings = ContextSettings.fromFields(w.after ?? const {});
+        case PlanCollections.contexts:
+          put(x, w, (f) => LetrContext.fromFields(w.id, f));
       }
     }
-    return PlanData(nodes: n, links: l, canvases: c, placements: p, processing: i, answers: a, rollouts: r);
+    return PlanData(nodes: n, links: l, canvases: c, placements: p, processing: i, answers: a, rollouts: r, contexts: x, contextSettings: settings);
   }
 }

@@ -60,7 +60,7 @@ void main() {
     await put(const PlanNode(id: 'a', kind: NodeKind.task, title: 'Taxes'));
     await put(PlanNode(id: 's', kind: NodeKind.event, title: 'Shift', source: 'calendar', calendarId: 'c', eventId: 'x', startAt: sgt(4, 7), endAt: sgt(5, 7)));
     expect(await run(), 'processing: not now (Shift)');
-    await db.set('tucson_preferences/context_blocks', {'blocks': [{'name': 'peak', 'tier': 1, 'start': '18:00', 'end': '22:30', 'days': ['off1', 'off2']}]});
+    await db.set('${PlanCollections.contexts}/peak', const LetrContext(id: 'peak', name: 'peak', color: '#F2B84B', tier: 1, rules: [ContextRule(days: ['off1', 'off2'], start: 18 * 60, end: 22 * 60 + 30)]).toFields());
     now = sgt(5, 19);
     expect(await run(), 'processing: not now (peak block)');
     now = sgt(5, 14);

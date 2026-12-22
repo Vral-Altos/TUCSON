@@ -194,6 +194,20 @@ inspector's and phone sheet's *Rollout* row, or `?rain` / `?default` in quick
 entry; while one is focused, into it. A Default event can be left out of one
 (*Except in…*). A Rollout tied to a branch follows its outcome.
 
+**Contexts** (**E**, status bar; the sun icon on a phone): what a stretch of
+time is good for (LETR: place, energy 1–5, uninterrupted time, resources) and
+when that holds (`tucson_contexts`, `plan_core` `ContextResolver`). A context's
+rules are the same hours on some days (weekdays, or the rota: shift, off day 1,
+off day 2), a stretch around events ("20 min to 3 h after coffee"), after
+another context, or one stretch set by hand; each may have conditions ("only if
+no nap earlier that day"). One with an energy level says what the time is; one
+that is "1 better" changes what the others say. Where they overlap the higher
+priority decides. They fill the **timescale's background** (never the
+canvas's); what changes one is a line along its edge. Pointing at the timescale
+(tap on a phone) names the context and why it holds. Dragging the event it
+hangs on moves it live, and so does typing in its form. TUCSON makes and
+changes them too, marked with its reason.
+
 **Resize** by the grips of a hovered or selected node: a card's corners and
 edges set its size on that canvas (8 px steps, ⌘ for free; a taller card
 wraps its title and shows its notes; double-click a grip for the kind's

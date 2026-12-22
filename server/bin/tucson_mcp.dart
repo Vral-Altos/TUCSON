@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:dart_mcp/stdio.dart';
+import 'package:plan_core/plan_core.dart' show ContextSettings, PlanCollections;
 import 'package:service_mesh/service_mesh.dart';
 import 'package:tucson_server/tucson_server.dart';
 
@@ -41,10 +42,9 @@ import 'package:tucson_server/tucson_server.dart';
 ///       preference to schedule Sessions daily; without one it only
 ///       proposes). --daily: once a day, from 06:30 local (the runner's
 ///       sweep calls it every 30 minutes).
-///   tucson_mcp set-context-blocks FILE
-///       Replaces the context blocks with FILE (JSON, as
-///       tucson_set_context_blocks takes; e.g. context_blocks.json).
-///
+///   tucson_mcp seed-contexts
+///       Makes the first contexts (tucson_contexts) from the old context blocks
+///       and the doctrine's energy rules. Once: refuses when there are any.
 ///   tucson_mcp backup DIR
 ///       Every TUCSON collection as JSON files in DIR (before a migration).
 ///
@@ -106,8 +106,8 @@ Future<void> main(List<String> args) async {
       final i = args.indexOf('--days');
       final days = i < 0 || i + 1 >= args.length ? 7 : (int.tryParse(args[i + 1]) ?? 7).clamp(1, 28);
       try {
-        final cfg = await scheduler.blocks();
-        if (cfg == null) _fail('No context blocks defined (tucson_mcp set-context-blocks FILE).');
+        final settings = await db.get('${PlanCollections.contexts}/${ContextSettings.docId}');
+        final cfg = ContextSettings.fromFields(settings?.data ?? const {});
         final now = DateTime.now().toUtc();
         final local = now.add(cfg.offset);
         final today = '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')}';
@@ -163,13 +163,8 @@ Future<void> main(List<String> args) async {
         stderr.writeln('Processing digest failed: $e');
         exit(1);
       }
-    case 'set-context-blocks':
-      if (args.length < 2) _fail('usage: tucson_mcp set-context-blocks FILE');
-      final db = Firestore(rest);
-      final fields = (jsonDecode(await File(args[1]).readAsString()) as Map).cast<String, Object?>();
-      final saved = await SessionScheduler(db, PlanStore(db), Schedule(calendar, db), calendar)
-          .setBlocks(fields, reason: '${fields['reason'] ?? 'set from ${args[1]}'}');
-      stderr.writeln('Context blocks: ${(saved['blocks'] as List).length} saved.');
+    case 'seed-contexts':
+      stdout.writeln(await PlanStore(Firestore(rest)).seedContexts());
       exit(0);
     case 'backup':
       if (args.length < 2) _fail('usage: tucson_mcp backup DIR');
@@ -197,7 +192,7 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, reminders, processing-digest, set-context-blocks, backup (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, reminders, processing-digest, seed-contexts, backup (none = serve).');
   }
 }
 

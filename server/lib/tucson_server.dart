@@ -440,7 +440,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'reason': Schema.string(),
           }, required: ['changeId']): (a) => plan.revert(_str(a, 'changeId'), force: a['force'] == true, reason: '${a['reason'] ?? ''}'),
       _tool('schedule_sessions',
-          'Fits unscheduled Sessions into free time in their context blocks (tucson_context_blocks), in Standing '
+          'Fits unscheduled Sessions into free time in their contexts (context_list: context.block by name, else energyTier), in Standing '
           'Order priority (project order, sequence, dependencies first), on off-shift days only (shift days come '
           'from the calendar), around events with a buffer. Sessions already on the calendar are kept (minimum '
           'disruption; running it again changes nothing). Returns what it placed and why the rest were not, as '
@@ -471,31 +471,50 @@ base class TucsonServer extends MCPServer with ToolsSupport {
               description: 'Replaces the presets.',
             ),
           }): _setReminderSettings,
-      _tool('tucson_context_blocks',
-          "The operator's context blocks (doctrine §4–5 as data): name, energy tier, local window, rota days "
-          '(shift | off1 | off2), the shift marker, the day-1 start, the buffer and which calendar each area\'s '
-          'Sessions go in.',
-          {}, readOnly: true): (_) async => (await sessions.blocks())?.toFields() ?? {'blocks': null, 'note': 'Not defined yet.'},
-      _tool('tucson_set_context_blocks',
-          "Replaces the context blocks (only when the operator defines or changes them). Times are local HH:MM.",
+      _tool('context_list',
+          'The contexts (LETR: location, energy tier 1–5, uninterrupted time, resources) with their rules, the shared settings, and what '
+          'they come to between from and to: each stretch of time with its context, energy, what changed it and why.',
           {
-            'blocks': Schema.list(items: Schema.object(properties: {
-              'name': Schema.string(),
-              'tier': Schema.int(description: '1 (peak) … 5 (trough).'),
-              'start': Schema.string(description: 'HH:MM local.'),
-              'end': Schema.string(description: 'HH:MM local.'),
-              'days': Schema.list(items: Schema.string(), description: 'shift | off1 | off2. Default off1, off2.'),
-              'note': Schema.string(),
-            }, required: ['name', 'start', 'end'])),
-            'shiftTitlePrefix': Schema.string(description: 'Default "Shift".'),
-            'shiftCalendarId': Schema.string(),
-            'offDay1Start': Schema.string(description: 'HH:MM: nothing earlier on off-shift day 1.'),
-            'bufferMinutes': Schema.int(),
-            'areaCalendars': Schema.object(description: 'area → calendar id.'),
-            'defaultCalendar': Schema.string(),
-            'utcOffsetMinutes': Schema.int(description: 'Default 480 (Singapore).'),
-            'reason': Schema.string(),
-          }, required: ['blocks', 'reason']): (a) => sessions.setBlocks(a, reason: '${a['reason'] ?? ''}'),
+            'from': Schema.string(description: 'ISO 8601; default now.'),
+            'to': Schema.string(description: 'Default two days on; at most 60.'),
+          }, readOnly: true): (a) => plan.contexts(from: _isoTime(a, 'from'), to: _isoTime(a, 'to')),
+      _tool('context_save',
+          'Adds a context, or changes the one named in context (only what is given). With a tier it says what the time is; with a '
+          'tierDelta it changes what others say (coffee: -1). Where they overlap, priority decides; tierDeltas add up within ±2. '
+          'Work these out from his calendar and overrides yourself: marked as yours, with your reason; he can edit or revert them.',
+          {
+            'context': Schema.string(description: 'Id or name of the one to change; leave out for a new one.'),
+            'name': Schema.string(),
+            'color': Schema.string(description: '#rrggbb (default by tier).'),
+            'priority': Schema.int(description: 'Higher decides. The usual hours have 10, "on shift" 20.'),
+            'location': Schema.string(),
+            'tier': Schema.int(description: 'Energy 1 (peak) … 5 (trough).'),
+            'tierDelta': Schema.int(description: '-2 … 2; negative is better.'),
+            'minBlockMinutes': Schema.int(description: 'The uninterrupted stretch to count on.'),
+            'interruptible': Schema.bool(description: 'Interruptible work only.'),
+            'resources': Schema.list(items: Schema.string()),
+            'rules': Schema.list(items: _contextRule, description: 'When it holds (replaces its rules).'),
+            'addRules': Schema.list(items: _contextRule, description: 'Added to its rules: a range for one day.'),
+            'addExcept': Schema.list(items: Schema.object(properties: {'from': Schema.string(), 'to': Schema.string()}), description: 'Stretches (ISO 8601) it does not hold for.'),
+            'advisory': Schema.bool(description: 'Shown, but schedule_sessions does not go by it.'),
+            'enabled': Schema.bool(),
+            'notes': Schema.string(),
+            'clear': Schema.list(items: Schema.string(), description: 'Fields to empty: location, tier, tierDelta, minBlockMinutes, interruptible, except …'),
+            'reason': Schema.string(description: 'What it rests on: the pattern you saw, his words.'),
+          }, required: ['reason']): (a) => plan.saveContext(a),
+      _tool('context_delete', 'Deletes a context.', {
+        'context': Schema.string(description: 'Id or name.'),
+        'reason': Schema.string(),
+      }, required: ['context', 'reason']): (a) => plan.deleteContext(_str(a, 'context'), reason: '${a['reason'] ?? ''}'),
+      _tool('context_settings', 'Changes what all contexts and schedule_sessions share (only what is given).', {
+        'shiftTitlePrefix': Schema.string(description: 'What marks a shift day (default "Shift").'),
+        'shiftCalendarId': Schema.string(),
+        'offDay1Start': Schema.string(description: 'HH:MM: the usual hours start no earlier on off-shift day 1.'),
+        'bufferMinutes': Schema.int(description: 'Kept free around events.'),
+        'areaCalendars': Schema.object(description: 'Area → the calendar its Sessions go in.'),
+        'defaultCalendar': Schema.string(),
+        'reason': Schema.string(),
+      }, required: ['reason']): (a) => plan.saveContextSettings(a),
       _tool('calendar_sync',
           'Mirrors the calendars shown in Google Calendar (14 days back, 90 ahead) into the plan now (it also runs '
           'every 30 minutes and after each commit). One object is one node: an event made for a Task or Session '
@@ -584,6 +603,31 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     return {...await _reminderSettings(), 'nodesRestamped': moved};
   }
 
+  static Schema get _contextRule => Schema.object(properties: {
+    'type': Schema.string(description: 'window (hours on days) | event (around events, or after another context) | range (once).'),
+    'days': Schema.list(items: Schema.string(), description: 'shift | off1 | off2, mon … sun; none: every day.'),
+    'start': Schema.string(description: 'window: HH:MM.'),
+    'end': Schema.string(description: 'window: HH:MM (at or before start: the next day).'),
+    'match': Schema.string(description: 'event: words of the titles meant, comma-separated ("coffee, espresso").'),
+    'calendarId': Schema.string(),
+    'after': Schema.string(description: 'event: another context (id or name) instead of match.'),
+    'fromStart': Schema.bool(description: "event: counted from its start (default: its end)."),
+    'fromMinutes': Schema.int(),
+    'toMinutes': Schema.int(),
+    'from': Schema.string(description: 'range: ISO 8601.'),
+    'to': Schema.string(description: 'range: ISO 8601.'),
+    'conditions': Schema.list(description: 'All must hold.', items: Schema.object(properties: {
+      'match': Schema.string(description: 'Events meant: "nap, exercise".'),
+      'sameDay': Schema.bool(description: 'false: one that ended earlier that day. true: one that starts that day between startFrom and startTo.'),
+      'startFrom': Schema.string(description: 'HH:MM.'),
+      'startTo': Schema.string(description: 'HH:MM.'),
+      'not': Schema.bool(description: 'It must not have.'),
+    })),
+  });
+
+  static DateTime? _isoTime(Map<String, Object?> a, String key) =>
+      a[key] == null ? null : DateTime.tryParse('${a[key]}') ?? (throw FormatException('$key is not an ISO 8601 time'));
+
   /// The planning fields (USO and Sessions) any node can carry.
   static Map<String, Schema> get _planningFields => {
     'rollouts': Schema.list(items: Schema.string(), description: 'The Rollouts (ids or names) it is in; none or []: Default, in all of them.'),
@@ -595,7 +639,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     'context': Schema.object(
       description: 'LETR: what it needs.',
       properties: {
-        'block': Schema.string(description: "The operator's context block (from his definitions in tucson_preferences)."),
+        'block': Schema.string(description: 'One of his contexts, by name (context_list).'),
         'location': Schema.string(),
         'energyTier': Schema.int(description: '1 (peak) … 4 (lowest).'),
         'minBlockMinutes': Schema.int(description: 'Shortest uninterrupted stretch it needs.'),
@@ -847,6 +891,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     return [for (final d in docs.take(_int(a, 'limit', 50, 500))) {'id': d.id, ...d.data}];
   }
 
+  /// Where the context blocks were before `tucson_contexts` (kept as a record).
+  static const _oldBlocks = 'context_blocks';
+
   Future<Object?> _setPreference(Map<String, Object?> a) async {
     final status = _str(a, 'status');
     if (!const {'candidate', 'confirmed', 'retired'}.contains(status)) {
@@ -860,7 +907,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     };
     final id = a['id'] as String?;
     if (id == null) return {'id': (await db.add(TucsonCollections.preferences, data)).id};
-    if (id.contains('/') || id == ContextBlocks.docId || await db.get('${TucsonCollections.preferences}/$id') == null) {
+    if (id.contains('/') || id == _oldBlocks || await db.get('${TucsonCollections.preferences}/$id') == null) {
       throw ScheduleError('No preference "$id".');
     }
     await db.set('${TucsonCollections.preferences}/$id', data, mask: data.keys.toList());
@@ -869,7 +916,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
 
   Future<Object?> _preferences(Map<String, Object?> a) async => [
     for (final d in await db.list(TucsonCollections.preferences))
-      if (d.id != ContextBlocks.docId && (a['includeRetired'] == true || d.data['status'] != 'retired')) {'id': d.id, ...d.data},
+      if (d.id != _oldBlocks && (a['includeRetired'] == true || d.data['status'] != 'retired')) {'id': d.id, ...d.data},
   ];
 
   Future<Object?> _scheduleSessions(Map<String, Object?> a) async {

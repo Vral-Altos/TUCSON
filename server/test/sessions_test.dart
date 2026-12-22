@@ -6,7 +6,7 @@ import 'package:tucson_server/tucson_server.dart';
 DateTime sgt(int month, int day, int hour, [int minute = 0]) => DateTime.utc(2026, month, day, hour, minute).subtract(const Duration(hours: 8));
 
 void main() {
-  final cfg = ContextBlocks.fromFields({
+  final cfg = ContextSeeds.from({
     'blocks': [
       {'name': 'peak', 'tier': 1, 'start': '18:00', 'end': '22:30'},
       {'name': 'strong', 'tier': 2, 'start': '11:00', 'end': '13:00'},
@@ -59,11 +59,14 @@ void main() {
       link('A', 'D', LinkKind.dependency),
       link('T', 'E', LinkKind.dependency),
     ];
-    return PlanData(nodes: {for (final x in nodes) x.id: x}, links: {for (final l in links) l.id: l});
+    return PlanData(
+      nodes: {for (final x in nodes) x.id: x}, links: {for (final l in links) l.id: l},
+      contexts: {for (final c in cfg.contexts) c.id: c}, contextSettings: cfg.settings,
+    );
   }
 
   final now = sgt(12, 7, 0);
-  SessionPlan run(PlanData data) => SessionPlanner.plan(data, cfg, now: now, from: now, to: now.add(const Duration(days: 7)));
+  SessionPlan run(PlanData data) => SessionPlanner.plan(data, now: now, from: now, to: now.add(const Duration(days: 7)));
   Map<String, SessionSlot> byId(SessionPlan p) => {for (final s in p.placed) s.session.id: s};
 
   test('rota days come from the shift event: shift, then off-shift day 1 and 2', () {
@@ -110,22 +113,25 @@ void main() {
       nodes[s.session.id] = nodes[s.session.id]!.copyWith(
           startAt: s.start, endAt: s.end, source: NodeSources.calendar, calendarId: s.calendarId, eventId: 'ev$i');
     }
-    final again = run(PlanData(nodes: nodes, links: data.links));
+    final again = run(PlanData(nodes: nodes, links: data.links, contexts: data.contexts, contextSettings: data.contextSettings));
     expect(again.placed, isEmpty);
     expect(again.kept.toSet(), first.placed.map((s) => s.session.id).toSet());
     expect(again.unplaced.keys.toSet(), first.unplaced.keys.toSet());
     // Taken off the schedule: placed again, around the others.
     final off = first.placed.first.session.id;
     nodes[off] = nodes[off]!.copyWith(startAt: null, endAt: null, source: null, eventId: null);
-    final redo = run(PlanData(nodes: nodes, links: data.links));
+    final redo = run(PlanData(nodes: nodes, links: data.links, contexts: data.contexts, contextSettings: data.contextSettings));
     expect(redo.placed.map((s) => s.session.id), [first.placed.first.session.id]);
   });
 
-  test('context blocks are validated', () {
-    expect(() => ContextBlocks.fromFields({'blocks': []}), throwsFormatException);
-    expect(() => ContextBlocks.fromFields({'blocks': [{'name': 'x', 'start': '18:00', 'end': '17:00'}]}), throwsFormatException);
-    expect(() => ContextBlocks.fromFields({'blocks': [{'name': 'x', 'start': '9', 'end': '10:00'}]}), throwsFormatException);
-    expect(() => ContextBlocks.fromFields({'blocks': [{'name': 'x', 'start': '09:00', 'end': '10:00', 'days': ['weekend']}]}), throwsFormatException);
-    expect(ContextBlocks.fromFields(cfg.toFields()).toFields(), cfg.toFields());
+  test('coffee makes the hours after it better: a tier 1 Session may go into a tier 2 block', () {
+    final data = plan();
+    PlanData only(List<PlanNode> more) => PlanData(
+      nodes: {for (final n in [data.nodes['shift'] ?? data.nodes['gcal_shift']!, session('X', tier: 1, est: 60), ...more]) n.id: n},
+      contexts: data.contexts, contextSettings: data.contextSettings,
+    );
+    expect(byId(run(only([])))['X']!.start, sgt(12, 8, 18)); // the evening peak
+    // Coffee at 11:00: the strong block (tier 2) is tier 1 from 11:50.
+    expect(byId(run(only([event('coffee', sgt(12, 8, 11), sgt(12, 8, 11, 30), title: 'Coffee')])))['X']!.start, sgt(12, 8, 11, 50));
   });
 }

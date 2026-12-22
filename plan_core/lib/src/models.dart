@@ -1,5 +1,6 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import 'contexts.dart';
 import 'processing.dart';
 import 'reminders.dart';
 import 'rollouts.dart';
@@ -23,6 +24,9 @@ abstract final class PlanCollections {
 
   /// Possible sequences of events ([Rollout]).
   static const rollouts = 'tucson_plan_rollouts';
+
+  /// Contexts ([LetrContext]; the document `settings`: [ContextSettings]).
+  static const contexts = 'tucson_contexts';
 
   /// TUCSON's own edits, kept for review and revert ([AgentChange]).
   static const changes = 'tucson_plan_changes';
@@ -547,13 +551,16 @@ class PlanData {
     Map<String, ProcessingItem>? processing,
     Map<String, PlanAnswer>? answers,
     Map<String, Rollout>? rollouts,
+    Map<String, LetrContext>? contexts,
+    this.contextSettings = const ContextSettings(),
   }) : nodes = nodes ?? const {},
        links = links ?? const {},
        canvases = canvases ?? const {},
        placements = placements ?? const {},
        processing = processing ?? const {},
        answers = answers ?? const {},
-       rollouts = rollouts ?? const {};
+       rollouts = rollouts ?? const {},
+       contexts = contexts ?? const {};
 
   final Map<String, PlanNode> nodes;
   final Map<String, PlanLink> links;
@@ -570,6 +577,10 @@ class PlanData {
 
   /// Possible sequences of events, by id.
   final Map<String, Rollout> rollouts;
+
+  /// What stretches of time are good for, by id, and what they share.
+  final Map<String, LetrContext> contexts;
+  final ContextSettings contextSettings;
 
   /// The open items, oldest first.
   List<ProcessingItem> openProcessing(DateTime now) =>

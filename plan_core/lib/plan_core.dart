@@ -6,6 +6,8 @@ export 'src/analysis.dart';
 export 'src/audit.dart';
 export 'src/cascade.dart';
 export 'src/changes.dart';
+export 'src/context_seeds.dart';
+export 'src/contexts.dart';
 export 'src/edits.dart';
 export 'src/models.dart';
 export 'src/processing.dart';

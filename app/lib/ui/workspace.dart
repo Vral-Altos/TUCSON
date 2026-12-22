@@ -16,6 +16,7 @@ import 'overlays/floating.dart';
 import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
 import 'overlays/processing.dart';
+import 'overlays/contexts.dart';
 import 'overlays/rollouts.dart';
 import 'overlays/uso.dart';
 import 'notifications.dart';
@@ -172,6 +173,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       ref.read(rolloutsOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
     }
+    if (e.character == 'e' || e.character == 'E') {
+      ref.read(contextsOpenProvider.notifier).toggle();
+      return KeyEventResult.handled;
+    }
     if (e.character == 'i' || e.character == 'I') {
       ref.read(inspectorOpenProvider.notifier).toggle();
       return KeyEventResult.handled;
@@ -202,6 +207,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand('Chat with TUCSON', Icons.forum_outlined, _openChat, shortcut: 'C'),
       PaletteCommand('Standing Order', Icons.format_list_numbered_rounded, () => ref.read(usoOpenProvider.notifier).toggle(), shortcut: 'O'),
       PaletteCommand('Processing list', Icons.inbox_outlined, () => ref.read(processingOpenProvider.notifier).toggle(), shortcut: 'Q'),
+      PaletteCommand('Contexts', Icons.wb_twilight_rounded, () => ref.read(contextsOpenProvider.notifier).toggle(), shortcut: 'E'),
       PaletteCommand('Rollouts', Icons.alt_route_rounded, () => ref.read(rolloutsOpenProvider.notifier).toggle(), shortcut: 'W'),
       PaletteCommand("TUCSON's changes", Icons.auto_awesome_rounded, () => setState(() => _palette = PaletteMode.tucson)),
       PaletteCommand('New node here', Icons.add_rounded, () => _canvas?.quickCreate(), shortcut: 'N'),
@@ -213,7 +219,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand(ref.read(splitProvider) == null ? 'Split view: two canvases' : 'Close the split', Icons.vertical_split_outlined, _toggleSplit, shortcut: '⌘\\'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
-      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'processing', 'rollouts', 'chat', 'inspector', 'palette'])),
+      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'processing', 'rollouts', 'contexts', 'chat', 'inspector', 'palette'])),
       if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
     ];
   }
@@ -279,6 +285,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       final usoOpen = ref.watch(usoOpenProvider);
       final processingOpen = ref.watch(processingOpenProvider);
       final rolloutsOpen = ref.watch(rolloutsOpenProvider);
+      final contextsOpen = ref.watch(contextsOpenProvider);
       // Beside a vertical timescale's hours, not over them.
       final left = canvas.kind == CanvasKind.timescale && canvas.vertical ? VaTimeAxis.gutterWidth + 10 : 12.0;
       const chatWidth = 400.0;
@@ -305,6 +312,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     onUso: () => ref.read(usoOpenProvider.notifier).toggle(),
                     onProcessing: () => ref.read(processingOpenProvider.notifier).toggle(),
                     onRollouts: () => ref.read(rolloutsOpenProvider.notifier).toggle(),
+                    onContexts: () => ref.read(contextsOpenProvider.notifier).toggle(),
                     onSplit: _toggleSplit,
                     split: split != null,
                   ),
@@ -345,6 +353,17 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     child: RolloutsPanel(
                       onFocusNode: _focusNode,
                       onClose: () => ref.read(rolloutsOpenProvider.notifier).set(false),
+                      maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
+                    ),
+                  ),
+                ),
+              if (contextsOpen)
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'contexts',
+                    dock: (w, p) => Offset(left + (usoOpen ? 350 : 0) + (processingOpen ? 390 : 0) + (rolloutsOpen ? 390 : 0), top),
+                    child: ContextsPanel(
+                      onClose: () => ref.read(contextsOpenProvider.notifier).set(false),
                       maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
                     ),
                   ),
@@ -652,6 +671,25 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
     ),
   );
 
+  /// The contexts; the timescale shows them as they are edited.
+  void _contexts(BuildContext context) => showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: VaColors.panel,
+    barrierColor: Colors.transparent,
+    isScrollControlled: true,
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.62),
+    builder: (sheet) => Padding(
+      padding: EdgeInsets.fromLTRB(4, 10, 4, MediaQuery.viewInsetsOf(sheet).bottom),
+      child: ContextsBody(header: (title, action) => Padding(
+        padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+        child: Row(children: [
+          Expanded(child: Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: VaColors.text))),
+          ?action,
+        ]),
+      )),
+    ),
+  );
+
   void _next(BuildContext context) {
     final data = ref.read(planProvider);
     final a = ref.read(analysisProvider);
@@ -752,6 +790,12 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                     tooltip: 'Rollouts',
                     onPressed: () => _rollouts(context),
                     icon: Icon(Icons.alt_route_rounded, size: 20, color: ref.watch(focusedRolloutProvider) == null ? VaColors.muted : VaColors.accentText),
+                  ),
+                  IconButton(
+                    key: const ValueKey('phone-contexts'),
+                    tooltip: 'Contexts',
+                    onPressed: () => _contexts(context),
+                    icon: Icon(Icons.wb_twilight_rounded, size: 20, color: VaColors.muted),
                   ),
                   IconButton(
                     key: const ValueKey('phone-processing'),

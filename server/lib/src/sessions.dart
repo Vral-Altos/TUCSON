@@ -1,8 +1,8 @@
 import 'package:plan_core/plan_core.dart' hide Change;
 import 'package:service_mesh/service_mesh.dart' hide Placement;
 
-import 'calendar_api.dart';
 import 'plan.dart';
+import 'proposals.dart';
 import 'schedule.dart';
 
 /// One Session placed in a context.
@@ -63,6 +63,7 @@ abstract final class SessionPlanner {
     required DateTime now,
     required DateTime from,
     required DateTime to,
+    Set<String> leave = const {},
   }) {
     final cfg = data.contextSettings;
     final contexts = ContextResolver(data);
@@ -127,6 +128,10 @@ abstract final class SessionPlanner {
       // Its time is busy already, and what depends on it comes after it.
       if (s.isTimed || s.scheduledEventId != null) {
         kept.add(s.id);
+        continue;
+      }
+      if (leave.contains(s.id)) {
+        unplaced[s.id] = 'left alone: in an open proposal, or he took it off or turned it down in the last day';
         continue;
       }
       if (s.recurrence != null) {
@@ -205,15 +210,14 @@ abstract final class SessionPlanner {
 }
 
 /// Runs the planner against the live plan and calendar: one proposal with
-/// every placement, committed when approved (or under the operator's
-/// standing approval), then each Session given its time and event.
+/// every placement ([Proposals]: applied at once, or on his canvas), and each
+/// Session then has its time and event.
 class SessionScheduler {
-  SessionScheduler(this.db, this.plan, this.schedule, this.calendar, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  SessionScheduler(this.db, this.plan, this.proposals, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
 
   final Firestore db;
   final PlanStore plan;
-  final Schedule schedule;
-  final CalendarApi calendar;
+  final Proposals proposals;
   final DateTime Function() _clock;
 
   /// The daily run's last date and outcome.
@@ -227,15 +231,15 @@ class SessionScheduler {
     return '${w.year}-${two(w.month)}-${two(w.day)}T${two(w.hour)}:${two(w.minute)}:00$sign${two(o.inHours)}:${two(o.inMinutes % 60)}';
   }
 
-  /// Plans Sessions between [from] and [to]; with [approval] (the operator's
-  /// words, Full Permissions or his standing approval) commits them: each
-  /// Session then has its time and its Google event.
-  Future<Map<String, Object?>> run({required DateTime from, required DateTime to, String? approval, String trigger = ''}) async {
+  /// Schedules Sessions between [from] and [to] ([dryRun]: only says where
+  /// they would go). What he took off the schedule or turned down in the last
+  /// day is left alone.
+  Future<Map<String, Object?>> run({required DateTime from, required DateTime to, bool dryRun = false, String trigger = ''}) async {
     final data = await plan.load();
     if (data.contexts.isEmpty) throw ScheduleError('No contexts defined: add them with context_save (doctrine §4–5).');
     final cfg = data.contextSettings;
     final now = _clock().toUtc();
-    final p = SessionPlanner.plan(data, now: now, from: from, to: to);
+    final p = SessionPlanner.plan(data, now: now, from: from, to: to, leave: await proposals.leaveAlone(data));
     final out = <String, Object?>{
       'placed': [
         for (final s in p.placed)
@@ -252,8 +256,8 @@ class SessionScheduler {
       'kept': p.kept.length,
       'days': p.days,
     };
-    if (p.placed.isEmpty) return {...out, 'proposal': null};
-    final proposal = await schedule.propose(
+    if (p.placed.isEmpty || dryRun) return {...out, 'proposal': null};
+    out['proposal'] = await proposals.submit(
       summary: 'Schedule ${p.placed.length} Session${p.placed.length == 1 ? '' : 's'}',
       reason: 'Standing Order priority (project order, sequence, dependencies) into matching contexts (doctrine §4–5).',
       trigger: trigger.isEmpty ? null : trigger,
@@ -272,25 +276,6 @@ class SessionScheduler {
             why: '${s.block.name}${s.block.tier == null ? '' : ' (tier ${s.block.tier})'}, ${s.area}',
           ),
       ],
-    );
-    out['proposal'] = proposal;
-    if (approval == null) return out;
-    final committed = await schedule.commit(proposal['proposalId'] as String, approval: approval);
-    out['committed'] = committed;
-    final applied = (committed['applied'] as List).cast<Map>();
-    final fresh = await plan.load();
-    final updates = <PlanNode>[
-      for (final (i, s) in p.placed.indexed)
-        if (fresh.nodes[s.session.id] case final n?)
-          n.copyWith(
-            startAt: s.start, endAt: s.end, source: NodeSources.calendar, calendarId: applied[i]['calendarId'] as String?,
-            eventId: applied[i]['eventId'] as String?, updatedAt: now,
-          ),
-    ];
-    out['planChangeId'] = await plan.apply(
-      PlanEdits(fresh, plan.newId, clock: () => now).updateNodes(updates, label: 'Schedule Sessions'),
-      summary: 'Scheduled ${updates.length} Session${updates.length == 1 ? '' : 's'} (calendar version ${committed['versionId']})',
-      reason: 'schedule_sessions',
     );
     return out;
   }

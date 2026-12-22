@@ -18,6 +18,7 @@ import '../phone/phone_edit.dart';
 import '../theme.dart';
 import '../overlays/contexts.dart' show ContextTip;
 import 'context_lane.dart';
+import 'proposal_layer.dart';
 import 'context_menu.dart';
 import 'inline_editor.dart';
 import 'layout.dart';
@@ -469,6 +470,14 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final scale = isTimescale ? 1.0 : math.max(view.scale, 0.8);
     _animateTo(Offset(view.size.width / 2, view.size.height / 2) - b.rect.center * scale, scale);
     ref.read(selectionProvider.notifier).nodes({nodeId});
+  }
+
+  /// Brings [start] to the middle of the timescale.
+  void flyToTime(DateTime start, [DateTime? end]) {
+    if (!isTimescale) return;
+    final mid = end == null ? start : start.add(end.difference(start) ~/ 2);
+    final pos = view.timePos(mid);
+    _animateTo(isVertical ? Offset(0, view.size.height * 0.45 - pos) : Offset(view.size.width / 2 - pos, view.pan.dy), 1);
   }
 
   void goToday() {
@@ -1872,7 +1881,11 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         ],
       );
 
-      if (widget.readOnly) return _readOnlyGestures(canvasLayers);
+      final proposal = isTimescale ? ProposalLayer(view: view, layout: layout, data: data) : null;
+      if (widget.readOnly) {
+        final body = _readOnlyGestures(canvasLayers);
+        return proposal == null ? body : Stack(fit: StackFit.expand, children: [body, proposal]);
+      }
 
       return Focus(
         focusNode: focus,
@@ -1905,6 +1918,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
                 child: canvasLayers,
               ),
             ),
+            ?proposal,
             if (_edit != null) _editorOverlay(_edit!, data),
             if (_menu != null)
               Positioned(

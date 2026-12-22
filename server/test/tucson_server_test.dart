@@ -49,6 +49,10 @@ void main() {
     server.notifyInitialized();
   }
 
+  /// TUCSON's app is on his screen (or was, [ago]).
+  Future<void> looking({Duration ago = Duration.zero}) =>
+      db.set(Proposals.presencePath, {'at': DateTime.now().toUtc().subtract(ago)});
+
   setUp(() async {
     env.clear();
     apis = await FakeApis.start();
@@ -100,7 +104,8 @@ void main() {
       expect(r['error'], contains('not connected'));
     });
 
-    test('propose writes nothing; commit applies all and records a version', () async {
+    test('he is looking: propose writes nothing; commit applies all and records a version', () async {
+      await looking();
       final gym = apis.addEvent('Gym', '2026-11-06T18:00:00+08:00', '2026-11-06T19:30:00+08:00');
       final p = await ok('calendar_propose', {
         'summary': 'Gym to 2000; undercurrents into the peak block',
@@ -127,8 +132,8 @@ void main() {
       expect(event(gym['id'] as String)['start'], {'dateTime': '2026-11-06T20:00:00+08:00'});
       expect(apis.calendars['primary']!.values.where((e) => e['summary'] == 'undercurrents draft'), hasLength(1));
 
-      final again = await fails('calendar_commit', {'proposalId': p['proposalId'], 'approval': 'yes'});
-      expect(again['error'], contains('committed, not pending'));
+      final again = await ok('calendar_commit', {'proposalId': p['proposalId'], 'approval': 'yes'});
+      expect(again, {'versionId': c['versionId'], 'note': contains('already')});
 
       final versions = await ok('calendar_versions');
       final v = (versions['list'] as List).single as Map;
@@ -136,7 +141,8 @@ void main() {
       expect(v['trigger'], 'gym moved to 8pm tonight');
     });
 
-    test('Full Permissions Granted: committed without an approval, recorded as the grant', () async {
+    test('without his words nothing is committed over his canvas, Full Permissions or not', () async {
+      await looking();
       final gym = apis.addEvent('Gym', '2026-11-06T18:00:00+08:00', '2026-11-06T19:30:00+08:00');
       final p = await ok('calendar_propose', {
         'summary': 's', 'reason': 'r',
@@ -145,6 +151,9 @@ void main() {
       expect((await fails('calendar_commit', {'proposalId': p['proposalId']}))['error'], contains('does not have Full Permissions'));
       final turn = await db.add('messages', {'threadId': 'fp', 'status': 'running', 'grant': 'full'});
       env[FullPermissions.variable] = turn.id;
+      expect((await ok('calendar_commit', {'proposalId': p['proposalId']}))['status'], 'waiting');
+      expect(apis.writes, isEmpty);
+      await looking(ago: const Duration(minutes: 5));
       final c = await ok('calendar_commit', {'proposalId': p['proposalId']});
       expect(c['applied'], hasLength(1));
       final version = await db.get('${TucsonCollections.versions}/${c['versionId']}');
@@ -172,6 +181,7 @@ void main() {
     });
 
     test('an operator edit after the proposal blocks the commit (override)', () async {
+      await looking();
       final gym = apis.addEvent('Gym', '2026-11-06T18:00:00+08:00', '2026-11-06T19:30:00+08:00');
       final p = await ok('calendar_propose', {
         'summary': 's', 'reason': 'r',
@@ -185,6 +195,7 @@ void main() {
     });
 
     test('a failure midway reverses what was already applied', () async {
+      await looking();
       final a = apis.addEvent('A', '2026-11-06T09:00:00+08:00', '2026-11-06T10:00:00+08:00');
       final b = apis.addEvent('B', '2026-11-06T11:00:00+08:00', '2026-11-06T12:00:00+08:00');
       final p = await ok('calendar_propose', {
@@ -204,6 +215,7 @@ void main() {
     });
 
     test('rollback restores exactly, is itself a version, and can be undone', () async {
+      await looking();
       final a = apis.addEvent('Deep work', '2026-11-06T18:00:00+08:00', '2026-11-06T20:00:00+08:00');
       final b = apis.addEvent('Errand', '2026-11-06T14:00:00+08:00', '2026-11-06T15:00:00+08:00');
       final originalA = Map.of(event(a['id'] as String));
@@ -258,6 +270,7 @@ void main() {
     });
 
     test('an event put back exactly is not a later edit: undo a move, then the create', () async {
+      await looking();
       final p1 = await ok('calendar_propose', {
         'summary': 's', 'reason': 'r',
         'changes': [{'action': 'create', 'event': {'summary': 'Test',
@@ -923,15 +936,15 @@ void main() {
       expect((seen['segments'] as List).single['context'], 'peak');
 
       // Proposed only: nothing written.
-      final proposed = await ok('schedule_sessions', {'days': 5});
+      final proposed = await ok('schedule_sessions', {'days': 5, 'dryRun': true});
       final placed = proposed['placed'] as List;
       expect([for (final p in placed) (p['sessionId'], p['start'])],
           [('s1', '${day(1)}T19:10:00+08:00'), ('s2', '${day(1)}T20:50:00+08:00')]); // after dinner + 10; s2 after s1
       expect(((proposed['days'] as Map)[day(0)], (proposed['days'] as Map)[day(1)]), ('shift', 'off1'));
       expect(apis.calendars['primary']!.values.where((e) => e['summary'] == 'Draft s1'), isEmpty);
 
-      final done = await ok('schedule_sessions', {'days': 5, 'commit': true, 'approval': 'yes, schedule them'});
-      expect((done['committed'] as Map)['versionId'], isNotNull);
+      final done = await ok('schedule_sessions', {'days': 5});
+      expect((done['proposal'] as Map)['status'], 'applied');
       final made = apis.calendars['primary']!.values.where((e) => '${e['summary']}'.startsWith('Draft')).toList();
       expect(made, hasLength(2));
       expect(made.first['extendedProperties']['private']['tucsonNode'], 's1');
@@ -941,7 +954,7 @@ void main() {
       expect((s1['kind'], s1['eventId'], s1['startAt']), ('session', made.first['id'], DateTime.parse('${day(1)}T19:10:00+08:00').toUtc()));
       expect([for (final d in await db.list(PlanCollections.nodes)) d.data['title']].where((t) => t == 'Draft s1'), hasLength(1));
 
-      final again = await ok('schedule_sessions', {'days': 5, 'commit': true, 'approval': 'yes'});
+      final again = await ok('schedule_sessions', {'days': 5});
       expect(again['placed'], isEmpty);
       expect((again['kept'], again['proposal']), (2, null));
       expect(apis.calendars['primary']!.values.where((e) => '${e['summary']}'.startsWith('Draft')), hasLength(2));

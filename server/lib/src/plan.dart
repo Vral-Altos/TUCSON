@@ -11,11 +11,14 @@ import 'reminder_store.dart';
 /// every edit is one atomic [Change] logged as an [AgentChange] in
 /// `tucson_plan_changes`, so the operator (or TUCSON) can see and revert it.
 class PlanStore {
-  PlanStore(this.db, {DateTime Function()? clock, Random? random})
+  PlanStore(this.db, {DateTime Function()? clock, Random? random, this.dry = false})
     : _clock = clock ?? DateTime.now,
       _random = random ?? Random.secure();
 
   final Firestore db;
+
+  /// Edits are checked, not written (a proposal's).
+  final bool dry;
   final DateTime Function() _clock;
   final Random _random;
 
@@ -75,6 +78,7 @@ class PlanStore {
     if (change.writes.length > 400) {
       throw FormatException('too much in one change (${change.writes.length} writes); split it');
     }
+    if (dry) return null;
     // The next reminder of each node written (DECISIONS.md 11/12/26).
     change = (await ReminderStore(db).settings()).stamp(change, _clock());
     final id = newId();
@@ -920,6 +924,14 @@ class PlanStore {
           'revertedAt': ?_iso(c.revertedAt),
         },
     ];
+  }
+
+  /// What was edited since [changeId] (a revert would undo that too).
+  Future<List<String>> drift(String changeId) async {
+    final doc = await db.get('${PlanCollections.changes}/$changeId');
+    if (doc == null) return const ['its record is gone'];
+    final c = AgentChange.fromFields(changeId, doc.data);
+    return c.driftedPaths({for (final w in c.change.writes) w.path: (await db.get(w.path))?.data});
   }
 
   /// Undoes one of TUCSON's changes exactly. Refuses when the documents were

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
 import '../data/platform/browser.dart';
+import '../data/proposals.dart';
 import '../data/providers.dart';
 import 'app.dart';
 import 'canvas/painters.dart';
@@ -17,6 +18,7 @@ import 'overlays/inspector.dart';
 import 'overlays/palette.dart';
 import 'overlays/processing.dart';
 import 'overlays/contexts.dart';
+import 'overlays/proposals.dart';
 import 'overlays/rollouts.dart';
 import 'overlays/uso.dart';
 import 'notifications.dart';
@@ -94,6 +96,16 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     } else {
       c.place(id);
     }
+  }
+
+  /// Shows a part of a proposal where it would be (on a Timescale).
+  void _showItem(ProposalItem i) {
+    final at = i.start ?? i.wasStart!, end = i.start == null ? i.wasEnd : i.end;
+    if (_canvas?.isTimescale ?? false) return _canvas!.flyToTime(at, end);
+    final timescale = ref.read(planProvider).orderedCanvases.where((c) => c.kind == CanvasKind.timescale).firstOrNull;
+    if (timescale == null) return;
+    ref.read(activeCanvasProvider.notifier).open(timescale.id);
+    WidgetsBinding.instance.addPostFrameCallback((_) => WidgetsBinding.instance.addPostFrameCallback((_) => _canvas?.flyToTime(at, end)));
   }
 
   bool get _canvasHasFocus {
@@ -219,7 +231,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       PaletteCommand(ref.read(splitProvider) == null ? 'Split view: two canvases' : 'Close the split', Icons.vertical_split_outlined, _toggleSplit, shortcut: '⌘\\'),
       PaletteCommand('Show or hide the inspector', Icons.view_sidebar_outlined, () => ref.read(inspectorOpenProvider.notifier).toggle(), shortcut: 'I'),
       PaletteCommand('Keyboard shortcuts', Icons.keyboard_outlined, () => setState(() => _help = true), shortcut: '?'),
-      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'processing', 'rollouts', 'contexts', 'chat', 'inspector', 'palette'])),
+      PaletteCommand('Dock all panels', Icons.dashboard_outlined, () => resetPanels(const ['uso', 'processing', 'rollouts', 'contexts', 'proposal', 'away', 'chat', 'inspector', 'palette'])),
       if (auth != null) PaletteCommand('Sign out', Icons.logout_rounded, auth.signOut),
     ];
   }
@@ -366,6 +378,23 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                       onClose: () => ref.read(contextsOpenProvider.notifier).set(false),
                       maxHeight: (constraints.maxHeight - top - 70).clamp(200, 900),
                     ),
+                  ),
+                ),
+              // What TUCSON wants to change; else what it did meanwhile.
+              if (ref.watch(shownProposalProvider) case final p?)
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'proposal',
+                    dock: (w, p) => Offset(w.width - p.width - (chatOpen ? 12 + chatWidth + 10 : 12), w.height - p.height - 12),
+                    child: ProposalCard(key: ValueKey(p.id), onShow: _showItem),
+                  ),
+                )
+              else if (ref.watch(awayProvider).isNotEmpty)
+                Positioned.fill(
+                  child: FloatingPanel(
+                    id: 'away',
+                    dock: (w, p) => Offset(w.width - p.width - (chatOpen ? 12 + chatWidth + 10 : 12), w.height - p.height - 12),
+                    child: const AwayCard(),
                   ),
                 ),
               if (chatOpen)
@@ -729,6 +758,8 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
     final data = ref.watch(planProvider);
     final canvases = data.orderedCanvases;
     final timescale = canvas.kind == CanvasKind.timescale;
+    final shown = ref.watch(shownProposalProvider);
+    final telling = shown != null || ref.watch(awayProvider).isNotEmpty;
     if (ref.watch(processingLinkProvider)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted || !ref.read(processingLinkProvider)) return;
@@ -816,7 +847,7 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                 ]),
               ),
             ),
-            if (_edit.value == null)
+            if (_edit.value == null && !telling)
               Positioned(
                 right: 12,
                 bottom: 12,
@@ -837,13 +868,23 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
             if (timescale && _edit.value == null)
               Positioned(
                 right: 16,
-                bottom: 52,
+                bottom: telling ? 116 : 52,
                 child: FloatingActionButton(
                   key: const ValueKey('phone-add-event'),
                   tooltip: 'New event',
                   onPressed: () => _add(context),
                   child: const Icon(Icons.add_rounded),
                 ),
+              ),
+            if (_edit.value == null && telling)
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: 8,
+                child: shown == null
+                    ? AwayCard(width: double.infinity, maxHeight: MediaQuery.sizeOf(context).height * 0.4)
+                    : ProposalCard(key: ValueKey(shown.id), compact: true, width: double.infinity, maxHeight: MediaQuery.sizeOf(context).height * 0.5,
+                        onShow: (i) => _canvasKeys[canvas.id]?.currentState?.flyToTime(i.start ?? i.wasStart!, i.start == null ? i.wasEnd : i.end)),
               ),
           ],
         ),

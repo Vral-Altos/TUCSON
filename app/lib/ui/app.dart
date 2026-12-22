@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/firebase.dart';
 import '../data/platform/browser.dart';
+import '../data/proposals.dart';
 import '../data/providers.dart';
 import 'notifications.dart';
 import 'theme.dart';
@@ -61,7 +62,7 @@ class AuthGate extends ConsumerWidget {
             action: TextButton(onPressed: auth.signOut, child: const Text('Sign out')),
           );
         }
-        return const PushPresence(onOpenUrl: openPushLink, child: UpdateNotice(child: Workspace()));
+        return const PushPresence(onOpenUrl: openPushLink, child: UpdateNotice(child: ScreenPresence(child: Workspace())));
       },
     );
   }

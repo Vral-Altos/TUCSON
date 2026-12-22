@@ -37,11 +37,17 @@ import 'package:tucson_server/tucson_server.dart';
 ///       Pushes TUCSON's open questions about the plan, at most once a day and
 ///       only at a free moment (each sweep).
 ///   tucson_mcp schedule-sessions [--daily] [--days N]
-///       Schedules unscheduled Sessions for the next N days (default 7) and
-///       commits under the operator's standing approval (a confirmed
-///       preference to schedule Sessions daily; without one it only
-///       proposes). --daily: once a day, from 06:30 local (the runner's
-///       sweep calls it every 30 minutes).
+///       Schedules unscheduled Sessions for the next N days (default 7).
+///       --daily: once a day, from 06:30 local (the runner's sweep calls it
+///       every 30 minutes).
+///   tucson_mcp proposals
+///       Settles proposals: applies what he allowed and what he left
+///       unanswered when he closed TUCSON, reverts what he asked to (the
+///       runner's /tick, when one is made or answered; each sweep).
+///   tucson_mcp proactive
+///       Starts TUCSON's morning pass, and a turn after calendar changes that
+///       matter (each sweep; at most one and three a day, none when nothing
+///       changed).
 ///   tucson_mcp seed-contexts
 ///       Makes the first contexts (tucson_contexts) from the old context blocks
 ///       and the doctrine's energy rules. Once: refuses when there are any.
@@ -102,7 +108,7 @@ Future<void> main(List<String> args) async {
       }
     case 'schedule-sessions':
       final db = Firestore(rest);
-      final scheduler = SessionScheduler(db, PlanStore(db), Schedule(calendar, db), calendar);
+      final scheduler = SessionScheduler(db, PlanStore(db), _proposals(db, calendar));
       final i = args.indexOf('--days');
       final days = i < 0 || i + 1 >= args.length ? 7 : (int.tryParse(args[i + 1]) ?? 7).clamp(1, 28);
       try {
@@ -119,17 +125,11 @@ Future<void> main(List<String> args) async {
             exit(0);
           }
         }
-        // His standing approval: a confirmed rule to schedule Sessions daily.
-        final standing = [
-          for (final d in await db.list(TucsonCollections.preferences))
-            if (d.data['status'] == 'confirmed' && '${d.data['rule']}'.toLowerCase().contains('schedule unscheduled sessions')) d,
-        ].firstOrNull;
-        final approval = standing == null ? null : 'Standing approval (tucson_preferences/${standing.id}): ${standing.data['rule']}';
-        final r = await scheduler.run(from: now, to: now.add(Duration(days: days)), approval: approval, trigger: 'daily sweep');
-        if (r['committed'] != null) await CalendarMirror(calendar, db).sync();
+        final r = await scheduler.run(from: now, to: now.add(Duration(days: days)), trigger: 'daily sweep');
+        final done = (r['proposal'] as Map?)?['status'];
         await db.set(state, {'lastDailyRun': today, 'lastRunAt': now, 'placed': (r['placed'] as List).length, 'unplaced': (r['unplaced'] as List).length,
-          'committed': r['committed'] != null}, mask: ['lastDailyRun', 'lastRunAt', 'placed', 'unplaced', 'committed']);
-        stderr.writeln('Sessions: ${(r['placed'] as List).length} placed${approval == null ? ' (proposed only: no standing approval)' : ''}, '
+          'committed': done == 'applied'}, mask: ['lastDailyRun', 'lastRunAt', 'placed', 'unplaced', 'committed']);
+        stderr.writeln('Sessions: ${(r['placed'] as List).length} placed${done == 'waiting' ? ' (on his canvas)' : ''}, '
             '${(r['unplaced'] as List).length} not placed, ${r['kept']} kept.');
         exit(0);
       } catch (e) {
@@ -140,18 +140,31 @@ Future<void> main(List<String> args) async {
       // From the runner's /sweep (VA_SWEEP_COMMANDS) and the ticks it asks
       // for (/tick, VA_TICK_COMMANDS).
       final db = Firestore(rest);
-      final env = Platform.environment;
-      final (runner, queue, invoker) = (env['VA_RUNNER_URL'], env['VA_DISPATCH_QUEUE'], env['VA_INVOKER']);
-      final tasks = runner == null || queue == null || invoker == null ? null : CloudTasks(rest: rest, queue: queue, invoker: invoker);
       try {
         stderr.writeln(await Reminders(
           db,
           PushSender(db: db, send: PushSender.fcm(rest)),
-          tick: tasks == null ? null : (at, name) => tasks.schedule(Uri.parse('$runner/tick'), const {}, at: at, name: name),
+          tick: _tick(rest),
         ).run());
         exit(0);
       } catch (e) {
         stderr.writeln('Reminders failed: $e');
+        exit(1);
+      }
+    case 'proposals':
+      try {
+        stderr.writeln(await _proposals(Firestore(rest), calendar).run(tick: _tick(rest)));
+        exit(0);
+      } catch (e) {
+        stderr.writeln('Proposals failed: $e');
+        exit(1);
+      }
+    case 'proactive':
+      try {
+        stderr.writeln(await Proactive(Firestore(rest)).run());
+        exit(0);
+      } catch (e) {
+        stderr.writeln('Proactive pass failed: $e');
         exit(1);
       }
     case 'processing-digest':
@@ -192,11 +205,22 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, reminders, processing-digest, seed-contexts, backup (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, proposals, proactive, reminders, processing-digest, seed-contexts, backup (none = serve).');
   }
 }
 
 Reconcile _reconcile(Firestore db, CalendarApi calendar) => Reconcile(db, PlanStore(db), Schedule(calendar, db), calendar);
+
+Proposals _proposals(Firestore db, CalendarApi calendar) => Proposals(db, Schedule(calendar, db), CalendarMirror(calendar, db));
+
+/// Asks the runner for a `/tick` at a time (Cloud Tasks); null off the runner.
+Future<void> Function(DateTime at, String name)? _tick(GoogleRest rest) {
+  final env = Platform.environment;
+  final (runner, queue, invoker) = (env['VA_RUNNER_URL'], env['VA_DISPATCH_QUEUE'], env['VA_INVOKER']);
+  if (runner == null || queue == null || invoker == null) return null;
+  final tasks = CloudTasks(rest: rest, queue: queue, invoker: invoker);
+  return (at, name) => tasks.schedule(Uri.parse('$runner/tick'), const {}, at: at, name: name);
+}
 
 Never _fail(String message) {
   stderr.writeln(message);

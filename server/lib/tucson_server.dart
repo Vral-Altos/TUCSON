@@ -16,6 +16,7 @@ import 'package:service_mesh/service_mesh.dart';
 import 'src/calendar_api.dart';
 import 'src/calendar_mirror.dart';
 import 'src/plan.dart';
+import 'src/proposals.dart';
 import 'src/reconcile.dart';
 import 'src/reminder_store.dart';
 import 'src/rollouts.dart';
@@ -27,7 +28,9 @@ export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
 export 'src/plan.dart';
+export 'src/proactive.dart';
 export 'src/processing_digest.dart';
+export 'src/proposals.dart';
 export 'src/reconcile.dart';
 export 'src/reminder_store.dart';
 export 'src/reminders.dart';
@@ -48,14 +51,15 @@ base class TucsonServer extends MCPServer with ToolsSupport {
        schedule = Schedule(calendar, db, clock: clock),
        plan = PlanStore(db, clock: clock),
        mirror = CalendarMirror(calendar, db, clock: clock),
-       sessions = SessionScheduler(db, PlanStore(db, clock: clock), Schedule(calendar, db, clock: clock), calendar, clock: clock),
+       proposals = Proposals(db, Schedule(calendar, db, clock: clock), CalendarMirror(calendar, db, clock: clock), clock: clock),
        super.fromStreamChannel(
          implementation: Implementation(name: 'tucson', version: '0.1.0'),
          instructions:
-             "The operator's Google Calendar, for TUCSON (Notion is on va-mesh's notion_* tools). Calendar "
-             'writes go through calendar_propose (validated, stored, nothing '
-             'written) then calendar_commit only after the operator approves. '
-             'Every commit is a version: calendar_versions and calendar_rollback. '
+             "The operator's Google Calendar, for TUCSON (Notion is on va-mesh's notion_* tools). Change the "
+             'schedule with calendar_propose, without asking: it is applied at once, or drawn on his canvas when he '
+             'has TUCSON open (and goes through by itself after he leaves). Only what is his alone to allow (other '
+             "people's events, whole series, invitations) waits for him. "
+             'Every change is a version: calendar_versions and calendar_rollback. '
           "The operator's plan (goals → subtasks, dependencies, conditional branches, scheduled blocks; calendar "
           'events are its Events, scheduled Tasks and Sessions) is in plan_overview; follow taken branches, treat contingent items '
           'as possible, ignore off-plan ones. Edit the plan with the plan_* tools on your own judgement: every '
@@ -84,17 +88,24 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'calendarIds': Schema.list(items: Schema.string(), description: 'Default: ["primary"].'),
           }, required: ['since'], readOnly: true): _changesSince,
       _tool('calendar_propose',
-          'Validates a set of changes against the live calendar and stores them as one pending proposal. Writes '
-          'NOTHING to the calendar. Returns the proposalId and a diff. Show the operator the diff, why, and the cost; '
-          'commit only after they approve.',
+          'Changes the schedule: Google Calendar and the plan together, all or nothing, as one version. Checked against '
+          'the live calendar, then: applied at once when he does not have TUCSON open (status applied, versionId); when '
+          'he does, drawn on his canvas with your reasons (status waiting): he allows, rejects or advises, or it goes '
+          'through by itself two minutes after he leaves. Never ask first, and never wait for it. What is his alone to '
+          "allow (an event with other people or someone else's, deleting a whole series, inviting people) makes the "
+          'whole proposal wait for him: put it in one of its own. When he advised on a proposal, send the better one '
+          'with revises.',
           {
             'summary': Schema.string(description: 'One line: what changes.'),
             'reason': Schema.string(description: 'Why, tied to a constraint, deadline, priority or energy tier.'),
             'trigger': Schema.string(description: "The operator's message that prompted it."),
+            'revises': Schema.string(description: 'The proposalId this one replaces (he advised on it).'),
             'changes': Schema.list(
               description: 'Applied together, in order, all or nothing.',
               items: Schema.object(properties: {
-                'action': Schema.string(description: 'create | update | delete'),
+                'action': Schema.string(description: 'create | update | delete (a calendar event) | plan_create | plan_update | plan_delete (a node that is only in the plan).'),
+                'nodeId': Schema.string(description: 'For plan_update and plan_delete.'),
+                'node': Schema.object(description: 'For plan_create and plan_update: the fields of plan_create_node / plan_update_node (startAt, endAt, dueAt, title, kind, parentId, clear, …).'),
                 'calendarId': Schema.string(description: 'Default primary.'),
                 'eventId': Schema.string(description: 'For update and delete.'),
                 'event': Schema.object(
@@ -104,17 +115,17 @@ base class TucsonServer extends MCPServer with ToolsSupport {
                       'update: only the fields to change. '
                       'Times as {"dateTime": "...+08:00", "timeZone": "Asia/Singapore"} or {"date": "YYYY-MM-DD"}.',
                 ),
-                'why': Schema.string(description: 'The reason for this block.'),
+                'why': Schema.string(description: 'The reason for this one, in a few words: he sees it on the canvas.'),
               }, required: ['action']),
             ),
           }, required: ['summary', 'reason', 'changes']): _propose,
       _tool('calendar_commit',
-          'Applies an approved proposal, all or nothing, and records it as a version. Only call it after the operator '
-          'explicitly approved this proposal — or, in a conversation with Full Permissions Granted, right away (the '
-          'server checks the switch). Refuses if any event changed since the proposal.',
+          'Applies a waiting proposal now, because he said yes to it in this conversation. Rarely needed: proposals go '
+          'through by themselves (calendar_propose). One that is his alone to allow needs his own words, quoted; Full '
+          'Permissions do not cover it. Refuses if any event changed since the proposal.',
           {
             'proposalId': Schema.string(),
-            'approval': Schema.string(description: "The operator's approving words, quoted; omit under Full Permissions."),
+            'approval': Schema.string(description: "The operator's approving words, quoted."),
           }, required: ['proposalId']): _commit,
       _tool('calendar_versions', 'Committed schedule versions, newest first: what each changed and why.', {
         'limit': Schema.int(description: 'Default 20.'),
@@ -443,14 +454,13 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'Fits unscheduled Sessions into free time in their contexts (context_list: context.block by name, else energyTier), in Standing '
           'Order priority (project order, sequence, dependencies first), on off-shift days only (shift days come '
           'from the calendar), around events with a buffer. Sessions already on the calendar are kept (minimum '
-          'disruption; running it again changes nothing). Returns what it placed and why the rest were not, as '
-          'one calendar proposal; commit: true commits it at once (Full Permissions, or quote the approval) and '
-          'gives each Session its time and Google event. It also runs daily at 06:30 SGT on the cloud runner.',
+          'disruption; running it again changes nothing); so are those he took off or turned down in the last day. '
+          'Returns what it placed and why the rest were not; the placements go through calendar_propose\'s way '
+          '(applied at once, or on his canvas). It also runs daily at 06:30 SGT on the cloud runner.',
           {
             'from': Schema.string(description: 'ISO 8601; default now.'),
             'days': Schema.int(description: 'How far ahead from `from`, 1-28. Default 7.'),
-            'commit': Schema.bool(description: 'Commit the proposal now. Default false (propose only).'),
-            'approval': Schema.string(description: "The operator's approving words, quoted; omit under Full Permissions."),
+            'dryRun': Schema.bool(description: 'Only say where they would go. Default false.'),
             'trigger': Schema.string(description: 'What prompted it (e.g. "after shift", "USO updated").'),
           }): _scheduleSessions,
       _tool('tucson_reminder_settings',
@@ -539,7 +549,8 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final Schedule schedule;
   final PlanStore plan;
   final CalendarMirror mirror;
-  final SessionScheduler sessions;
+  final Proposals proposals;
+  late final SessionScheduler sessions = SessionScheduler(db, plan, proposals, clock: _clock);
   late final rollouts = RolloutService(plan, schedule, calendar, clock: _clock);
   final Telemetry? telemetry;
   final DateTime Function() _clock;
@@ -820,10 +831,11 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     final changes = a['changes'];
     if (changes is! List) throw const FormatException('changes must be a list');
     final all = [for (final c in changes) Change.fromJson((c as Map).cast<String, dynamic>())];
-    return schedule.propose(
+    return proposals.submit(
       summary: _str(a, 'summary'),
       reason: _str(a, 'reason'),
       trigger: a['trigger'] as String?,
+      revises: a['revises'] as String?,
       changes: [for (final c in all) await _named(c)],
     );
   }
@@ -840,8 +852,22 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     return Change(action: c.action, calendarId: c.calendarId, event: {...c.event, 'summary': n.title}, why: c.why);
   }
 
-  Future<Object?> _commit(Map<String, Object?> a) async =>
-      _thenMirror(schedule.commit(_str(a, 'proposalId'), approval: await _approval(a)));
+  Future<Object?> _commit(Map<String, Object?> a) async {
+    final id = _str(a, 'proposalId');
+    final p = (await db.get('${TucsonCollections.proposals}/$id'))?.data;
+    if (p == null) throw ScheduleError('No proposal "$id".');
+    if (p['status'] == 'committed') return {'versionId': p['versionId'], 'note': 'It was applied already.'};
+    final said = (a['approval'] is String ? a['approval'] as String : '').trim();
+    final quoted = said.isNotEmpty && !said.toLowerCase().startsWith('full permissions');
+    if (!quoted && p['manual'] != null) {
+      throw ScheduleError('Only he can allow this: quote his words, or leave it on his canvas.', p['manual']);
+    }
+    final approval = await _approval(a);
+    if (!quoted && await proposals.onScreen()) {
+      return {'status': 'waiting', 'note': 'It is on his canvas and goes through by itself after he leaves.'};
+    }
+    return proposals.apply(id, approval: approval);
+  }
 
   /// This process's environment (`VA_MESSAGE_ID`: the turn that started it).
   final Map<String, String> environment;
@@ -922,9 +948,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   Future<Object?> _scheduleSessions(Map<String, Object?> a) async {
     final from = a['from'] is String ? DateTime.parse(a['from'] as String) : _clock();
     final days = _int(a, 'days', 7, 28);
-    final approval = a['commit'] == true ? await _approval(a) : null;
-    final run = sessions.run(from: from, to: from.add(Duration(days: days)), approval: approval, trigger: '${a['trigger'] ?? ''}');
-    return approval == null ? run : _thenMirror(run);
+    return sessions.run(from: from, to: from.add(Duration(days: days)), dryRun: a['dryRun'] == true, trigger: '${a['trigger'] ?? ''}');
   }
 
   static CallToolResult _json(Object? value) => CallToolResult(content: [

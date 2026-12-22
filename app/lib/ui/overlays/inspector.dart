@@ -960,7 +960,7 @@ class _AskTucsonState extends ConsumerState<_AskTucson> {
   bool _busy = false;
 
   static String requestFor(PlanNode n) {
-    return 'Find a slot for this plan node and propose it.\n'
+    return 'Find a slot for this plan node and put it there.\n'
         'Node: ${n.id} — ${n.kind.label.toLowerCase()} "${n.title}".\n'
         'When: a slot that fits the LETR factors${n.dueAt != null ? ', before it is due ${formatDateTime(n.dueAt!)}' : ''}.\n'
         'Read its context with plan_overview. In calendar_propose, set '

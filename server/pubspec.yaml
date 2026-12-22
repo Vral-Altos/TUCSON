@@ -7,6 +7,7 @@ environment:
   sdk: ^3.9.0
 
 dependencies:
+  crypto: ^3.0.8
   dart_mcp: ^0.5.2
   plan_core:
     path: ../plan_core

@@ -14,10 +14,24 @@ in `state/profile.md`). This repo holds:
 
 `server/` — `tucson_mcp`, stdio MCP server (Dart):
 
-- **Google Calendar API v3**: read; `calendar_propose` → `calendar_commit`
-  (only after the operator approves; all or nothing; refused if an event
-  changed since); every commit is a version; `calendar_rollback` restores
-  exactly.
+- **Google Calendar API v3**: read; `calendar_propose` changes the calendar and
+  the plan together (all or nothing; refused if something changed since); every
+  change is a version; `calendar_rollback` restores exactly.
+- **Autonomy** (`server/lib/src/proposals.dart`): the server, not the prompt,
+  decides how a proposal goes through. TUCSON's app is not on screen
+  (`tucson_presence/app`, a beat a minute): applied at once. It is: drawn on
+  the canvas (`tucson_proposals`, `onCanvas`), where the operator allows,
+  rejects (whole or in part) or advises in a transaction on the pending
+  proposal; unanswered, it is applied two minutes after the last beat. Events
+  with other people in them or someone else's, deleting a whole series and
+  invitations (`manual`) wait for the operator. A document in
+  `tucson_proposal_events` wakes the runner (Eventarc → `/tick` → `tucson_mcp
+  proposals`), which also asks for its own next look (Cloud Tasks) and runs on
+  each sweep. What was turned down becomes an override.
+- **Own initiative** (`proactive.dart`; `tucson_mcp proactive`, each sweep): one
+  morning turn of the agent from 06:45 SGT when something is new, and up to
+  three a day after calendar changes that matter, 15 minutes after the last one.
+  Nothing new: no turn.
 - **Notion**: the connection (`login-notion`; one grant per workspace,
   single-use refresh tokens stored before use) is shared by every agent:
   the `notion_*` tools are on va-mesh (`meshes/agent_mesh`), each agent
@@ -38,11 +52,11 @@ in `state/profile.md`). This repo holds:
 - **Session scheduler** (`server/lib/src/sessions.dart`): `schedule_sessions`
   fits unscheduled Sessions, in Standing Order priority with dependencies
   first, into free time in their contexts, around events with a
-  buffer, as one calendar proposal; `commit: true` commits it, and each
+  buffer, as one proposal (above; `dryRun` only looks); each
   Session then holds its own times and Google event. Placed Sessions are kept, so it is idempotent. The runner's sweep runs
-  `tucson_mcp schedule-sessions --daily` (once a day from 06:30 SGT, under
-  the operator's confirmed standing preference; without it, proposes only;
-  last run in `tucson_plan_sync/sessions`).
+  `tucson_mcp schedule-sessions --daily` (once a day from 06:30 SGT; last
+  run in `tucson_plan_sync/sessions`). What the operator took off or turned
+  down in the last day is left alone.
 - **Contexts** (`plan_core` `ContextResolver`, `tucson_contexts`;
   `context_list`, `context_save`, `context_delete`, `context_settings`): LETR
   properties over time, from fixed hours, events, other contexts or by hand;
@@ -79,7 +93,7 @@ in `state/profile.md`). This repo holds:
 - **Backup**: `tucson_mcp backup DIR` (the plan's collections and a year of
   Google events; private, keep out of git).
 - State lives in the platform Firestore (`tucson_proposals`,
-  `tucson_versions`, `tucson_overrides`, `tucson_preferences`, and the plan's
+  `tucson_proposal_events`, `tucson_presence`, `tucson_versions`, `tucson_overrides`, `tucson_preferences`, and the plan's
   `tucson_plan_*`); credentials
   live in Secret Manager `tucson-credentials` (Terraform in `Vral_Altos/infra`).
 

@@ -96,9 +96,8 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
   server's own token reads it), so the app needs no extra Google scope. An
   app-made event stores its id, so the mirror brings it back as the same node.
   Notion Calendar shows the same Google calendars.
-- **Propose to Calendar / Schedule with TUCSON** (inspector) sends TUCSON a
-  Console conversation; it proposes a block and commits only after you
-  approve it there. The event comes back linked to its node.
+- **Schedule with TUCSON** (inspector) has TUCSON find the node a time; it
+  comes as a proposal on the canvas.
 - **TUCSON edits the plan on its own** (create, change, delete anything).
   Each edit is logged with its reason: the status bar counts the last day's,
   and ⌘K → *TUCSON* lists them; ↵ reverts one (undoable; refused if you
@@ -208,6 +207,18 @@ canvas's); what changes one is a line along its edge. Pointing at the timescale
 hangs on moves it live, and so does typing in its form. TUCSON makes and
 changes them too, marked with its reason.
 
+**Proposals**: TUCSON changes the schedule without asking. With the app on
+screen its changes are drawn first: dashed ghosts where things would go, an
+arrow from where they are, a strike through what would go, and the reason on
+each (`tucson_proposals`, `ui/canvas/proposal_layer.dart`). The card has
+**Allow**, **Reject** and **Advise** (what it should be instead; TUCSON answers
+in the chat with a new proposal), and ✓ / ✕ for each part; a row shows its part
+on the timescale. Left alone, it goes through two minutes after you leave
+(hidden or closed tabs send no heartbeat). What only you can allow says why and
+waits. The next visit lists what was done **while you were away**, with
+**Revert**. On a phone the card is one line until tapped. The server applies
+everything; the app only writes the answer.
+
 **Resize** by the grips of a hovered or selected node: a card's corners and
 edges set its size on that canvas (8 px steps, ⌘ for free; a taller card
 wraps its title and shows its notes; double-click a grip for the kind's
@@ -222,9 +233,8 @@ the Mac worker or the cloud runner. Each message says which canvas you are on
 and what is selected (click the line above the input to leave it out), so
 "break this down" means the selection. TUCSON edits the plan as it answers;
 the canvas shows its edits live and ⌘K → *TUCSON* lists them to revert. Its
-reply streams in with what it is doing; *Stop* ends the turn. Calendar
-changes still wait for approval in the Console. *Propose to Calendar* opens
-its conversation here.
+reply streams in with what it is doing; *Stop* ends the turn. Changes
+to the schedule come as proposals on the canvas.
 
 **Split view** (`⌘\`, or *Split* in the status bar): two canvases side by
 side (stacked below 1100 px wide; none on a phone). Each pane picks its canvas

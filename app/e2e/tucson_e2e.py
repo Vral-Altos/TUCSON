@@ -261,6 +261,11 @@ with sync_playwright() as pw:
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
     sign_in(page)
+    for _ in range(60):  # until the plan has opened, however busy the machine
+        if len(docs('tucson_plan_canvases')) == 2:
+            break
+        settle(page, 500)
+    settle(page, 1500)
     canvases = docs('tucson_plan_canvases')
     check(sorted((c['name'], c['kind']) for c in canvases.values()) == [('Plan', 'flow'), ('Schedule', 'timescale')],
           'a new plan gets a Flow and a Timescale canvas')
@@ -665,6 +670,27 @@ with sync_playwright() as pw:
     page.screenshot(path=f'{OUT}/09c_vertical.png')
     for path in ['tucson_contexts/coffee', 'tucson_contexts/usual', 'tucson_plan_nodes/e2e_cup']:
         urllib.request.urlopen(urllib.request.Request(f'{DB}/{path}', method='DELETE', headers={'Authorization': 'Bearer owner'})).read()
+    settle(page, 600)
+
+    # ── Proposals: drawn on the canvas, answered there; done while away ──
+    def changes(why):
+        return [{'action': 'create', 'title': 'Draft the memo', 'calendarId': 'primary', 'event': '{}', 'why': why, 'start': slot + dt.timedelta(hours=4), 'end': slot + dt.timedelta(hours=7)},
+                {'action': 'delete', 'title': 'Standup', 'calendarId': 'primary', 'eventId': 'e2e1', 'why': 'cancelled', 'wasStart': slot, 'wasEnd': slot + dt.timedelta(hours=1)}]
+    def proposal(pid, **more):
+        put(f'tucson_proposals/{pid}', {'status': 'pending', 'onCanvas': True, 'summary': 'Make room for the memo', 'reason': 'It is due tomorrow.', 'diff': ['+', '-'],
+                                       'createdAt': dt.datetime.now(dt.timezone.utc), 'changes': changes('peak hours'), **more})
+    get = lambda path: json.load(urllib.request.urlopen(urllib.request.Request(f'{DB}/{path}', headers={'Authorization': 'Bearer owner'})))['fields']
+    check('at' in get('tucson_presence/app'), 'TUCSON says it is on screen (rules accept the heartbeat)')
+    proposal('e2e_p')
+    settle(page, 1200)
+    page.screenshot(path=f'{OUT}/09b9_proposal.png')
+    page.mouse.click(1040, 864)  # Allow, on the card at the bottom right
+    settle(page, 900)
+    check(get('tucson_proposals/e2e_p')['status']['stringValue'] == 'accepted', 'Allow answers the proposal (rules accept it)')
+    proposal('e2e_p', status='committed', auto=True, appliedAt=dt.datetime.now(dt.timezone.utc))
+    settle(page, 1000)
+    page.screenshot(path=f'{OUT}/09b9_away.png')
+    urllib.request.urlopen(urllib.request.Request(f'{DB}/tucson_proposals/e2e_p', method='DELETE', headers={'Authorization': 'Bearer owner'})).read()
     settle(page, 600)
     sched = next(c for c in docs('tucson_plan_canvases').values() if c['name'] == 'Schedule')
     check(sched.get('vertical') is True, 'V turns the timescale vertical (saved with the canvas)')

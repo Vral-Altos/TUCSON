@@ -29,6 +29,9 @@ APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, next(str(p / 'meshes/agent_mesh/python') for p in APP.parents if (p / 'meshes/agent_mesh/python').is_dir()))
 from va_browser import launch  # noqa: E402
 
+# The account the app lets in (ownerEmails).
+OWNER = re.search(r"ownerEmails = \{'([^']+)'", (Path(__file__).parent.parent / 'lib/data/firebase.dart').read_text())[1]
+
 BUILD, DATA = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
 PORT, SLOW_DB = 5071, 5072
 EMU = 'http://127.0.0.1:8087'
@@ -142,7 +145,7 @@ def sign_in(page):
     p = pop.value
     p.wait_for_load_state()
     p.get_by_text('Add new account').click()
-    p.locator('#email-input').fill('siddharth.chitikela@gmail.com')
+    p.locator('#email-input').fill(OWNER)
     p.locator('#display-name-input').fill('Operator')
     p.locator('#sign-in').click()
     page.wait_for_function("performance.getEntriesByName('tucson-usable').length > 0", timeout=25000)

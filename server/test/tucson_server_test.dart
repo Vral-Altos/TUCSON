@@ -86,6 +86,16 @@ void main() {
 
   Map<String, dynamic> event(String id) => apis.calendars['primary']![id]!;
 
+  test('agent work: marked, inherited, and refused a time', () async {
+    final task = await ok('plan_create_node', {'kind': 'task', 'title': 'Build it', 'area': 'admin', 'executor': 'ironforge'});
+    final child = await ok('plan_create_node', {'kind': 'session', 'title': 'Part one', 'parentId': task['nodeId']});
+    expect((await db.get('tucson_plan_nodes/${child['nodeId']}'))!.data['executor'], 'ironforge');
+    final timed = await fails('plan_update_node', {'id': task['nodeId'], 'startAt': '2026-11-06T20:00:00+08:00', 'endAt': '2026-11-06T21:00:00+08:00'});
+    expect(timed['error'], contains('agent work'));
+    final event = await fails('plan_create_node', {'kind': 'goal', 'title': 'G', 'executor': 'ironforge'});
+    expect(event['error'], contains('agent work'));
+  });
+
   group('calendar', () {
     test('lists calendars and events with one token redemption', () async {
       apis.addEvent('Gym', '2026-11-06T20:00:00+08:00', '2026-11-06T21:30:00+08:00');

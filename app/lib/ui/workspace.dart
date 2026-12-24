@@ -902,7 +902,7 @@ class _PhoneNodeActions extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final id = ref.watch(selectionProvider).singleNode;
     final n = ref.watch(planProvider).nodes[id];
-    if (n == null || n.status.isClosed) return const SizedBox.shrink();
+    if (n == null || n.status.isClosed || n.isAgentWork) return const SizedBox.shrink();
     final listed = ref.watch(listedProvider).contains(id);
     if (!n.isTimed && listed) return const SizedBox.shrink();
     return Align(

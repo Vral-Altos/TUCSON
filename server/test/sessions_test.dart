@@ -105,6 +105,16 @@ void main() {
     expect(p.unplaced['Z'], contains('zen'));
   });
 
+  test('agent work gets no slot, and leaves its time to the others', () {
+    final data = plan();
+    final p = run(PlanData(
+      nodes: {...data.nodes, 'A': data.nodes['A']!.copyWith(executor: Executors.ironforge)},
+      links: data.links, contexts: data.contexts, contextSettings: data.contextSettings,
+    ));
+    expect(byId(p).keys, isNot(contains('A')));
+    expect(p.unplaced.keys, isNot(contains('A')));
+  });
+
   test('idempotent: once committed, running again keeps every Session and proposes nothing', () {
     final data = plan();
     final first = run(data);

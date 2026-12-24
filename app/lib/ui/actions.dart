@@ -56,6 +56,15 @@ Future<Object?> unscheduleNodes(BuildContext context, WidgetRef ref, Set<String>
   return null;
 }
 
+/// Gives [ids] to the agents, or back to the operator, as one undo step.
+Future<void> assignNodes(BuildContext context, WidgetRef ref, Set<String> ids, {required bool agents}) async {
+  final container = ProviderScope.containerOf(context, listen: false);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final to = agents ? Executors.ironforge : null;
+  if (await ref.read(historyProvider.notifier).applyFrom(() => ref.read(eventEditsProvider).assign(ids, to)) != null) return;
+  showUndo(messenger, container, agents ? 'Agent work: out of your calendar, its director hears of it.' : 'Yours again.');
+}
+
 /// Asks what [ids] (all of one kind) hang from, and hangs them there.
 Future<void> chooseParent(BuildContext context, WidgetRef ref, Set<String> ids) async {
   final data = ref.read(planProvider);

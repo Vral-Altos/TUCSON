@@ -38,6 +38,13 @@ abstract final class NodeSources {
   static const calendar = 'calendar';
 }
 
+/// Who does a piece of work, when it is not the operator.
+abstract final class Executors {
+  /// Agent sessions of Ironforge (`Ironforge/docs/blueprint.md` §5).
+  static const ironforge = 'ironforge';
+  static const all = [ironforge];
+}
+
 /// The node id of a mirrored calendar event: stable across syncs, and the
 /// same on the Dart VM and the web.
 String calendarNodeId(String calendarId, String eventId) {
@@ -107,6 +114,9 @@ enum NodeKind {
     event || task || subtask || session => true,
     _ => false,
   };
+
+  /// Work an agent can be given ([PlanNode.isAgentWork]).
+  bool get canBeAgentWork => this == task || this == subtask || this == session;
 
   static NodeKind parse(Object? v) =>
       NodeKind.values.firstWhere((k) => k.name == v, orElse: () => NodeKind.task);
@@ -249,11 +259,22 @@ abstract class PlanNode with _$PlanNode {
     /// The Rollouts it belongs to ([Rollout] ids); none: Default, the same in
     /// all of them.
     @Default(<String>[]) List<String> rollouts,
+
+    /// Who does it ([Executors]); null: the operator. See [isAgentWork].
+    String? executor,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanNode;
 
   bool get isTimed => startAt != null;
+
+  /// Agents do it (a Task, Subtask or Session with an [executor]). It keeps its
+  /// order, dependencies, due date and state, and never has a start, an end or
+  /// a Google event: it takes none of the operator's time.
+  bool get isAgentWork => executor != null && kind.canBeAgentWork;
+
+  /// May be given a time in the operator's calendar.
+  bool get canSchedule => kind.canHoldEvent && !isAgentWork;
 
   /// Has a Google Calendar event ([calendarId]/[eventId]), whatever its kind:
   /// its title and times change there too.
@@ -273,7 +294,8 @@ abstract class PlanNode with _$PlanNode {
   /// write of an older model over a newer one (a tab open since before).
   /// 3: Tasks and Sessions hold their own Google event.
   /// 4: nodes belong to Rollouts.
-  static const model = 4;
+  /// 5: agent work ([executor]).
+  static const model = 5;
 
   /// Plain fields as stored (timestamps as [DateTime]); `id` is the document id.
   Map<String, Object?> toFields() => {
@@ -283,8 +305,8 @@ abstract class PlanNode with _$PlanNode {
     'notes': notes,
     'status': status.name,
     'priority': priority,
-    'startAt': startAt,
-    'endAt': endAt,
+    'startAt': isAgentWork ? null : startAt,
+    'endAt': isAgentWork ? null : endAt,
     'dueAt': dueAt,
     'source': ?source,
     'calendarId': ?calendarId,
@@ -304,6 +326,7 @@ abstract class PlanNode with _$PlanNode {
     if (googleDefault) 'googleDefault': true,
     'seriesId': ?seriesId,
     if (rollouts.isNotEmpty) 'rollouts': rollouts,
+    'executor': ?executor,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -336,6 +359,7 @@ abstract class PlanNode with _$PlanNode {
     googleDefault: f['googleDefault'] == true,
     seriesId: f['seriesId'] as String?,
     rollouts: [for (final r in (f['rollouts'] is List ? f['rollouts'] as List : const [])) if (r is String) r],
+    executor: Executors.all.contains(f['executor']) ? f['executor'] as String : null,
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );

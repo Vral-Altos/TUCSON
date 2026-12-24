@@ -740,9 +740,9 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     // A calendar event's new title or times go to Google Calendar too; `+name`
     // puts it in that calendar.
     final events = ref.read(eventEditsProvider);
-    final calendar = q.calendar != null && updated.kind.canHoldEvent ? _calendarFor(q.calendar, remember: true) : null;
+    final calendar = q.calendar != null && updated.canSchedule ? _calendarFor(q.calendar, remember: true) : null;
     _applyCalendar(() => events.update(node, updated, label: 'Rename')).then((_) {
-      if (q.calendar == null || !updated.kind.canHoldEvent || !mounted) return;
+      if (q.calendar == null || !updated.canSchedule || !mounted) return;
       // As just written (the plan may not show it yet).
       _applyCalendar(() => ref.read(eventEditsProvider).setCalendar(updated, calendar));
     });
@@ -1667,10 +1667,14 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         MenuItem('Drop', () => _setStatus(ids, NodeStatus.dropped), icon: Icons.block_rounded, shortcut: 'X'),
         if (ids.any((id) => _data.nodes[id]?.isTimed ?? false))
           MenuItem('Unschedule', () => _unschedule(ids), icon: Icons.event_busy_outlined, shortcut: 'U'),
-        if (ids.any((id) => !open.contains(id)))
+        if (!n.isAgentWork && ids.any((id) => !open.contains(id)))
           MenuItem('To Processing', () => _process(ids), icon: Icons.inbox_outlined, shortcut: 'Q'),
         if (Cascade.parentsOf(n.kind).isNotEmpty && ids.every((id) => _data.nodes[id]?.kind == n.kind))
           MenuItem('Move under…', () => chooseParent(context, ref, ids), icon: Icons.account_tree_outlined),
+        if (ids.every((id) => _data.nodes[id]?.kind.canBeAgentWork ?? false))
+          n.isAgentWork
+              ? MenuItem('Do it myself', () => assignNodes(context, ref, ids, agents: false), icon: Icons.person_outline_rounded)
+              : MenuItem('Give to the agents', () => assignNodes(context, ref, ids, agents: true), icon: Icons.smart_toy_outlined),
         if (n.kind == NodeKind.event)
           for (final k in const [NodeKind.session, NodeKind.task])
             MenuItem('Make it a ${k.label}…', () => convertNodes(context, ref, ids, k), icon: kindIcon(k)),

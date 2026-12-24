@@ -414,7 +414,7 @@ abstract class ReminderSettings with _$ReminderSettings {
   /// Every reminder of [n] at its time, earliest first, one per time
   /// (TUCSON's first, so its message wins).
   List<ReminderFire> fires(PlanNode n) {
-    if (n.status.isClosed) return const [];
+    if (n.status.isClosed || n.isAgentWork) return const [];
     final byTime = <int, ReminderFire>{};
     for (final (r, src) in [...tucsonFor(n), ...googleFor(n)]) {
       final at = r.fireAt(n);

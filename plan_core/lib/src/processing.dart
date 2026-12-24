@@ -137,11 +137,12 @@ abstract class ProcessingItem with _$ProcessingItem {
 
   bool isSnoozed(DateTime now) => snoozedUntil != null && snoozedUntil!.isAfter(now);
 
-  /// Still to be dealt with. An unscheduled node that has a time again is
+  /// Still to be dealt with. Agent work is its director's, not his. An unscheduled node that has a time again is
   /// done, however it got it.
   bool isOpen(PlanNode? node, DateTime now) =>
       node != null &&
       !node.status.isClosed &&
+      !node.isAgentWork &&
       doneAt == null &&
       !isSnoozed(now) &&
       !(reason == ProcessingReason.unscheduled && node.isTimed);

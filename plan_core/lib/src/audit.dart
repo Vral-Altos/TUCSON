@@ -63,7 +63,8 @@ abstract final class PlanAudit {
 class _Audit {
   _Audit(this.data, this.now, this.a) {
     for (final n in data.nodes.values) {
-      if (_open(n)) (byKind[n.kind] ??= []).add(n);
+      // Agent work is planned by its project's director; he is not asked.
+      if (_open(n) && !n.isAgentWork) (byKind[n.kind] ??= []).add(n);
     }
   }
 
@@ -128,7 +129,7 @@ class _Audit {
     for (final l in data.liveLinks) {
       if (l.kind != LinkKind.breakdown) continue;
       final p = data.nodes[l.from]!, c = data.nodes[l.to]!;
-      if (!_open(p) || !_open(c) || Cascade.fits(p.kind, c.kind)) continue;
+      if (!_open(p) || !_open(c) || c.isAgentWork || Cascade.fits(p.kind, c.kind)) continue;
       if (_parents(c.id).any((x) => Cascade.fits(x.kind, c.kind))) continue; // it also hangs where it should
       (wrong[(p.id, c.kind)] ??= []).add(c);
     }
@@ -211,7 +212,7 @@ class _Audit {
 
   /// Open work left under [n] in minutes, and how much of it has no estimate.
   ({int minutes, int unknown, int count}) _left(PlanNode n, Set<String> seen) {
-    if (!_open(n) || a.possible.contains(n.id) || !seen.add(n.id)) return (minutes: 0, unknown: 0, count: 0);
+    if (!_open(n) || n.isAgentWork || a.possible.contains(n.id) || !seen.add(n.id)) return (minutes: 0, unknown: 0, count: 0);
     final kids = [for (final k in _kids(n.id)) if (k.kind != NodeKind.event) k];
     if (_work.contains(n.kind) && (_minutes(n) != null || kids.isEmpty)) {
       final m = _minutes(n);
@@ -243,7 +244,7 @@ class _Audit {
       final left = _left(m, {});
       final late = [
         for (final k in _under_(m.id))
-          if (_open(k) && !a.possible.contains(k.id) && _dayAfter(k.dueAt ?? k.startAt, date)) k,
+          if (_open(k) && !k.isAgentWork && !a.possible.contains(k.id) && _dayAfter(k.dueAt ?? k.startAt, date)) k,
       ];
       final days = date.difference(now).inMinutes / (24 * 60);
       final room = days <= 0 ? 0 : (days * PlanAudit.hoursPerDay * 60).ceil();

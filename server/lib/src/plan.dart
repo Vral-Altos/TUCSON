@@ -113,6 +113,7 @@ class PlanStore {
     'endAt': ?_iso(n.endAt),
     'dueAt': ?_iso(n.dueAt),
     if (n.isFromCalendar) 'fromCalendar': n.calendarId,
+    'executor': ?n.executor,
     'area': ?n.area,
     'sequence': ?n.sequence,
     'recurrence': ?n.recurrence,
@@ -285,6 +286,12 @@ class PlanStore {
   /// handled by the caller.
   static PlanNode _planning(PlanNode n, Map<String, Object?> a) {
     if (a['area'] case final String v) n = n.copyWith(area: v.trim().isEmpty ? null : v.trim().toLowerCase());
+    if (a['executor'] case final String v) {
+      final to = v.trim().isEmpty || v.trim() == 'none' ? null : v.trim().toLowerCase();
+      if (to != null && !Executors.all.contains(to)) throw FormatException('executor: ${Executors.all.join(' | ')} | none');
+      if (to != null && !n.kind.canBeAgentWork) throw const FormatException('only a task, subtask or session can be agent work');
+      n = n.copyWith(executor: to);
+    }
     if (a['sequence'] case final num v) n = n.copyWith(sequence: v.toDouble());
     if (a['recurrence'] case final String v) n = n.copyWith(recurrence: Recurrence.normalize(v));
     if (a['estMinutes'] case final num v) {
@@ -310,6 +317,9 @@ class PlanStore {
   ];
 
   static void _checkTimes(PlanNode n) {
+    if (n.isAgentWork && (n.startAt != null || n.isFromCalendar)) {
+      throw const FormatException('agent work takes no time in his calendar: take its event or times away first (calendar_propose, or clear: [startAt]), and use dueAt for a date');
+    }
     if (n.startAt == null && n.endAt != null) throw const FormatException('an end needs a start');
     if (n.startAt != null && n.endAt != null && !n.endAt!.isAfter(n.startAt!)) {
       throw const FormatException('endAt must be after startAt');
@@ -410,16 +420,17 @@ class PlanStore {
       final taskId = '${item['taskId'] ?? ''}';
       final task = _nodeOf(data, taskId);
       if (task.kind == NodeKind.event) throw FormatException('$taskId is an Event, not a Task');
+      final executor = item['executor'] ?? task.executor ?? 'none';
       final updated = _planning(task, item).copyWith(updatedAt: now);
       if (updated != task.copyWith(updatedAt: now)) {
         writes.add(DocWrite(PlanCollections.nodes, task.id, before: task.toFields(), after: updated.toFields()));
       }
       final ids = made[taskId] = [];
       for (final st in (item['subtasks'] as List? ?? const []).cast<Map>()) {
-        ids.add(add(fresh(NodeKind.subtask, st.cast<String, Object?>()), [taskId]));
+        ids.add(add(fresh(NodeKind.subtask, {'executor': executor, ...st.cast<String, Object?>()}), [taskId]));
       }
       for (final se in (item['sessions'] as List? ?? const []).cast<Map>()) {
-        final m = se.cast<String, Object?>();
+        final m = {'executor': executor, ...se.cast<String, Object?>()};
         if (m['estMinutes'] == null) throw const FormatException('a Session needs estMinutes');
         final serves = [taskId, for (final t in (m['tasks'] as List? ?? const [])) if ('$t' != taskId) '$t'];
         for (final t in serves) {
@@ -460,6 +471,8 @@ class PlanStore {
       createdAt: now,
       updatedAt: now,
     );
+    // What agent work breaks down into is agent work too, unless it says so.
+    if (parentId != null && kind.canBeAgentWork && a['executor'] == null && const {null, 'breakdown'}.contains(a['linkKind'])) a = {...a, 'executor': data.nodes[parentId]!.executor ?? 'none'};
     final node = _planning(base.copyWith(rollouts: _rollouts(data, a['rollouts']), calendarId: a['rollouts'] is List && kind.canHoldEvent ? a['calendarId'] as String? : null), a);
     _checkTimes(node);
     if (parentId == null && Cascade.needsParent(node)) throw CascadeError(_needsParent(data, node));

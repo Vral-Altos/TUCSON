@@ -171,6 +171,7 @@ class _UsoRow extends ConsumerWidget {
     final n = item.node;
     final data = ref.watch(planProvider);
     final meta = [
+      if (n.isAgentWork) 'agents',
       if (item.after.isNotEmpty) 'after ${item.after.map((id) => data.nodes[id]?.title ?? '…').join(', ')}',
       if (n.estMinutes != null) formatDuration(Duration(minutes: n.estMinutes!)),
       if (n.context?.block != null) n.context!.block!,
@@ -195,7 +196,7 @@ class _UsoRow extends ConsumerWidget {
               child: Padding(padding: const EdgeInsets.all(4), child: Icon(Icons.drag_indicator_rounded, size: 15, color: VaColors.faint)),
             ),
           ),
-          Icon(item.blocked ? Icons.lock_outline_rounded : kindIcon(n.kind), size: 14, color: item.blocked ? VaColors.warning : kindColor(n.kind)),
+          Icon(item.blocked ? Icons.lock_outline_rounded : workIcon(n), size: 14, color: item.blocked ? VaColors.warning : workHue(n)),
           const SizedBox(width: 6),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

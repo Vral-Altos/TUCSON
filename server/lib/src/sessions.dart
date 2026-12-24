@@ -125,6 +125,7 @@ abstract final class SessionPlanner {
     bool free(DateTime s, DateTime e) => !busy.any((b) => s.isBefore(b.$2) && b.$1.isBefore(e));
 
     for (final (s, area) in order) {
+      if (s.isAgentWork) continue; // agents do it, in their own time
       // Its time is busy already, and what depends on it comes after it.
       if (s.isTimed || s.scheduledEventId != null) {
         kept.add(s.id);

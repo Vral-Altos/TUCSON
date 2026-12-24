@@ -178,4 +178,44 @@ void main() {
       expect(d.after(c).links.values.where((l) => l.to == ids.single).single.from, 't');
     });
   });
+
+  group('agent work', () {
+    PlanData given([bool timed = true]) {
+      final d = plan(
+        [...whole().nodes.values, if (timed) node('x', NodeKind.session, at: now.add(const Duration(days: 1)))],
+        [('g', 'p'), ('p', 'm'), ('m', 't'), ('t', 's'), if (timed) ('t', 'x')],
+      );
+      return d.after(edits(d).assign({'t', 's', if (timed) 'x'}, Executors.ironforge));
+    }
+
+    test('leaves the schedule, and keeps its order and due date', () {
+      final d = given();
+      expect(d.nodes['x']!.isAgentWork, isTrue);
+      expect(d.nodes['x']!.startAt, isNull);
+      expect(d.nodes['x']!.canSchedule, isFalse);
+      expect(Uso.of(d, now: now).projects.single.tasks.map((i) => i.node.id), containsAll(['t', 's', 'x']));
+      // However a time gets on it, it is not stored; and it survives storage.
+      final f = d.nodes['s']!.copyWith(startAt: now).toFields();
+      expect(f['startAt'], isNull);
+      expect(PlanNode.fromFields('s', f).isAgentWork, isTrue);
+    });
+
+    test('is never asked about, counted or reminded of', () {
+      final d = given(false);
+      // Without a parent, and with more hours than its milestone has room for.
+      final loose = PlanData(nodes: {...d.nodes, 'o': node('o', NodeKind.task, est: 9000).copyWith(executor: Executors.ironforge)}, links: d.links);
+      expect(audit(loose), isEmpty);
+      const s = ReminderSettings();
+      expect(s.fires(d.nodes['s']!.copyWith(dueAt: now.add(const Duration(days: 2)), reminders: [const Reminder(minutes: 15)])), isEmpty);
+      final asked = ProcessingItem(nodeId: 's', reason: ProcessingReason.added, createdAt: now);
+      expect(asked.isOpen(d.nodes['s'], now), isFalse);
+    });
+
+    test('what is made under it is agent work too; it can be his again', () {
+      final d = given(false);
+      final (c, id) = edits(d).createNode(kind: NodeKind.session, title: 'more', canvasId: 'c', x: 0, y: 0, linkFrom: 't', place: false);
+      expect(d.after(c).nodes[id]!.isAgentWork, isTrue);
+      expect(d.after(edits(d).assign({'t'}, null)).nodes['t']!.isAgentWork, isFalse);
+    });
+  });
 }

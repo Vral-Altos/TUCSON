@@ -643,6 +643,11 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   static Map<String, Schema> get _planningFields => {
     'rollouts': Schema.list(items: Schema.string(), description: 'The Rollouts (ids or names) it is in; none or []: Default, in all of them.'),
     'area': Schema.string(description: 'Non-project work: admin | personal | recreational | … (project work is its project\'s).'),
+    'executor': Schema.string(
+      description: 'ironforge: agents do it (a task, subtask or session). It keeps order, dependencies, due date and state, '
+          'never has a start, end or calendar event, and its project\'s director is told by itself. none: his work again. '
+          'What it breaks down into inherits it.',
+    ),
     'sequence': Schema.num(description: 'Order within its project or area in the USO (lower first).'),
     'recurrence': Schema.string(description: 'daily | weekdays | an RRULE (FREQ=WEEKLY;BYDAY=MO,TH) | none.'),
     'estMinutes': Schema.int(description: 'Estimated length (a Session\'s is required).'),
@@ -848,6 +853,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     final d = await db.get('${PlanCollections.nodes}/$id');
     if (d == null) throw FormatException('tucsonNode: no node $id in the plan');
     final n = PlanNode.fromFields(id, d.data);
+    if (n.isAgentWork) throw FormatException('"${n.title}" is agent work: it takes no time in his calendar');
     if (n.kind == NodeKind.event || !n.kind.canHoldEvent || n.isFromCalendar) return c;
     return Change(action: c.action, calendarId: c.calendarId, event: {...c.event, 'summary': n.title}, why: c.why);
   }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:plan_core/plan_core.dart';
+import 'package:ui_mesh/ui_mesh.dart';
 
 export 'package:ui_mesh/ui_mesh.dart';
 
@@ -20,7 +21,13 @@ Color kindColor(NodeKind k) => switch (k) {
 
 /// A node's colour on the canvas: a calendar event's colour in Google
 /// Calendar (its own, else its calendar's), otherwise its kind's.
-Color nodeHue(PlanNode n) => calendarColor(n.color) ?? kindColor(n.kind);
+Color nodeHue(PlanNode n) => calendarColor(n.color) ?? workHue(n);
+
+/// A node's colour by kind; agent work is its kind's, mostly drained of it.
+Color workHue(PlanNode n) => n.isAgentWork ? Color.lerp(kindColor(n.kind), VaColors.faint, 0.65)! : kindColor(n.kind);
+
+/// A node's icon: its kind's, or the agents'.
+IconData workIcon(PlanNode n) => n.isAgentWork ? Icons.smart_toy_outlined : kindIcon(n.kind);
 
 /// On the schedule, an Event in a calendar is filled with its calendar's
 /// colour (its own colour first, as Google shows it); everything else sits on

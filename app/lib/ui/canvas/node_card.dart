@@ -75,7 +75,7 @@ class NodeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hue = schedule ? nodeHue(node) : kindColor(node.kind);
+    final hue = schedule ? nodeHue(node) : workHue(node);
     final opacity = opacityOf(node, flags);
     final child = switch (shape) {
       NodeShape.point => _point(hue),
@@ -192,10 +192,10 @@ class NodeCard extends StatelessWidget {
   Widget _statusIcon(Color hue, double size) {
     if (node.status == NodeStatus.done) return Icon(Icons.check_circle_rounded, size: size, color: VaColors.success);
     if (flags.blocked) return Icon(Icons.lock_outline_rounded, size: size, color: VaColors.muted);
-    if (node.status == NodeStatus.active) return Icon(Icons.play_circle_outline_rounded, size: size, color: hue);
+    if (node.status == NodeStatus.active && !node.isAgentWork) return Icon(Icons.play_circle_outline_rounded, size: size, color: hue);
     if (flags.openDecision) return Icon(Icons.help_outline_rounded, size: size, color: VaColors.warning);
     if (node.isCalendarEvent) return Icon(Icons.calendar_month_rounded, size: size, color: hue);
-    return Icon(kindIcon(node.kind), size: size, color: hue);
+    return Icon(workIcon(node), key: node.isAgentWork ? const ValueKey('agent-work') : null, size: size, color: hue);
   }
 
   /// A push reminder is still to come.
@@ -216,6 +216,7 @@ class NodeCard extends StatelessWidget {
     final parts = <InlineSpan>[
       TextSpan(text: node.kind.label.toUpperCase(),
           style: small.copyWith(color: hue.withValues(alpha: 0.9), letterSpacing: 0.6, fontSize: 12, fontWeight: FontWeight.w700)),
+      if (node.isAgentWork) TextSpan(text: node.status == NodeStatus.active ? 'agents, under way' : 'agents'),
       if (node.startAt != null) TextSpan(text: formatSpan(node.startAt!, node.endAt)),
       if (node.dueAt != null)
         TextSpan(text: 'due ${formatDay(node.dueAt!)}',

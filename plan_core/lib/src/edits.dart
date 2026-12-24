@@ -100,6 +100,10 @@ class PlanEdits {
       eventId: eventId,
       color: eventId == null ? null : color,
       rollouts: rollouts,
+      // What agent work breaks down into is agent work too, unless it gets a time.
+      executor: startAt == null && kind.canBeAgentWork && const {null, LinkKind.breakdown}.contains(linkKind)
+          ? data.nodes[linkFrom]?.executor
+          : null,
     );
     final writes = [
       _node(null, node),
@@ -156,6 +160,30 @@ class PlanEdits {
         _processing(data.processing[n.id], ProcessingItem(
           nodeId: n.id, reason: ProcessingReason.unscheduled, detail: detail, by: by, createdAt: now,
         )),
+    ]);
+  }
+
+  /// Gives the work in [ids] to [executor] (null: the operator again). Given
+  /// away it leaves the schedule and the Processing list; its Google events go
+  /// too, so the caller deletes those in the same change ([scheduledEvents]).
+  Change assign(Set<String> ids, String? executor) {
+    final now = _clock();
+    final nodes = [for (final id in ids) if (data.nodes[id] case final n? when n.kind.canBeAgentWork && n.executor != executor) n];
+    return Change(executor == null ? 'Back to me' : 'Agent work', [
+      for (final n in nodes)
+        _node(n, executor == null
+            ? n.copyWith(executor: null)
+            : n.copyWith(
+                executor: executor,
+                startAt: null, endAt: null, source: null, eventId: null, link: null, color: null, scheduledEventId: null,
+                googleReminders: null, googleDefault: false, seriesId: null,
+              )),
+      if (executor != null)
+        for (final n in nodes) ...[
+          for (final p in data.placements.values)
+            if (p.nodeId == n.id && data.canvases[p.canvasId]?.kind == CanvasKind.timescale) _placement(p, null),
+          if (data.processing[n.id] case final i? when i.doneAt == null) _processing(i, i.copyWith(doneAt: now, updatedAt: now)),
+        ],
     ]);
   }
 

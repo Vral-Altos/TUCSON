@@ -124,7 +124,7 @@ class _FieldState extends State<_Field> {
 }
 
 class _Segmented<T> extends StatelessWidget {
-  const _Segmented({required this.values, required this.selected, required this.label, required this.onSelect, this.color});
+  const _Segmented({super.key, required this.values, required this.selected, required this.label, required this.onSelect, this.color});
   final List<T> values;
   final T selected;
   final String Function(T) label;
@@ -210,7 +210,7 @@ class _NodePanel extends ConsumerWidget {
       children: [
         Row(
           children: [
-            Icon(kindIcon(node.kind), size: 16, color: hue),
+            Icon(workIcon(node), size: 16, color: hue),
             const SizedBox(width: 6),
             PopupMenuButton<NodeKind>(
               enabled: !readOnly,
@@ -257,6 +257,16 @@ class _NodePanel extends ConsumerWidget {
           color: (s) => switch (s) { NodeStatus.done => VaColors.success, NodeStatus.active => VaColors.accentText, NodeStatus.dropped => VaColors.danger, _ => null },
           onSelect: readOnly ? null : (s) => save(node.copyWith(status: s), 'Status'),
         ),
+        if (node.kind.canBeAgentWork) ...[
+          _label('Done by'),
+          _Segmented<bool>(
+            key: const ValueKey('done-by'),
+            values: const [false, true],
+            selected: node.isAgentWork,
+            label: (v) => v ? 'Agents' : 'Me',
+            onSelect: readOnly ? null : (v) => v == node.isAgentWork ? null : assignNodes(context, ref, {node.id}, agents: v),
+          ),
+        ],
         _label('Priority'),
         _Segmented<int>(
           values: const [0, 1, 2, 3],
@@ -280,7 +290,7 @@ class _NodePanel extends ConsumerWidget {
           ],
         ],
         _label('When'),
-        _TimeRow(
+        if (!node.isAgentWork) _TimeRow(
           label: 'Start',
           value: node.startAt,
           readOnly: readOnly,
@@ -310,7 +320,7 @@ class _NodePanel extends ConsumerWidget {
             },
           ),
         ],
-        const SizedBox(height: 6),
+        if (!node.isAgentWork) const SizedBox(height: 6),
         _TimeRow(
           label: 'Due',
           value: node.dueAt,
@@ -325,11 +335,11 @@ class _NodePanel extends ConsumerWidget {
             save(node.copyWith(dueAt: due), 'Due');
           },
         ),
-        if (node.kind == NodeKind.event || node.kind == NodeKind.session || node.startAt != null || node.dueAt != null || node.reminders != null) ...[
+        if (!node.isAgentWork && (node.kind == NodeKind.event || node.kind == NodeKind.session || node.startAt != null || node.dueAt != null || node.reminders != null)) ...[
           _label('Reminders'),
           NodeReminders(node: node, readOnly: readOnly),
         ],
-        if (!readOnly && !node.isTimed && node.kind.canHoldEvent) ...[
+        if (!readOnly && !node.isTimed && node.canSchedule) ...[
           const SizedBox(height: 10),
           _AskTucson(node: node),
         ],

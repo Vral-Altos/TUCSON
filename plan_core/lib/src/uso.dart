@@ -162,6 +162,7 @@ class UsoItem {
     if (after.isNotEmpty) 'after': after,
     if (node.estMinutes != null) 'estMinutes': node.estMinutes,
     if (node.recurrence != null) 'recurrence': node.recurrence,
+    if (node.isAgentWork) 'executor': node.executor,
     if (node.area != null) 'area': node.area,
     if (node.dueAt != null) 'dueAt': node.dueAt!.toUtc().toIso8601String(),
     if (node.startAt != null) 'startAt': node.startAt!.toUtc().toIso8601String(),

@@ -253,6 +253,7 @@ class EventEdits {
   /// calendar, moved there from another, deleted from Google Calendar for
   /// none.
   Future<Change> setCalendar(PlanNode node, CalendarInfo? to) async {
+    if (to != null && node.isAgentWork) throw CalendarWriteError('"${node.title}" is agent work: it takes no time in your calendar.');
     if (to != null && !node.kind.canHoldEvent) throw CalendarWriteError('Only events, tasks and sessions go in a calendar.');
     final from = node.isFromCalendar ? node.calendarId : null;
     if (from == to?.id && (from != null || node.calendarId == null)) return Change('Calendar', const []);
@@ -287,6 +288,7 @@ class EventEdits {
   /// it was before, else the calendar used last.
   Change schedule(String nodeId, DateTime start, DateTime? end, {CalendarInfo? fallback}) {
     final n = data.nodes[nodeId]!;
+    if (n.isAgentWork) return Change('Schedule', const []);
     final timed = n.copyWith(startAt: start, endAt: n.kind.isPoint ? null : end, calendarId: n.kind.canHoldEvent ? n.calendarId ?? fallback?.id : n.calendarId);
     return rescheduled(edits.updateNodes([timed], label: 'Schedule'));
   }
@@ -298,7 +300,7 @@ class EventEdits {
     final writes = <DocWrite>[];
     for (final w in change.writes) {
       final n = w.collection == PlanCollections.nodes && w.after != null ? PlanNode.fromFields(w.id, w.after!) : null;
-      final waiting = n != null && n.kind.canHoldEvent && !n.isFromCalendar && n.eventId == null && n.calendarId != null &&
+      final waiting = n != null && n.canSchedule && !n.isFromCalendar && n.eventId == null && n.calendarId != null &&
           n.isTimed && data.nodes[n.id]?.isTimed == false && _happens(n.rollouts);
       final to = waiting ? calendars.where((c) => c.id == n.calendarId && c.writable).firstOrNull : null;
       if (to == null) {
@@ -320,6 +322,19 @@ class EventEdits {
     ...times(n.startAt!, n.endAt),
     'extendedProperties': {'private': {'tucsonNode': n.id}},
   });
+
+  /// Gives the work in [ids] to [executor] (null: the operator again). What
+  /// was scheduled leaves the schedule and Google Calendar in the same step;
+  /// refused, with the reason, when an event there isn't his to delete.
+  Future<Change> assign(Set<String> ids, String? executor) async {
+    final change = edits.assign(ids, executor);
+    if (executor == null || change.isEmpty) return change;
+    final steps = <CalendarStep>[];
+    for (final e in edits.scheduledEvents({for (final id in ids) if (data.nodes[id]?.kind.canBeAgentWork ?? false) id})) {
+      if (await _removable(e)) steps.add(DeleteStep(e.calendarId!, e.eventId!));
+    }
+    return steps.isEmpty ? change : CalendarChange(change.label, change.writes, steps);
+  }
 
   /// Takes nodes off the schedule and onto the Processing list, whatever
   /// their kind: their times go, and so do their Google events (of a

@@ -71,7 +71,8 @@ class PlanRepository {
       if (w.after == null) {
         batch.delete(ref);
       } else {
-        batch.set(ref, w.after!);
+        // An undo writes a state from before: of this model all the same.
+        batch.set(ref, w.collection == PlanCollections.nodes ? {...w.after!, 'model': PlanNode.model} : w.after!);
         // An Event put at a date not loaded yet must not vanish.
         if (w.collection == PlanCollections.nodes && w.after!['startAt'] is DateTime) {
           final at = w.after!['startAt'] as DateTime;
@@ -92,6 +93,10 @@ class PlanRepository {
   /// The calendar mirror's last run (`tucson_plan_sync/calendar`), or null.
   Stream<Map<String, Object?>?> watchCalendarSync() =>
       db.doc('tucson_plan_sync/calendar').snapshots().map((d) => d.data() == null ? null : plain(d.data()!));
+
+  /// How Ironforge's Sessions were last planned, or null.
+  Stream<Map<String, Object?>?> watchIfsPlan() =>
+      db.doc('tucson_plan_sync/ifs').snapshots().map((d) => d.data() == null ? null : plain(d.data()!));
 
   /// TUCSON's recent edits to the plan, newest first.
   Stream<List<AgentChange>> watchAgentChanges({int limit = 40}) => _col(PlanCollections.changes)
@@ -147,6 +152,9 @@ class _PlanFeed {
   Map<String, PlanAnswer>? _answers;
   Map<String, Rollout>? _rollouts;
 
+  ThreadSettings _threads = const ThreadSettings();
+  Map<String, Map<String, Object?>>? _settings;
+
   /// Contexts, and the document `settings` among them.
   Map<String, Map<String, Object?>>? _contextDocs;
   Map<String, LetrContext> _contexts = const {};
@@ -169,6 +177,10 @@ class _PlanFeed {
     _watch(PlanCollections.processing, ProcessingItem.fromFields, () => _processing, (m) => _processing = m, optional: true);
     _watch(PlanCollections.answers, (_, f) => PlanAnswer.fromFields(f), () => _answers, (m) => _answers = m, optional: true);
     _watch(PlanCollections.rollouts, Rollout.fromFields, () => _rollouts, (m) => _rollouts = m, optional: true);
+    _watch(PlanCollections.settings, (_, f) => f, () => _settings, (m) {
+      _settings = m;
+      _threads = ThreadSettings.fromFields(m[ThreadSettings.docId] ?? const {});
+    }, optional: true);
     _watch(PlanCollections.contexts, (_, f) => f, () => _contextDocs, (m) {
       _contextDocs = m;
       _contexts = {for (final e in m.entries) if (e.key != ContextSettings.docId) e.key: LetrContext.fromFields(e.key, e.value)};
@@ -295,7 +307,7 @@ class _PlanFeed {
       _fetchReferenced();
       out.add((
         PlanData(nodes: _nodes, links: _links, canvases: _canvases, placements: _placements, processing: _processing ?? const {},
-            answers: _answers ?? const {}, rollouts: _rollouts ?? const {}, contexts: _contexts, contextSettings: _contextSettings),
+            answers: _answers ?? const {}, rollouts: _rollouts ?? const {}, contexts: _contexts, contextSettings: _contextSettings, threads: _threads),
         SyncState(pendingWrites: repo._writing > 0 || _oldWrites, fromCache: _fromCache),
       ));
     });

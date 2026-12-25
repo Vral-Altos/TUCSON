@@ -165,7 +165,6 @@ const double minCardWidth = 140, maxCardWidth = 720, minCardHeight = 44, maxCard
   NodeKind.goal => (width: 288, height: 64),
   NodeKind.project => (width: 264, height: 62),
   NodeKind.subgoal || NodeKind.strategy => (width: 276, height: 62),
-  NodeKind.session => (width: 208, height: 50),
   NodeKind.note => (width: 240, height: 54),
   _ => (width: 228, height: 54),
 };

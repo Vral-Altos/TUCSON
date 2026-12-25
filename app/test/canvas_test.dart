@@ -102,7 +102,7 @@ void main() {
 
     final nodes = await docs(db, PlanCollections.nodes);
     expect(nodes.map((n) => (n['title'], n['kind'], n['priority'])).toSet(),
-        {('Launch TUCSON', 'goal', 2), ('Build the app', 'project', 0)});
+        {('Launch TUCSON', 'goal', 2), ('Build the app', 'subgoal', 0)});
     final links = await docs(db, PlanCollections.links);
     expect(links.single['kind'], 'breakdown');
     expect((await docs(db, PlanCollections.placements)).length, 2);
@@ -305,7 +305,7 @@ void main() {
         await db.collection(PlanCollections.nodes).doc(id).set(PlanNode(id: id, kind: NodeKind.task, title: title).toFields());
         await db.collection(PlanCollections.links).doc('l$id').set(PlanLink(id: 'l$id', from: 'p', to: id, kind: LinkKind.breakdown).toFields());
       }
-      await db.collection(PlanCollections.nodes).doc('s').set(const PlanNode(id: 's', kind: NodeKind.session, title: 'Inbox zero', area: Areas.admin, estMinutes: 30).toFields());
+      await db.collection(PlanCollections.nodes).doc('s').set(const PlanNode(id: 's', kind: NodeKind.task, title: 'Inbox zero', area: Areas.admin, estMinutes: 30).toFields());
     });
     await selectCentre(tester); // focuses the canvas
     await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
@@ -328,7 +328,7 @@ void main() {
     final nodes = {for (final d in await docs(db, PlanCollections.nodes)) d['id']: d};
     expect(nodes['b']!['sequence'], 1);
     expect(nodes['a']!['sequence'], 2);
-    // Pin the Session: it heads the panel.
+    // Pin the Task: it heads the panel.
     await tester.tap(find.byKey(const ValueKey('uso-pin-s')));
     await settle(tester);
     expect((await docs(db, PlanCollections.nodes)).firstWhere((d) => d['id'] == 's')['pin'], 1);
@@ -553,7 +553,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('event-start-next')));
       await wait(tester, 2);
       expect(tester.widget<Text>(find.byKey(const ValueKey('event-start-date'))).data, startsWith('${day(next)} ${next.day} '));
-      expect(tester.widget<Text>(find.byKey(const ValueKey('event-end-date'))).data, startsWith('${day(next)} ${next.day} '));
+      final end = t.add(const Duration(days: 1, hours: 1));
+      expect(tester.widget<Text>(find.byKey(const ValueKey('event-end-date'))).data, startsWith('${day(end)} ${end.day} '));
       expect(field(tester, 'event-start-time'), '${t.hour.toString().padLeft(2, '0')}:00');
       await unmount(tester);
     });
@@ -731,7 +732,7 @@ void main() {
 
   testWidgets('Schedule with TUCSON asks for a slot in a new conversation', (tester) async {
     final db = await pumpWorkspace(tester, seed: oneNode(PlanNode(
-      id: 'n1', kind: NodeKind.task, title: 'Deep work',
+      id: 'n1', kind: NodeKind.session, title: 'Deep work',
     )));
     await selectCentre(tester);
     await tester.ensureVisible(find.text('Schedule with TUCSON'));
@@ -805,7 +806,7 @@ void main() {
       await db.collection(PlanCollections.canvases).doc('t')
           .set(const PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale, pxPerHour: 60).toFields());
       await db.collection(PlanCollections.nodes).doc('n1').set(PlanNode(
-        id: 'n1', kind: NodeKind.task, title: 'Deep work', startAt: start, endAt: start.add(const Duration(hours: 2)),
+        id: 'n1', kind: NodeKind.session, title: 'Deep work', startAt: start, endAt: start.add(const Duration(hours: 2)),
       ).toFields());
     });
     await tester.pump(const Duration(milliseconds: 500));
@@ -826,7 +827,7 @@ void main() {
       await db.collection(PlanCollections.canvases).doc('t')
           .set(PlanCanvas(id: 't', name: 'Schedule', kind: CanvasKind.timescale, pxPerHour: 60, vertical: vertical).toFields());
       await db.collection(PlanCollections.nodes).doc('ref').set(PlanNode(
-        id: 'ref', kind: NodeKind.task, title: 'Ref', startAt: start, endAt: start.add(const Duration(hours: 1)),
+        id: 'ref', kind: NodeKind.session, title: 'Ref', startAt: start, endAt: start.add(const Duration(hours: 1)),
       ).toFields());
     };
 
@@ -975,7 +976,7 @@ void main() {
     expect((thread['agent'], thread['title'], thread['folder'], thread['folderSet']), ('tucson', 'Break this down', 'area/mission-control', true));
     final sent = (await docs(db, 'messages')).single;
     expect((sent['threadId'], sent['role'], sent['kind'], sent['status']), (thread['id'], 'operator', 'turn', 'queued'));
-    expect(sent['text'], allOf(startsWith('Break this down'), contains('canvas "Plan" (flow, id k)'), contains('task "Write spec" (id n1)')));
+    expect(sent['text'], allOf(startsWith('Break this down'), contains('canvas "Plan" (flow, id k)'), contains('Task "Write spec" (id n1)')));
     // The bubble shows what was typed; the context is a chip, not text.
     expect(find.text('Break this down', findRichText: true), findsNWidgets(2)); // the bubble and the header
     expect(find.textContaining('TUCSON app context'), findsNothing);
@@ -1042,11 +1043,11 @@ void main() {
       await unmount(tester);
     });
 
-    testWidgets('the schedule colours by calendar: an event takes its calendar\'s fill, a task sits on a neutral surface; Flow keeps kind colours', (tester) async {
+    testWidgets('the schedule colours by calendar: an event takes its calendar\'s fill, a Session sits on a neutral surface; Flow keeps kind colours', (tester) async {
       await pumpWorkspace(tester, seed: (db) async {
         await seed('e1')(db);
         await db.collection(PlanCollections.nodes).doc('t1').set(PlanNode(
-          id: 't1', kind: NodeKind.task, title: 'Write', startAt: start.add(const Duration(hours: 2)), endAt: start.add(const Duration(hours: 3)),
+          id: 't1', kind: NodeKind.session, title: 'Write', startAt: start.add(const Duration(hours: 2)), endAt: start.add(const Duration(hours: 3)),
         ).toFields());
       });
       await tester.pump(const Duration(milliseconds: 500));
@@ -1055,7 +1056,7 @@ void main() {
           .map((c) => c.decoration).whereType<BoxDecoration>().first;
       expect(deco('Standup').color, NodeCard.barFill(const Color(0xFF16A765)));
       expect(deco('Write').color, VaColors.panel);
-      expect((deco('Write').border as Border).top.color.withValues(alpha: 1), kindColor(NodeKind.task));
+      expect((deco('Write').border as Border).top.color.withValues(alpha: 1), kindColor(NodeKind.session));
       final card = tester.widget<NodeCard>(find.ancestor(of: find.text('Write'), matching: find.byType(NodeCard)).first);
       expect(card.schedule, isTrue);
       await unmount(tester);

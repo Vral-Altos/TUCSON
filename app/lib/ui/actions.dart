@@ -56,13 +56,14 @@ Future<Object?> unscheduleNodes(BuildContext context, WidgetRef ref, Set<String>
   return null;
 }
 
-/// Gives [ids] to the agents, or back to the operator, as one undo step.
+/// Gives the Sessions [ids] to Ironforge, or back to the operator, as one
+/// undo step.
 Future<void> assignNodes(BuildContext context, WidgetRef ref, Set<String> ids, {required bool agents}) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final messenger = ScaffoldMessenger.maybeOf(context);
   final to = agents ? Executors.ironforge : null;
   if (await ref.read(historyProvider.notifier).applyFrom(() => ref.read(eventEditsProvider).assign(ids, to)) != null) return;
-  showUndo(messenger, container, agents ? 'Agent work: out of your calendar, its director hears of it.' : 'Yours again.');
+  showUndo(messenger, container, agents ? 'Ironforge\'s: planned in its own lane, out of your calendar.' : 'Yours again: it needs a time.');
 }
 
 /// Asks what [ids] (all of one kind) hang from, and hangs them there.
@@ -115,7 +116,7 @@ Future<bool> askTucson(BuildContext context, WidgetRef ref, {required String tit
   }
 }
 
-/// Has TUCSON break [entry] down (or re-plan, estimate, find a time); the row
+/// Has TUCSON break [entry] down (or re-plan, estimate); the row
 /// goes for a day, and comes back if it is still so then.
 Future<void> askAboutEntry(BuildContext context, WidgetRef ref, ProcessingEntry entry) async {
   final data = ref.read(planProvider);
@@ -125,7 +126,7 @@ Future<void> askAboutEntry(BuildContext context, WidgetRef ref, ProcessingEntry 
     title: 'Process: ${data.nodes[entry.nodeIds.first]!.title}',
     text: 'From the Processing list: ${entry.reason.label}${entry.detail.isEmpty ? '' : ' (${entry.detail})'}.\n'
         '${nodes.join('\n')}\n'
-        '${entry.suggestion == null ? 'Work out what it needs (break it down, a parent, estimates, a time)' : 'Do this: ${entry.suggestion!.text}'}. '
+        '${entry.reason == ProcessingReason.unscheduled ? 'Find it a time (schedule_sessions)' : entry.suggestion == null ? 'Work out what it needs (break it down, a parent, estimates); set no time' : 'Do this: ${entry.suggestion!.text}'}. '
         'Keep to the cascade, make the edits yourself, then say in a few lines what you did.',
   );
   if (!sent) return;
@@ -163,6 +164,13 @@ Future<void> acceptSuggestion(BuildContext context, WidgetRef ref, ProcessingEnt
     case 'schedule' when when('startAt') != null:
       final change = ref.read(eventEditsProvider).schedule(ids.first, when('startAt')!, when('endAt'), fallback: LastCalendar.of(ref.read(calendarsProvider)));
       error = await history.apply(change);
+    // Tasks without Sessions: made here, by their estimates.
+    case 'breakdown' when ids.every((id) => data.nodes[id]?.kind == NodeKind.task && data.nodes[id]!.estMinutes != null):
+      final made = Change.join('Sessions', [for (final id in ids) edits.addSessions(id)]);
+      if (made.isEmpty) return askAboutEntry(context, ref, entry);
+      error = await history.apply(closing(made));
+      if (error == null) showUndo(messenger, container, 'Broken down into Sessions, by the estimate.');
+      return;
     default:
       return askAboutEntry(context, ref, entry);
   }

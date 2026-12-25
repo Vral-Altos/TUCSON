@@ -34,7 +34,9 @@ Future<void> plan(FakeFirebaseFirestore db) async {
   await put(db, 'g', NodeKind.goal, 'Goal');
   await put(db, 'p', NodeKind.project, 'Atlas', under: 'g');
   await put(db, 'm', NodeKind.milestone, 'Atlas launch', under: 'p');
-  await put(db, 't', NodeKind.task, 'Atlas landing page', under: 'm');
+  await put(db, 'd', NodeKind.deliverable, 'Atlas site', under: 'm');
+  await put(db, 't', NodeKind.task, 'Atlas landing page', under: 'd');
+  await put(db, 'done', NodeKind.session, 'First draft', under: 't', more: {'status': 'done'});
 }
 
 Future<void> open(WidgetTester tester) async {
@@ -85,6 +87,7 @@ void main() {
     final db = await pumpWorkspace(tester, seed: (db) async {
       await plan(db);
       await put(db, 'lone', NodeKind.task, 'Sort the archive');
+      await put(db, 'ls', NodeKind.session, 'Sort', under: 'lone', more: {'status': 'done'});
     });
     await open(tester);
     await tester.tap(find.byKey(const ValueKey('processing-more-lone')));
@@ -142,11 +145,56 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('what waits for a time stands apart; a Task dragged onto the timescale gets a Session with the time, itself none', (tester) async {
+    final calendar = FakeCalendar();
+    final db = await pumpWorkspace(tester, calendar: calendar, seed: (db) async {
+      await plan(db);
+      await put(db, 't2', NodeKind.task, 'Send the letters', under: 'd', more: {'estMinutes': 45});
+    });
+    await open(tester);
+    final g = await tester.startGesture(tester.getCenter(find.text('Send the letters').last), kind: PointerDeviceKind.mouse);
+    await g.moveBy(const Offset(30, 10));
+    await tester.pump();
+    await g.moveTo(const Offset(900, 450));
+    await tester.pump();
+    await g.up();
+    await settle(tester);
+    final nodes = await docs(db, PlanCollections.nodes);
+    expect(nodes.firstWhere((n) => n['id'] == 't2')['startAt'], isNull);
+    final s = nodes.singleWhere((n) => n['title'] == 'Send the letters' && n['kind'] == 'session');
+    expect((s['endAt'] as Timestamp).toDate().difference((s['startAt'] as Timestamp).toDate()), const Duration(minutes: 45));
+    expect((await docs(db, PlanCollections.links)).any((l) => l['from'] == 't2' && l['to'] == s['id'] && l['kind'] == 'breakdown'), isTrue);
+    expect(calendar.writes.where((w) => w.startsWith('POST')), hasLength(1));
+    // Taken off again: under its own heading, with no "fine as it is".
+    ProviderScope.containerOf(tester.element(find.byType(Workspace))).read(selectionProvider.notifier).nodes({s['id'] as String});
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyU);
+    await settle(tester);
+    expect(find.textContaining(ProcessingReason.unscheduled.label), findsWidgets);
+    expect(find.byKey(ValueKey('processing-done-${s['id']}')), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('a Task with an estimate: one tap makes its Sessions, without a time', (tester) async {
+    final db = await pumpWorkspace(tester, seed: (db) async {
+      await plan(db);
+      await put(db, 't2', NodeKind.task, 'Write the report', under: 'd', more: {'estMinutes': 200});
+    });
+    await open(tester);
+    await tester.tap(find.byKey(const ValueKey('processing-accept-t2')));
+    await settle(tester);
+    final made = [for (final n in await docs(db, PlanCollections.nodes)) if (n['kind'] == 'session' && n['id'] != 'done') n];
+    expect([for (final n in made) n['estMinutes']], [100, 100]);
+    expect(made.every((n) => n['startAt'] == null), isTrue);
+    await unmount(tester);
+  });
+
   testWidgets('snooze hides a row; ✓ on a finding means it is fine as it is', (tester) async {
     final db = await pumpWorkspace(tester, seed: (db) async {
       await plan(db);
       await put(db, 'l1', NodeKind.task, 'Sort the archive');
       await put(db, 'l2', NodeKind.task, 'Label the boxes');
+      await put(db, 'l2s', NodeKind.session, 'Label', under: 'l2', more: {'status': 'done'});
     });
     await open(tester);
     await tester.tap(find.byKey(const ValueKey('processing-more-l1')));

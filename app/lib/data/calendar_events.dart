@@ -119,7 +119,7 @@ class EventEdits {
     return {'start': {'dateTime': s.toUtc().toIso8601String()}, 'end': {'dateTime': e.toUtc().toIso8601String()}};
   }
 
-  /// A new Event (or scheduled Task or Session: [kind]), made in [calendar]
+  /// A new Event (or a Session, Milestone or Deliverable with a time: [kind]), made in [calendar]
   /// too when one is given (and it has a time). Returns the change and the node's id at once (the event id is
   /// chosen here), so the editor can go on from it.
   (Change, String) create({
@@ -141,6 +141,20 @@ class EventEdits {
     /// Google Calendar ([calendar] is where it goes once one is taken).
     List<String> rollouts = const [],
   }) {
+    // A Task takes no time: the time is a Session's of it. That one is named,
+    // selected and drawn.
+    if (kind == NodeKind.task && startAt != null) {
+      final (task, taskId) = edits.createNode(
+        kind: kind, title: title, canvasId: canvasId, x: x, y: y, priority: priority, dueAt: dueAt,
+        linkFrom: linkFrom, linkFromKind: linkFromKind, place: data.canvases[canvasId]?.kind == CanvasKind.flow, rollouts: rollouts,
+      );
+      final (session, id) = create(
+        kind: NodeKind.session, title: title, canvasId: canvasId, x: x, y: y, startAt: startAt, endAt: endAt ?? startAt.add(const Duration(hours: 1)),
+        calendar: calendar, linkFrom: taskId, linkFromKind: NodeKind.task, place: place && data.canvases[canvasId]?.kind != CanvasKind.flow, rollouts: rollouts,
+      );
+      final writes = [...task.writes, ...session.writes];
+      return (session is CalendarChange ? CalendarChange('Add task', writes, session.steps) : Change('Add task', writes), id);
+    }
     final synced = calendar != null && _happens(rollouts) && startAt != null && kind.canHoldEvent && (kind == NodeKind.event || endAt != null);
     if (!synced && kind != NodeKind.event && (rollouts.isEmpty || startAt == null)) calendar = null;
     final eventId = synced ? newEventId() : null;
@@ -249,12 +263,12 @@ class EventEdits {
     ]);
   }
 
-  /// Puts the Event, Task or Session in [to] (null: plan only): made there when it had no
+  /// Puts the Event, Session, Milestone or Deliverable in [to] (null: plan only): made there when it had no
   /// calendar, moved there from another, deleted from Google Calendar for
   /// none.
   Future<Change> setCalendar(PlanNode node, CalendarInfo? to) async {
-    if (to != null && node.isAgentWork) throw CalendarWriteError('"${node.title}" is agent work: it takes no time in your calendar.');
-    if (to != null && !node.kind.canHoldEvent) throw CalendarWriteError('Only events, tasks and sessions go in a calendar.');
+    if (to != null && node.isAgentWork) throw CalendarWriteError('"${node.title}" is an Ironforge Session: it has a lane of its own and no event in your calendar.');
+    if (to != null && !node.kind.canHoldEvent) throw CalendarWriteError('A ${node.label} does not go in a calendar: give the time to a Session of it.');
     final from = node.isFromCalendar ? node.calendarId : null;
     if (from == to?.id && (from != null || node.calendarId == null)) return Change('Calendar', const []);
     if (from == null && _rollouts.stateOf(node) != RolloutState.on) {
@@ -284,12 +298,24 @@ class EventEdits {
   }
 
   /// Gives [nodeId] (without a time) the time [start]–[end], from the
-  /// Processing list: an Event, Task or Session goes in Google Calendar, where
-  /// it was before, else the calendar used last.
+  /// Processing list: it goes in Google Calendar, where it was before, else
+  /// the calendar used last. A Task's time is given to a Session of it (one
+  /// that waits for a time, else a new one); Ironforge's keep out of Google.
   Change schedule(String nodeId, DateTime start, DateTime? end, {CalendarInfo? fallback}) {
     final n = data.nodes[nodeId]!;
-    if (n.isAgentWork) return Change('Schedule', const []);
-    final timed = n.copyWith(startAt: start, endAt: n.kind.isPoint ? null : end, calendarId: n.kind.canHoldEvent ? n.calendarId ?? fallback?.id : n.calendarId);
+    if (n.kind == NodeKind.task) {
+      final waits = [
+        for (final l in data.liveLinks)
+          if (l.from == n.id && l.kind == LinkKind.breakdown)
+            if (data.nodes[l.to] case final s? when s.kind == NodeKind.session && !s.isTimed && !s.status.isClosed && !s.isAgentWork) s.id,
+      ].firstOrNull;
+      if (waits != null) return schedule(waits, start, end, fallback: fallback);
+      return create(
+        kind: NodeKind.session, title: n.title, canvasId: '', x: 0, y: 0, place: false, startAt: start, endAt: end ?? start.add(const Duration(hours: 1)),
+        linkFrom: n.id, calendar: fallback, rollouts: n.rollouts,
+      ).$1;
+    }
+    final timed = n.copyWith(startAt: start, endAt: n.kind.isPoint ? null : end, calendarId: n.canHaveEvent ? n.calendarId ?? fallback?.id : n.calendarId);
     return rescheduled(edits.updateNodes([timed], label: 'Schedule'));
   }
 
@@ -300,7 +326,7 @@ class EventEdits {
     final writes = <DocWrite>[];
     for (final w in change.writes) {
       final n = w.collection == PlanCollections.nodes && w.after != null ? PlanNode.fromFields(w.id, w.after!) : null;
-      final waiting = n != null && n.canSchedule && !n.isFromCalendar && n.eventId == null && n.calendarId != null &&
+      final waiting = n != null && n.canHaveEvent && !n.isFromCalendar && n.eventId == null && n.calendarId != null &&
           n.isTimed && data.nodes[n.id]?.isTimed == false && _happens(n.rollouts);
       final to = waiting ? calendars.where((c) => c.id == n.calendarId && c.writable).firstOrNull : null;
       if (to == null) {
@@ -323,8 +349,8 @@ class EventEdits {
     'extendedProperties': {'private': {'tucsonNode': n.id}},
   });
 
-  /// Gives the work in [ids] to [executor] (null: the operator again). What
-  /// was scheduled leaves the schedule and Google Calendar in the same step;
+  /// Gives the Sessions in [ids] to [executor] (null: the operator again).
+  /// Their events leave Google Calendar in the same step;
   /// refused, with the reason, when an event there isn't his to delete.
   Future<Change> assign(Set<String> ids, String? executor) async {
     final change = edits.assign(ids, executor);

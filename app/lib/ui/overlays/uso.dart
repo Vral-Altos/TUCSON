@@ -7,9 +7,9 @@ import '../format.dart';
 import '../theme.dart';
 import 'floating.dart';
 
-/// The Unified Standing Order (O): pinboard, then open projects with their
-/// work for the next three weeks, then non-project work by area, then daily
-/// and recurring work. Generated from the plan; dragging a row reorders its
+/// The Unified Standing Order (O): pinboard, then the threads of work with
+/// their Deliverables and Tasks for the next three weeks, then daily and
+/// recurring work. Generated from the plan; dragging a row reorders its
 /// list (writes `sequence`, or the pin order on the pinboard), undoable.
 class UsoPanel extends ConsumerWidget {
   const UsoPanel({super.key, required this.onFocusNode, required this.onClose, this.width = 340, this.maxHeight = 600});
@@ -18,18 +18,10 @@ class UsoPanel extends ConsumerWidget {
   final double width;
   final double maxHeight;
 
-  static const areaLabels = {
-    Areas.project: 'Project',
-    Areas.admin: 'Admin',
-    Areas.personal: 'Personal',
-    Areas.recreational: 'Recreational',
-    'other': 'Other',
-  };
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final uso = ref.watch(usoProvider);
-    final empty = uso.pinboard.isEmpty && uso.projects.isEmpty && uso.areas.isEmpty && uso.recurring.isEmpty;
+    final empty = uso.isEmpty && uso.threads.isEmpty;
     void apply(Change c) => ref.read(historyProvider.notifier).apply(c);
     List<String> moved(List<UsoItem> items, int from, int to) {
       final ids = [for (final i in items) i.node.id];
@@ -87,20 +79,17 @@ class UsoPanel extends ConsumerWidget {
                     _Heading('Pinboard', icon: Icons.push_pin_outlined),
                     list('pins', uso.pinboard, (ids) => apply(ref.read(editsProvider).reorderPins(ids))),
                   ],
-                  for (final p in uso.projects) ...[
-                    _Heading(p.project.title, priority: p.project.priority, onTap: () => onFocusNode(p.project.id)),
-                    if (p.tasks.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-                        child: Text('No open work in the next 3 weeks', style: TextStyle(fontSize: 12, color: VaColors.faint)),
-                      )
-                    else
-                      list(p.project.id, p.tasks, (ids) => apply(ref.read(editsProvider).reorder(ids))),
-                  ],
-                  for (final MapEntry(:key, :value) in uso.areas.entries) ...[
-                    _Heading(areaLabels[key] ?? key[0].toUpperCase() + key.substring(1)),
-                    list('area-$key', value, (ids) => apply(ref.read(editsProvider).reorder(ids))),
-                  ],
+                  for (final t in uso.threads)
+                    if (t.items.isNotEmpty || t.projects.isNotEmpty) ...[
+                      _Heading(t.name, priority: t.projects.firstOrNull?.priority ?? 0, onTap: t.projects.isEmpty ? null : () => onFocusNode(t.projects.first.id)),
+                      if (t.items.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                          child: Text('No open work in the next 3 weeks', style: TextStyle(fontSize: 12, color: VaColors.faint)),
+                        )
+                      else
+                        list(t.id, t.items, (ids) => apply(ref.read(editsProvider).reorder(ids))),
+                    ],
                   if (uso.recurring.isNotEmpty) ...[
                     _Heading('Daily and recurring', icon: Icons.repeat_rounded),
                     list('recurring', uso.recurring, (ids) => apply(ref.read(editsProvider).reorder(ids))),
@@ -155,13 +144,25 @@ class _UsoList extends ConsumerWidget {
       itemCount: items.length,
       onReorderItem: onReorder,
       proxyDecorator: (child, _, _) => Material(color: VaColors.raised, borderRadius: BorderRadius.circular(6), child: child),
-      itemBuilder: (context, i) => _UsoRow(key: ValueKey('uso-${items[i].node.id}'), item: items[i], index: i, onFocusNode: onFocusNode),
+      itemBuilder: (context, i) => Column(key: ValueKey('uso-${items[i].node.id}'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _UsoRow(item: items[i], index: i, onFocusNode: onFocusNode),
+        // A Deliverable's Tasks, in an order of their own.
+        if (items[i].tasks.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 16),
+            child: _UsoList(items: items[i].tasks, onFocusNode: onFocusNode, onReorder: (from, to) {
+              final ids = [for (final t in items[i].tasks) t.node.id];
+              ids.insert(to, ids.removeAt(from));
+              ref.read(historyProvider.notifier).apply(ref.read(editsProvider).reorder(ids));
+            }),
+          ),
+      ]),
     );
   }
 }
 
 class _UsoRow extends ConsumerWidget {
-  const _UsoRow({super.key, required this.item, required this.index, required this.onFocusNode});
+  const _UsoRow({required this.item, required this.index, required this.onFocusNode});
   final UsoItem item;
   final int index;
   final void Function(String) onFocusNode;
@@ -171,13 +172,13 @@ class _UsoRow extends ConsumerWidget {
     final n = item.node;
     final data = ref.watch(planProvider);
     final meta = [
-      if (n.isAgentWork) 'agents',
+      if (n.kind == NodeKind.deliverable) n.label.toLowerCase(),
       if (item.after.isNotEmpty) 'after ${item.after.map((id) => data.nodes[id]?.title ?? '…').join(', ')}',
       if (n.estMinutes != null) formatDuration(Duration(minutes: n.estMinutes!)),
       if (n.context?.block != null) n.context!.block!,
       if (n.recurrence != null) n.recurrence!,
       if (n.dueAt != null) 'due ${formatDay(n.dueAt!)}',
-      if (n.isTimed) 'scheduled ${formatSpan(n.startAt!, n.endAt)}',
+      if (n.isTimed) formatSpan(n.startAt!, n.endAt),
     ];
     final edits = ref.read(editsProvider);
     return InkWell(

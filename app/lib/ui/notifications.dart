@@ -11,8 +11,6 @@ import 'reminders.dart';
 const tucsonNotifyOptions = [
   NotifyToggle('events', 'Events and Sessions with reminders'),
   NotifyToggle('deadlines', 'Deadline reminders'),
-  NotifyToggle('processing', 'Questions about the plan (one a day at most)'),
-  NotifyToggle('standingOrder', 'Standing Order changes by TUCSON'),
 ];
 
 /// TUCSON's settings: notifications on this device and what they are for.

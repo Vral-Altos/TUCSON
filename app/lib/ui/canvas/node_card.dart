@@ -214,9 +214,10 @@ class NodeCard extends StatelessWidget {
   Widget _meta(Color hue) {
     final small = TextStyle(fontSize: 12, color: VaColors.muted, fontWeight: FontWeight.w500, height: 1.1);
     final parts = <InlineSpan>[
-      TextSpan(text: node.kind.label.toUpperCase(),
+      TextSpan(text: node.label.toUpperCase(),
           style: small.copyWith(color: hue.withValues(alpha: 0.9), letterSpacing: 0.6, fontSize: 12, fontWeight: FontWeight.w700)),
-      if (node.isAgentWork) TextSpan(text: node.status == NodeStatus.active ? 'agents, under way' : 'agents'),
+      if (node.isAgentWork && node.status == NodeStatus.active) const TextSpan(text: 'under way'),
+      if (node.outcome case final o? when o.result != OutcomeResult.done) TextSpan(text: o.result.label.toLowerCase(), style: small.copyWith(color: VaColors.warning, fontWeight: FontWeight.w700)),
       if (node.startAt != null) TextSpan(text: formatSpan(node.startAt!, node.endAt)),
       if (node.dueAt != null)
         TextSpan(text: 'due ${formatDay(node.dueAt!)}',

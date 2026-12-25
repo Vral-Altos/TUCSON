@@ -586,7 +586,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
     final rollouts = _rolloutsFor(q.rollout);
     final Change change;
     final String id;
-    if (kind == NodeKind.event || (kind.canHoldEvent && start != null && end != null)) {
+    if (kind == NodeKind.event || kind == NodeKind.task && start != null || (kind.canHoldEvent && start != null && end != null)) {
       // What has a time goes in a calendar: `+name`, else the one used last.
       (change, id) = ref.read(eventEditsProvider).create(
         kind: kind, title: title, canvasId: widget.canvas.id, x: x, y: y, startAt: start, endAt: end, priority: q.priority ?? 0,
@@ -1653,7 +1653,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       if (!_selected.contains(hit.id)) ref.read(selectionProvider.notifier).nodes({hit.id});
       final ids = _selected.contains(hit.id) ? _selected : {hit.id};
       final n = _data.nodes[hit.id]!;
-      title = ids.length > 1 ? '${ids.length} nodes' : n.kind.label;
+      title = ids.length > 1 ? '${ids.length} nodes' : n.label;
       final open = ref.read(listedProvider);
       items = [
         if (ids.length == 1) MenuItem('Rename', () => _startRename(hit.id), icon: Icons.edit_outlined, shortcut: '↵'),
@@ -1674,7 +1674,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         if (ids.every((id) => _data.nodes[id]?.kind.canBeAgentWork ?? false))
           n.isAgentWork
               ? MenuItem('Do it myself', () => assignNodes(context, ref, ids, agents: false), icon: Icons.person_outline_rounded)
-              : MenuItem('Give to the agents', () => assignNodes(context, ref, ids, agents: true), icon: Icons.smart_toy_outlined),
+              : MenuItem('Give to Ironforge', () => assignNodes(context, ref, ids, agents: true), icon: Icons.smart_toy_outlined),
         if (n.kind == NodeKind.event)
           for (final k in const [NodeKind.session, NodeKind.task])
             MenuItem('Make it a ${k.label}…', () => convertNodes(context, ref, ids, k), icon: kindIcon(k)),

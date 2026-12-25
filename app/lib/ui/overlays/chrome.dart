@@ -249,8 +249,8 @@ class StatusBar extends ConsumerWidget {
           message: 'Processing: to schedule, break down or decide (Q)',
           child: KeyedSubtree(key: processingDropKeys[1], child: link(
             key: const ValueKey('processing-button'),
-            switch (ref.watch(processingProvider).length) { 0 => 'Processing', final n => 'Processing $n' },
-            ref.watch(processingHoverProvider) ? VaColors.success : ref.watch(processingProvider).isEmpty ? VaColors.muted : VaColors.accentText,
+            switch (ref.watch(processingCountProvider)) { 0 => 'Processing', final n => 'Processing $n' },
+            ref.watch(processingHoverProvider) ? VaColors.success : ref.watch(processingCountProvider) == 0 ? VaColors.muted : VaColors.accentText,
             onProcessing,
           )),
         ),
@@ -469,7 +469,7 @@ class HelpSheet extends StatelessWidget {
       ('Recurring event', 'Asks: this event, this and following, or all; hold ⌘ for this one only'),
     ]),
     ('Quick entry', [
-      ('#task #ms #p #d …', 'Kind (goal, project, milestone, feature, task, subtask, session, event, decision, note)'),
+      ('#task #ms #del #feature …', 'Kind (goal, subgoal, strategy, project, milestone, deliverable, feature, deadline, stratagem, task, session, event, decision, note)'),
       ('@fri @14:30 @9-11am', 'When'),
       ('~45m ~2h', 'How long'),
       ('^fri ^21/11', 'Due'),

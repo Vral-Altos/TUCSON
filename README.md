@@ -28,10 +28,12 @@ in `state/profile.md`). This repo holds:
   `tucson_proposal_events` wakes the runner (Eventarc → `/tick` → `tucson_mcp
   proposals`), which also asks for its own next look (Cloud Tasks) and runs on
   each sweep. What was turned down becomes an override.
-- **Own initiative** (`proactive.dart`; `tucson_mcp proactive`, each sweep): one
-  morning turn of the agent from 06:45 SGT when something is new, and up to
-  three a day after calendar changes that matter, 15 minutes after the last one.
-  Nothing new: no turn.
+- **Quiet reactions** (`reactions.dart`; `tucson_mcp react`, each sweep): only
+  what the plan's changes ask of TUCSON. A Session's outcome gives the agent
+  one turn; a new order in the Standing Order makes a proposal that waits for
+  the operator; new Ironforge Sessions are planned; a clash in the calendar,
+  once settled, gets at most three turns a day. No digest, no morning turn, no
+  push. What it has to say goes to `agent_updates` (`updates.dart`).
 - **Notion**: the connection (`login-notion`; one grant per workspace,
   single-use refresh tokens stored before use) is shared by every agent:
   the `notion_*` tools are on va-mesh (`meshes/agent_mesh`), each agent
@@ -44,11 +46,26 @@ in `state/profile.md`). This repo holds:
   `plan_next_actions`; create / update / delete of nodes, links, canvases
   and placements on TUCSON's own judgement, each one atomic change logged in
   `tucson_plan_changes` (`plan_changes`, `plan_revert`).
-- **The Standing Order** (`plan_core` `Uso`): generated from the plan's
-  planning fields (`area`, `sequence`, `recurrence`, `pin`, `estMinutes`,
-  `objectives`, `context`): `uso_get`, `uso_pin`,
-  `uso_unpin`, `uso_reorder`, and `plan_frontload` (subtasks, Sessions,
-  objectives and context for tasks as one change).
+- **The levels** (`plan_core` `Cascade`, `PlanRules`): goal → subgoal →
+  strategy → project → milestone → deliverable (form: deliverable, feature or
+  deadline) → stratagem → task → session; events, decisions and notes stand
+  alone. Only Milestones, Deliverables, Sessions and Events have a time; a
+  Task has a due date, and its Sessions the time. App, server and proposals
+  ask `PlanRules`; the database's rules say it again. `soc` refers to the SOC
+  block with a node's text for people.
+- **The Standing Order** (`plan_core` `Uso`): Deliverables and Tasks, never
+  Sessions, in threads of work (one a project, one an area; merged, named and
+  ordered in `tucson_plan_settings/threads`), with the pinboard and recurring
+  work: `uso_get`, `uso_threads`, `uso_pin`, `uso_unpin`, `uso_reorder`.
+- **Breaking down**: `plan_frontload` (Sessions, objectives and context for
+  Tasks as one change), `plan_add_sessions` (by a Task's estimate). Neither
+  sets a time; `schedule_queue` lists what waits for one.
+- **Ironforge Sessions** (`executor: ironforge`; `server/lib/src/ifs.dart`;
+  `ifs_plan`): the default for software work (`software` on the nearest node
+  above). A planned start and length in a lane of their own, no Google event,
+  none of the operator's time; spread over the days and weeks by the room in
+  the Claude accounts, never more than there is. The last run is in
+  `tucson_plan_sync/ifs`.
 - **Session scheduler** (`server/lib/src/sessions.dart`): `schedule_sessions`
   fits unscheduled Sessions, in Standing Order priority with dependencies
   first, into free time in their contexts, around events with a
@@ -60,10 +77,10 @@ in `state/profile.md`). This repo holds:
 - **Contexts** (`plan_core` `ContextResolver`, `tucson_contexts`;
   `context_list`, `context_save`, `context_delete`, `context_settings`): LETR
   properties over time, from fixed hours, events, other contexts or by hand;
-  the scheduler, the digest and the app's timescale read the same answer.
+  the scheduler and the app's timescale read the same answer.
   `tucson_mcp seed-contexts` made the first ones from the old context blocks
   and the doctrine.
-- **One object, one node**: a scheduled Task or Session holds its own Google
+- **One object, one node**: a Session, Milestone or Deliverable holds its own Google
   event (`calendarId`/`eventId`), as an Event does; there is no second node.
 - **Calendar mirror**: Google Calendar → the node that holds the event, else a
   new Event node (`CalendarMirror`;
@@ -75,15 +92,12 @@ in `state/profile.md`). This repo holds:
 - **Rollouts** (`plan_core` `Rollouts`; `rollout_list`, `rollout_create`,
   `rollout_update`, `rollout_delete`, `rollout_resolve`): possible sequences
   of events with preconditions. A possible one's events stay out of Google
-  Calendar, reminders, the digest and the scheduler; `sync-calendar` follows
+  Calendar, reminders and the scheduler; `sync-calendar` follows
   what was taken or rejected in the app.
-- **Cascade and Processing** (`plan_core` `Cascade`, `PlanAudit`,
-  `PlanProcessing`): new writes keep to goal → project → milestone →
-  (feature) → task → (subtask) → session; what does not add up is listed with
-  a suggestion (`processing_list`, `processing_add`, `processing_answer`).
-  `tucson_mcp processing-digest` (each sweep) pushes the open questions at
-  most once a day, 09:00–22:00, not in or near an event, a shift or a peak
-  block.
+- **Processing** (`plan_core` `PlanAudit`, `PlanProcessing`): what is to be
+  broken down or does not add up, level by level, with a suggestion
+  (`processing_list`, `processing_add`, `processing_answer`). It never sets a
+  time.
 - **Reconciler** (`plan_core` `Reconciler`, `server/lib/src/reconcile.dart`;
   `calendar_reconcile`, `tucson_mcp reconcile [--apply] [--all]`): finds the
   same thing twice (by id, then by name, time and project), makes it one, and
@@ -91,7 +105,11 @@ in `state/profile.md`). This repo holds:
   sync once it has been applied by hand. Repeats and numbered parts are never
   duplicates.
 - **Backup**: `tucson_mcp backup DIR` (the plan's collections and a year of
-  Google events; private, keep out of git).
+  Google events; private, keep out of git). `tucson_mcp restore DIR [--apply]`
+  puts the plan back, `compare DIR DIR` compares the calendars of two.
+- **The stored model** (`tucson_plan_sync/model`, `PlanNode.model`): the
+  server works only on a plan of its own model, and the database's rules
+  refuse older apps. `tucson_mcp move [--apply DIR]` moved it to model 6.
 - State lives in the platform Firestore (`tucson_proposals`,
   `tucson_proposal_events`, `tucson_presence`, `tucson_versions`, `tucson_overrides`, `tucson_preferences`, and the plan's
   `tucson_plan_*`); credentials

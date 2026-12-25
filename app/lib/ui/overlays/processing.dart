@@ -8,8 +8,8 @@ import '../format.dart';
 import '../theme.dart';
 import 'floating.dart';
 
-/// The Processing list (Q): objects to schedule, break down further or decide
-/// about, and what the audit finds. A row selects its node, drags onto the
+/// The Processing list (Q): what waits for a time (scheduling's), then what is
+/// to be broken down or decided about, and what the audit finds. A row selects its node, drags onto the
 /// timescale to schedule it, and offers what TUCSON would do; a card dropped
 /// here comes off the schedule.
 class ProcessingPanel extends ConsumerWidget {
@@ -21,7 +21,7 @@ class ProcessingPanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final count = ref.watch(processingProvider).length;
+    final count = ref.watch(processingCountProvider);
     final over = ref.watch(processingHoverProvider);
     return Container(
       key: const ValueKey('processing-panel'),
@@ -78,7 +78,7 @@ class ProcessingList extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final all = ref.watch(processingProvider);
+    final all = [...ref.watch(waitingProvider), ...ref.watch(processingProvider)];
     if (all.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(8),
@@ -144,7 +144,7 @@ class _Row extends ConsumerWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(6, 5, 0, 5),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Padding(padding: const EdgeInsets.only(top: 2), child: Icon(kindIcon(n.kind), size: 15, color: nodeHue(n))),
+          Padding(padding: const EdgeInsets.only(top: 2), child: Icon(workIcon(n), size: 15, color: nodeHue(n))),
           const SizedBox(width: 8),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -167,7 +167,7 @@ class _Row extends ConsumerWidget {
                 ),
             ]),
           ),
-          IconButton(
+          if (entry.reason != ProcessingReason.unscheduled) IconButton(
             key: ValueKey('processing-done-${n.id}'),
             tooltip: entry.finding == null ? 'Done: off the list' : 'Fine as it is: don\'t ask again',
             visualDensity: VisualDensity.compact,
@@ -191,8 +191,8 @@ class _Row extends ConsumerWidget {
               ],
               if (sameKind && Cascade.parentsOf(n.kind).isNotEmpty) item('Move under…', Icons.account_tree_outlined, () => chooseParent(context, ref, ids)),
               item('Hand it to TUCSON', Icons.auto_awesome_rounded, () => askAboutEntry(context, ref, entry)),
-              item('Snooze to tomorrow', Icons.snooze_rounded, () => snooze(today.add(const Duration(days: 1)))),
-              item('Snooze a week', Icons.snooze_rounded, () => snooze(today.add(const Duration(days: 7)))),
+              if (entry.reason != ProcessingReason.unscheduled) item('Snooze to tomorrow', Icons.snooze_rounded, () => snooze(today.add(const Duration(days: 1)))),
+              if (entry.reason != ProcessingReason.unscheduled) item('Snooze a week', Icons.snooze_rounded, () => snooze(today.add(const Duration(days: 7)))),
             ],
           ),
         ]),

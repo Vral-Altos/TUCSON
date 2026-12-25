@@ -67,7 +67,7 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
     if (sel.isNotEmpty) {
       final shown = sel.take(12).map((id) {
         final n = data.nodes[id]!;
-        return '${n.kind.label.toLowerCase()} "${n.title}" (id $id)';
+        return '${n.label} "${n.title}" (id $id)';
       });
       parts.add('selected: ${shown.join(', ')}${sel.length > 12 ? ' and ${sel.length - 12} more' : ''}');
     }

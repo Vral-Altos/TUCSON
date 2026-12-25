@@ -66,9 +66,9 @@ final uidProvider = Provider<String?>((ref) => ref.watch(authStateProvider).valu
 String tucsonPrefsPath(String uid) => 'users/$uid/notifyPrefs/tucson';
 
 /// The operator's reminder settings (DECISIONS.md 11/12/26): his defaults
-/// and presets, and each calendar's Google defaults from the mirror.
+/// and presets.
 final reminderSettingsProvider = Provider<ReminderSettings>(
-  (ref) => ReminderSettings.from(ref.watch(tucsonPrefsProvider).value, ref.watch(calendarSyncProvider).value),
+  (ref) => ReminderSettings.from(ref.watch(tucsonPrefsProvider).value),
 );
 
 /// Saves reminder settings (merged into the preference document); false
@@ -227,15 +227,18 @@ class HistoryNotifier extends Notifier<HistoryState> {
 
   /// Applies [change]; returns the error when it could not be written (a
   /// change that writes Google Calendar then leaves no history behind).
-  /// What the cascade does not allow is refused before anything is written.
+  /// What a plan may not hold is refused before anything is written
+  /// ([PlanRules]: a time on a Task, a wrong level).
   Future<Object?> apply(Change change) async {
     if (change.isEmpty) return null;
-    if (Cascade.refusal(ref.read(planProvider), change) case final why?) {
-      final e = CascadeError(why);
-      state = HistoryState(undo: state.undo, redo: state.redo, error: e);
-      return e;
-    }
+    if (PlanRules.refusal(ref.read(planProvider), change) case final why?) return _refuse(why);
     return _apply(change);
+  }
+
+  Object _refuse(String why) {
+    final e = CascadeError(why);
+    state = HistoryState(undo: state.undo, redo: state.redo, error: e);
+    return e;
   }
 
   Future<Object?> _apply(Change change) async {
@@ -295,6 +298,8 @@ class HistoryNotifier extends Notifier<HistoryState> {
       PlanCollections.canvases => data.canvases[w.id]?.toFields(),
       PlanCollections.placements => data.placements[w.id]?.toFields(),
       PlanCollections.processing => data.processing[w.id]?.toFields(),
+      PlanCollections.rollouts => data.rollouts[w.id]?.toFields(),
+      PlanCollections.settings => data.threads == const ThreadSettings() ? null : data.threads.toFields(),
       PlanCollections.answers => data.answers.values.where((a) => a.id == w.id).firstOrNull?.toFields(),
       _ => null,
     };
@@ -303,9 +308,12 @@ class HistoryNotifier extends Notifier<HistoryState> {
     if (drifted.isNotEmpty) {
       return 'Changed since TUCSON made it (${drifted.length} item${drifted.length == 1 ? '' : 's'}); not reverted.';
     }
-    await _apply(Change('Revert TUCSON: ${c.summary}', [
+    final undo = Change('Revert TUCSON: ${c.summary}', [
       for (final w in c.change.writes.reversed) DocWrite(w.collection, w.id, before: now[w.path], after: w.before),
-    ]));
+    ]);
+    // Back to something from before the levels of today: not any more.
+    if (PlanRules.refusal(data, undo, undo: true) case final why?) return why;
+    await _apply(undo);
     await ref.read(repositoryProvider)?.markReverted(c.id);
     return null;
   }
@@ -435,6 +443,22 @@ final auditProvider = Provider<List<PlanFinding>>((ref) {
 final processingProvider = Provider<List<ProcessingEntry>>(
   (ref) => PlanProcessing.of(ref.watch(planProvider), now: ref.watch(nowProvider), findings: ref.watch(auditProvider)),
 );
+
+/// What waits for a time: scheduling's to give, not processing's.
+final waitingProvider = Provider<List<ProcessingEntry>>((ref) => [
+  for (final q in SchedulingQueue.of(ref.watch(planProvider), now: ref.watch(nowProvider), analysis: ref.watch(analysisProvider)))
+    ProcessingEntry(reason: ProcessingReason.unscheduled, nodeIds: [q.node.id], detail: q.detail, suggestion: q.suggestion, item: q.item),
+]);
+
+/// How much is on the list as shown: what waits for a time, and the rest.
+final processingCountProvider = Provider<int>((ref) => ref.watch(waitingProvider).length + ref.watch(processingProvider).length);
+
+/// How Ironforge's Sessions were last planned (`tucson_plan_sync/ifs`): the
+/// estimate of each, and why one has no time. Null: never.
+final ifsPlanProvider = StreamProvider<Map<String, Object?>?>((ref) {
+  final repo = ref.watch(repositoryProvider);
+  return repo == null ? Stream.value(null) : repo.watchIfsPlan();
+});
 
 /// The nodes put on the list by hand or by TUCSON (not the audit's).
 final listedProvider = Provider<Set<String>>(

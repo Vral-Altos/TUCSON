@@ -833,8 +833,8 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
                     tooltip: 'Processing',
                     onPressed: () => _processing(context),
                     icon: Badge.count(
-                      count: ref.watch(processingProvider).length,
-                      isLabelVisible: ref.watch(processingProvider).isNotEmpty,
+                      count: ref.watch(processingCountProvider),
+                      isLabelVisible: ref.watch(processingCountProvider) > 0,
                       child: Icon(Icons.inbox_outlined, size: 20, color: VaColors.muted),
                     ),
                   ),

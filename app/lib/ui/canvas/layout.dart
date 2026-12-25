@@ -49,8 +49,12 @@ const double verticalPointHeight = 26;
 
 /// Goes in the vertical timescale's right-hand region: all day or longer,
 /// or a milestone.
-bool isLongItem(PlanNode n) =>
-    n.kind == NodeKind.milestone || (n.endAt != null && n.startAt != null && n.endAt!.difference(n.startAt!) >= const Duration(hours: 24));
+bool isLongItem(PlanNode n) => !n.isAgentWork && (
+    n.kind == NodeKind.milestone || (n.endAt != null && n.startAt != null && n.endAt!.difference(n.startAt!) >= const Duration(hours: 24)));
+
+/// Ironforge's lane on a vertical timescale [width] wide, at its right edge;
+/// there only while something is in it.
+double ironforgeLane(double width) => (width * 0.1).clamp(44, 130).toDouble();
 
 enum NodeShape { card, bar, point }
 
@@ -286,13 +290,14 @@ class CanvasLayout {
           for (final n in data.nodes.values)
             if (!placements.containsKey(n.id) && node(n.id)!.isTimed && drawn(node(n.id)!)) node(n.id)!,
         ];
-        final lanes = packLanes(
-          fixed: fixed,
-          items: {for (final n in loose) n.id: span(n)},
-          laneHeight: laneHeight,
-          itemHeight: barHeight,
-          gap: 0,
-        );
+        final mine = {for (final n in loose) if (!n.isAgentWork) n.id: span(n)}, ironforge = {for (final n in loose) if (n.isAgentWork) n.id: span(n)};
+        final lanes = packLanes(fixed: fixed, items: mine, laneHeight: laneHeight, itemHeight: barHeight, gap: 0);
+        // Ironforge's Sessions: a lane of their own, above everything.
+        final own = packLanes(fixed: const [], items: ironforge, laneHeight: laneHeight, itemHeight: barHeight, gap: 0);
+        final top = [for (final b in fixed) b.top, 0.0].reduce(math.min);
+        for (final MapEntry(:key, :value) in own.entries) {
+          lanes[key] = top - laneHeight * 1.25 - value;
+        }
         for (final n in loose) {
           boxes[n.id] = NodeBox(n.id, bar(n, lanes[n.id]!), shapeOf(n));
         }
@@ -319,7 +324,9 @@ class CanvasLayout {
       for (final n in data.nodes.values)
         if (node(n.id) case final m? when m.isTimed && (showAll || placements.containsKey(n.id))) m,
     ];
-    final short = [for (final n in items) if (!isLongItem(n)) n];
+    final ironforge = [for (final n in items) if (n.isAgentWork) n];
+    final lane = ironforge.isEmpty ? 0.0 : ironforgeLane(width);
+    final short = [for (final n in items) if (!isLongItem(n) && !n.isAgentWork) n];
     final long = [for (final n in items) if (isLongItem(n)) n];
     double ms(DateTime t) => t.millisecondsSinceEpoch.toDouble();
     final pxToMs = 3600000 / scale.pxPerHour;
@@ -341,7 +348,8 @@ class CanvasLayout {
     }
 
     pack(short, r.shortLeft, r.shortRight, verticalMinHeight + 2);
-    pack(long, r.longLeft, r.longRight, verticalPointHeight + 2);
+    pack(long, r.longLeft, r.longRight - (lane == 0 ? 0 : lane + 6), verticalPointHeight + 2);
+    pack(ironforge, r.longRight - lane, r.longRight, verticalMinHeight + 2);
   }
 
   /// A milestone pill shrinks (down to its diamond) rather than run into the

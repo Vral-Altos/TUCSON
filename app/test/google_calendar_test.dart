@@ -135,7 +135,7 @@ void main() {
       final later = t9.add(const Duration(hours: 1));
       cal.failOnWrite = 2;
       final change = CalendarChange('Reschedule', [
-        DocWrite(PlanCollections.nodes, n.id, before: n.toFields(), after: n.copyWith(startAt: later).toFields()),
+        DocWrite(PlanCollections.nodes, n.id, before: n.toFields(), after: n.copyWith(startAt: later, endAt: later.add(const Duration(hours: 1))).toFields()),
       ], [
         PatchStep('primary', 'e1', before: {'summary': 'e1'}, after: {'summary': 'renamed'}),
         PatchStep('primary', 'e1', before: {'start': cal.events['primary']!['e1']!['start']}, after: {'start': {'dateTime': later.toIso8601String()}}),
@@ -306,11 +306,11 @@ void main() {
 
       final data = PlanData(nodes: {id: made});
       final events = EventEdits(cal.client(), data, PlanEdits(data, (_) => 'x'));
-      final task = await events.update(made, made.copyWith(kind: NodeKind.task));
+      final task = await events.update(made, made.copyWith(kind: NodeKind.deliverable));
       expect(task, isNot(isA<CalendarChange>()), reason: 'nothing changes in Google Calendar');
       final after = PlanNode.fromFields(id, task.writes.single.after!);
-      expect((after.kind, after.eventId), (NodeKind.task, made.eventId));
-      await expectLater(events.update(made, made.copyWith(kind: NodeKind.milestone)), throwsA(isA<CalendarWriteError>()));
+      expect((after.kind, after.eventId), (NodeKind.deliverable, made.eventId));
+      await expectLater(events.update(made, made.copyWith(kind: NodeKind.task)), throwsA(isA<CalendarWriteError>()));
 
       // Without an end it is a moment, not a block: plan only.
       final (point, _) = EventEdits(cal.client(), empty, PlanEdits(empty, (_) => 'n2')).create(
@@ -373,10 +373,10 @@ void main() {
       await expectLater(events.unschedule({b.id}), throwsA(isA<CalendarWriteError>()));
     });
 
-    test('what was unscheduled and gets a time goes back to its calendar, an Event or a Task; a milestone does not', () async {
+    test('what was unscheduled and gets a time goes back to its calendar, an Event or a Session; an Ironforge Session does not', () async {
       const e = PlanNode(id: 'e', kind: NodeKind.event, title: 'Dentist', calendarId: 'primary');
-      const t = PlanNode(id: 't', kind: NodeKind.task, title: 'Write', calendarId: 'primary');
-      const m = PlanNode(id: 'm', kind: NodeKind.milestone, title: 'Beta', calendarId: 'primary');
+      const t = PlanNode(id: 't', kind: NodeKind.session, title: 'Write', calendarId: 'primary');
+      const m = PlanNode(id: 'm', kind: NodeKind.session, title: 'Beta', calendarId: 'primary', executor: Executors.ironforge);
       final data = PlanData(nodes: const {'e': e, 't': t, 'm': m});
       final edits = PlanEdits(data, (_) => 'id');
       final events = EventEdits(FakeCalendar().client(), data, edits, calendars: const [CalendarInfo(id: 'primary', name: 'Me', color: '#112233')]);

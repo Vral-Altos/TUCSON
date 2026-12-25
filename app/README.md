@@ -19,8 +19,8 @@ desktop. Other kinds stay read-only on a phone.
 
 ## Canvases
 
-- **Flow** — free 2-D. Nodes (goal, project, milestone, feature, task,
-  subtask, session, event, decision, note) joined by connectors:
+- **Flow** — free 2-D. Nodes (goal, subgoal, strategy, project,
+  milestone, deliverable, stratagem, task, session, event, decision, note) joined by connectors:
   **breakdown** (part of), **dependency** (after) and **branch** (a scenario
   that happens if its condition holds; pending, taken or rejected).
 - **Timescale** — x is time. Timed nodes are bars from start to end (a
@@ -108,10 +108,10 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
 **O** (or *Order* in the status bar, or ⌘K) opens the **Standing Order**
 beside the canvas, generated from the plan (`plan_core` `Uso`, the same as
 TUCSON's `uso_get`): the **pinboard** (pinned by hand: **P** or right-click
-→ Pin), then open **projects** by priority with their open tasks, subtasks
-and Sessions for the next three weeks (dependencies first; a lock when
-blocked), then **non-project work** by area, then **daily and recurring**
-work. Drag a row by its grip to reorder its list (writes `sequence`, or the
+→ Pin), then the **threads of work** (projects by priority, then areas; merged
+and named as set in `tucson_plan_settings/threads`) with their Deliverables and
+Tasks for the next three weeks (dependencies first; a lock when blocked), then
+**daily and recurring** work. Sessions are not in it. Drag a row by its grip to reorder its list (writes `sequence`, or the
 pin order); ⌘Z undoes it. Click a row to go to it.
 
 The inspector's **Planning** section (below Notes) sets a node's area,
@@ -131,9 +131,9 @@ Double-click (or N) and type one line; tokens are parsed live:
     Gym @tmr @7-8am                tomorrow 07:00–08:00
     Deep work ~2h                  on the timescale: 2 h from where you clicked
 
-`#kind` (aliases: g p m f t st s e d n, or any prefix), `@date @time @range`,
+`#kind` (`#feature` and `#deadline` are Deliverables; or any prefix), `@date @time @range`,
 `~duration`, `^due`, `! !! !!!`. **Tab** commits and starts a child (kind one
-level down: goal → project → milestone → feature → task → subtask; a
+level down; a
 decision's children are branches), **⌘↵** a sibling, **Esc** stops. The
 editor never loses focus between nodes. Rename (↵ / double-click) takes the
 same tokens.
@@ -169,14 +169,17 @@ audit finds now (`plan_core` `PlanAudit`: nothing above or below it, the wrong
 level, an Event that reads like work, milestones that don't add up).
 **Q** with something selected, right-click → *To Processing*, or a card dropped
 on the panel puts it there. A row's suggestion is one tap; drag a row onto the
-timescale to schedule it; ⋮ has *Move under…*, *Make it a Session/Task…*, *It
+timescale to schedule it (a Task's time is given to a Session of it); what only
+waits for a time is listed first; ⋮ has *Move under…*, *Make it a Session/Task…*, *It
 really is an event* (remembered for its name or series), *Hand it to TUCSON*
 and snooze; ✓ takes it off, and for a finding means "fine as it is"
 (`tucson_plan_answers`).
 
-**The cascade**: goal → project → milestone → (feature) → task → (subtask) →
-session; events, decisions and notes stand alone. A new link or kind that
-skips a level is refused with the reason (`plan_core` `Cascade`).
+**The levels**: goal → subgoal → strategy → project → milestone → deliverable →
+stratagem → task → session (some may be skipped); events, decisions and notes stand alone. A new link or kind that
+does not fit, or a time on a Task, is refused with the reason (`plan_core`
+`PlanRules`). A Session given to **Ironforge** is drawn in a lane of its own and
+has no Google event; every Session can have an **outcome** (inspector).
 
 **Rollouts** (**W**, status bar; the branches icon on a phone): different
 possible sequences of events, told apart by their preconditions
@@ -350,9 +353,9 @@ above, plus `python3 tool/version_build.py build/e2e`:
 
 The bell (the status bar; the top bar on a phone) → Notifications turns web
 push on for this device; on iPhone it needs the Home Screen app. TUCSON
-reminds of Events and Sessions before they start (default 10 min; the lead
-time is a setting), of deadlines at 09:00 on the day before and on the day,
-and of Standing Order changes TUCSON made. A tap opens TUCSON with that node
+pushes only the reminders set in TUCSON: a node's own, or the operator's
+defaults (by calendar, for Sessions, for deadlines); Google Calendar's popups
+are Google's. A tap opens TUCSON with that node
 selected (`/?n=<id>`). The reminders run in the cloud runner
 (`server/lib/src/reminders.dart`, `tucson_mcp reminders`): each 30-minute
 sweep sends what is due and schedules a Cloud Task at each reminder's minute

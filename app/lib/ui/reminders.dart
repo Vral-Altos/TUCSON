@@ -292,9 +292,8 @@ List<ReminderAnchor> anchorsFor(PlanNode n) => [
 ];
 
 /// A node's reminders: its own (editable), else the defaults that apply
-/// (shown with where they come from; editing makes them its own), and
-/// Google Calendar's (read-only). Edits are plan-only: TUCSON never writes
-/// reminders to Google (it would notify twice).
+/// (shown with where they come from; editing makes them its own). Edits are
+/// plan-only: Google Calendar's own popups are Google's.
 class NodeReminders extends ConsumerWidget {
   const NodeReminders({super.key, required this.node, this.readOnly = false});
   final PlanNode node;
@@ -307,7 +306,6 @@ class NodeReminders extends ConsumerWidget {
     final anchors = anchorsFor(node);
     final own = node.reminders != null;
     final defaults = settings.defaultsFor(node);
-    final google = settings.googleFor(node);
     final next = settings.remindAt(node, now.toUtc());
     void save(List<Reminder>? l) {
       if (readOnly) return;
@@ -329,17 +327,6 @@ class NodeReminders extends ConsumerWidget {
           presets: settings.presets,
           onChanged: edit,
         ),
-        if (google.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final (r, src) in google)
-              Chip(
-                visualDensity: VisualDensity.compact,
-                avatar: Icon(Icons.calendar_month_rounded, size: 14, color: VaColors.muted),
-                label: Text('${r.label} · ${src.label}', style: const TextStyle(fontSize: 12)),
-              ),
-          ]),
-        ],
         const SizedBox(height: 4),
         Row(children: [
           Expanded(
@@ -367,8 +354,7 @@ class NodeReminders extends ConsumerWidget {
   }
 }
 
-/// Settings → Reminders: TUCSON's default reminders per calendar and
-/// whether each calendar's Google defaults count, the Session and deadline
+/// Settings → Reminders: TUCSON's default reminders per calendar, the Session and deadline
 /// defaults, and the presets.
 class ReminderSettingsPanel extends ConsumerWidget {
   const ReminderSettingsPanel({super.key});
@@ -394,7 +380,7 @@ class ReminderSettingsPanel extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         head('Reminders'),
-        Text('Only what has reminders notifies: its own, its Google Calendar reminders, or these defaults.', style: _small),
+        Text('Only what has reminders here notifies: its own, or these defaults. Google Calendar\'s popups are Google\'s.', style: _small),
         head('Events, by calendar'),
         if (calendars.isEmpty) Text('No calendars yet (the calendar sync has not run).', style: _small),
         for (final c in calendars) ...[
@@ -414,20 +400,6 @@ class ReminderSettingsPanel extends ConsumerWidget {
                 ? (l) => save(s.copyWith(calendars: {...s.calendars}..[c.id] = l))
                 : null,
           ),
-          if ((s.googleCalendarDefaults[c.id] ?? const []).isNotEmpty)
-            SwitchListTile(
-              key: ValueKey('cal-${c.id}-google'),
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                "Also its Google default reminders (${[for (final m in s.googleCalendarDefaults[c.id]!) Reminder.leadShort(m)].join(', ')})",
-                style: const TextStyle(fontSize: 12),
-              ),
-              value: s.googleDefaults.contains(c.id),
-              onChanged: edit
-                  ? (on) => save(s.copyWith(googleDefaults: on ? {...s.googleDefaults, c.id} : ({...s.googleDefaults}..remove(c.id))))
-                  : null,
-            ),
         ],
         head('Sessions (not on the calendar yet)'),
         ReminderListEditor(

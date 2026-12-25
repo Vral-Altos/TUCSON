@@ -212,13 +212,12 @@ class _NodePanel extends ConsumerWidget {
           children: [
             Icon(workIcon(node), size: 16, color: hue),
             const SizedBox(width: 6),
-            PopupMenuButton<NodeKind>(
+            Expanded(child: PopupMenuButton<NodeKind>(
               enabled: !readOnly,
               tooltip: 'Kind',
               onSelected: (k) => convertNodes(context, ref, {node.id}, k),
               itemBuilder: (_) => [
                 for (final k in NodeKind.values)
-                  if (!fromCalendar || k.canHoldEvent)
                   PopupMenuItem(value: k, height: 34, child: Row(children: [
                     Icon(kindIcon(k), size: 15, color: kindColor(k)),
                     const SizedBox(width: 8),
@@ -226,11 +225,11 @@ class _NodePanel extends ConsumerWidget {
                   ])),
               ],
               child: Row(children: [
-                Text(node.kind.label.toUpperCase(), style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: hue)),
+                Flexible(child: Text(node.label.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, letterSpacing: 0.9, fontWeight: FontWeight.w700, color: hue))),
                 if (!readOnly) Icon(Icons.expand_more_rounded, size: 16, color: VaColors.muted),
               ]),
-            ),
-            const Spacer(),
+            )),
             IconButton(
               tooltip: 'Close (Esc)',
               visualDensity: VisualDensity.compact,
@@ -263,8 +262,20 @@ class _NodePanel extends ConsumerWidget {
             key: const ValueKey('done-by'),
             values: const [false, true],
             selected: node.isAgentWork,
-            label: (v) => v ? 'Agents' : 'Me',
+            label: (v) => v ? 'Ironforge' : 'Me',
             onSelect: readOnly ? null : (v) => v == node.isAgentWork ? null : assignNodes(context, ref, {node.id}, agents: v),
+          ),
+        ],
+        if (node.isAgentWork) _IfsPlanned(node: node),
+        if (node.kind == NodeKind.session) _OutcomeEditor(node: node, readOnly: readOnly),
+        if (node.kind == NodeKind.deliverable) ...[
+          _label('Form'),
+          _Segmented<DeliverableForm>(
+            key: const ValueKey('form'),
+            values: DeliverableForm.values,
+            selected: node.form ?? DeliverableForm.deliverable,
+            label: (f) => f.label,
+            onSelect: readOnly ? null : (f) => save(node.copyWith(form: f), 'Form'),
           ),
         ],
         _label('Priority'),
@@ -275,7 +286,7 @@ class _NodePanel extends ConsumerWidget {
           color: (v) => v == 3 ? VaColors.danger : (v > 0 ? VaColors.warning : null),
           onSelect: readOnly ? null : (v) => save(node.copyWith(priority: v), 'Priority'),
         ),
-        if (node.kind == NodeKind.event || fromCalendar || (node.kind.canHoldEvent && node.isTimed && node.endAt != null)) ...[
+        if (node.kind == NodeKind.event || fromCalendar || (node.canHaveEvent && node.isTimed && node.endAt != null)) ...[
           _label('Calendar'),
           _CalendarPicker(node: node, readOnly: readOnly),
         ],
@@ -290,7 +301,7 @@ class _NodePanel extends ConsumerWidget {
           ],
         ],
         _label('When'),
-        if (!node.isAgentWork) _TimeRow(
+        if (node.canSchedule) _TimeRow(
           label: 'Start',
           value: node.startAt,
           readOnly: readOnly,
@@ -320,7 +331,7 @@ class _NodePanel extends ConsumerWidget {
             },
           ),
         ],
-        if (!node.isAgentWork) const SizedBox(height: 6),
+        if (node.canSchedule) const SizedBox(height: 6),
         _TimeRow(
           label: 'Due',
           value: node.dueAt,
@@ -339,7 +350,7 @@ class _NodePanel extends ConsumerWidget {
           _label('Reminders'),
           NodeReminders(node: node, readOnly: readOnly),
         ],
-        if (!readOnly && !node.isTimed && node.canSchedule) ...[
+        if (!readOnly && !node.isTimed && node.canHaveEvent) ...[
           const SizedBox(height: 10),
           _AskTucson(node: node),
         ],
@@ -386,6 +397,95 @@ class _NodePanel extends ConsumerWidget {
   }
 }
 
+/// One of several, from a menu.
+class _Choice<T> extends StatelessWidget {
+  const _Choice({super.key, required this.values, required this.selected, required this.label, required this.onSelect});
+  final List<T> values;
+  final T selected;
+  final String Function(T) label;
+  final ValueChanged<T>? onSelect;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<int>(
+    enabled: onSelect != null,
+    tooltip: '',
+    color: VaColors.panel,
+    onSelected: (i) => onSelect!(values[i]),
+    itemBuilder: (_) => [
+      for (final (i, v) in values.indexed)
+        PopupMenuItem(value: i, height: 34, child: Text(label(v), style: TextStyle(fontSize: 13, fontWeight: v == selected ? FontWeight.w700 : null))),
+    ],
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(children: [
+        Flexible(child: Text(label(selected), overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: selected == null ? VaColors.muted : VaColors.text))),
+        if (onSelect != null) Icon(Icons.expand_more_rounded, size: 16, color: VaColors.muted),
+      ]),
+    ),
+  );
+}
+
+/// How an Ironforge Session was planned: what it is expected to use of the
+/// Claude accounts, whether that is a guess, or why it has no time.
+class _IfsPlanned extends ConsumerWidget {
+  const _IfsPlanned({required this.node});
+  final PlanNode node;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final plan = ref.watch(ifsPlanProvider).value;
+    Object? of(String k) => switch (plan?[k]) { final Map m => m[node.id], _ => null };
+    final est = of('sessions'), why = of('unplaced');
+    final text = why is String && !node.isTimed
+        ? 'No time yet: $why.'
+        : est is Map && est['estUsd'] is num
+        ? 'About US\$${(est['estUsd'] as num).toStringAsFixed(0)} of Claude use${est['guess'] == true ? ', a guess: too few sessions have finished' : ', from finished sessions'}.'
+        : node.isTimed ? 'Planned; it starts under a signed Deliverable.' : 'Planned by the room in the Claude accounts.';
+    return Padding(
+      key: const ValueKey('ifs-planned'),
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(text, style: TextStyle(fontSize: 12, color: VaColors.muted)),
+    );
+  }
+}
+
+/// What came of a Session. TUCSON weighs what comes next, silently.
+class _OutcomeEditor extends ConsumerWidget {
+  const _OutcomeEditor({required this.node, required this.readOnly});
+  final PlanNode node;
+  final bool readOnly;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final o = node.outcome;
+    void save(SessionOutcome? next) => ref.read(historyProvider.notifier).apply(ref.read(editsProvider).setOutcome(node.id, next));
+    if (readOnly && o == null) return const SizedBox.shrink();
+    return Column(key: const ValueKey('outcome'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _label('Outcome'),
+      _Segmented<OutcomeResult?>(
+        values: const [null, ...OutcomeResult.values],
+        selected: o?.result,
+        label: (r) => r?.label ?? '—',
+        color: (r) => switch (r) { OutcomeResult.done => VaColors.success, OutcomeResult.failed => VaColors.danger, null => null, _ => VaColors.warning },
+        onSelect: readOnly ? null : (r) => r == o?.result ? null : save(r == null ? null : SessionOutcome(result: r, text: o?.text ?? '', refs: o?.refs ?? const [])),
+      ),
+      if (o != null) ...[
+        const SizedBox(height: 6),
+        _Field(
+          key: const ValueKey('outcome-text'),
+          value: o.text,
+          hint: readOnly ? '' : 'What came of it',
+          maxLines: 5,
+          readOnly: readOnly,
+          onCommit: (v) => save(o.copyWith(text: v.trim(), by: 'operator')),
+        ),
+        if (o.refs.isNotEmpty) Text(o.refs.join(' · '), style: TextStyle(fontSize: 12, color: VaColors.muted)),
+        if (o.by != 'operator') Text('Said by ${o.by == Executors.ironforge ? 'Ironforge' : 'TUCSON'}', style: TextStyle(fontSize: 12, color: VaColors.muted)),
+      ],
+    ]);
+  }
+}
+
 /// Where a node sits in the Standing Order and what doing it takes: area,
 /// repetition, estimate, objectives; for a Session also its context (block,
 /// LETR: location, energy, minimum stretch, resources).
@@ -418,11 +518,29 @@ class _Planning extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _label(session ? 'Session' : 'Planning'),
-        _row('Area', _Segmented<String?>(
+        _row('Area', _Choice<String?>(
+          key: const ValueKey('area'),
           values: _areas,
           selected: node.area,
-          label: (v) => switch (v) { null => '—', Areas.project => 'Proj', Areas.admin => 'Admin', Areas.personal => 'Pers', Areas.recreational => 'Rec', _ => v },
+          label: (v) => v == null ? '—' : Areas.label(v),
           onSelect: readOnly ? null : (v) => save(node.copyWith(area: v), 'Area'),
+        )),
+        if (const {NodeKind.project, NodeKind.milestone, NodeKind.deliverable, NodeKind.task}.contains(node.kind))
+          _row('Sessions', _Choice<bool?>(
+            key: const ValueKey('software'),
+            values: const [null, true, false],
+            selected: node.software,
+            label: (v) => switch (v) { null => 'As above it', true => 'Software: Ironforge\'s', false => 'Mine' },
+            onSelect: readOnly ? null : (v) => save(node.copyWith(software: v), 'Who does its Sessions'),
+          )),
+        _row('SOC', _Field(
+          key: const ValueKey('soc'),
+          value: node.soc ?? '',
+          hint: readOnly ? '—' : 'soc:… (the block with its text)',
+          readOnly: readOnly,
+          onCommit: (v) => text(v) != null && !Refs.isSoc(text(v)!)
+              ? invalid(const FormatException('A reference to a SOC block: soc:<block id>.'))
+              : save(node.copyWith(soc: text(v)), 'SOC'),
         )),
         _row('Estimate', _Field(
           key: const ValueKey('estimate'),
@@ -638,6 +756,7 @@ class _Insights extends StatelessWidget {
     if (a.overdue.contains(id)) add(Icons.flag_rounded, VaColors.danger, 'Overdue');
     if (a.slipped.contains(id)) add(Icons.history_rounded, VaColors.warning, 'Slipped: its time passed and it never started');
     if (a.openDecisions.contains(id)) add(Icons.call_split_rounded, VaColors.warning, 'Decision open: take a scenario below');
+    if (Cascade.spanHint(node) case final hint?) add(Icons.straighten_rounded, VaColors.muted, hint);
     final conflicts = [
       for (final l in data.liveLinks)
         if (a.conflicts.contains(l.id) && (l.from == id || l.to == id)) l.from == id ? l.to : l.from,
@@ -971,7 +1090,7 @@ class _AskTucsonState extends ConsumerState<_AskTucson> {
 
   static String requestFor(PlanNode n) {
     return 'Find a slot for this plan node and put it there.\n'
-        'Node: ${n.id} — ${n.kind.label.toLowerCase()} "${n.title}".\n'
+        'Node: ${n.id} — ${n.label} "${n.title}".\n'
         'When: a slot that fits the LETR factors${n.dueAt != null ? ', before it is due ${formatDateTime(n.dueAt!)}' : ''}.\n'
         'Read its context with plan_overview. In calendar_propose, set '
         'extendedProperties.private.tucsonNode to "${n.id}": the node carries the event itself.';

@@ -54,5 +54,5 @@ models:
   secom: { model: claude-opus-5-6, effort: medium }
   worker: { model: claude-sonnet-5-6, effort: medium }
   verifier: { model: claude-opus-5-6, effort: medium }
-compactAt: 150000
+compactAt: 140000
 runner: [forge, run]

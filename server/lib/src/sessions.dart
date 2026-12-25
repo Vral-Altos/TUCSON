@@ -7,11 +7,14 @@ import 'schedule.dart';
 
 /// One Session placed in a context.
 class SessionSlot {
-  const SessionSlot(this.session, this.start, this.end, this.block, this.calendarId, this.area);
+  const SessionSlot(this.session, this.start, this.end, this.block, this.calendarId, this.area, {this.late = false});
   final PlanNode session;
   final DateTime start, end;
   final LetrContext block;
   final String calendarId, area;
+
+  /// Only after its due date was there room.
+  final bool late;
 }
 
 class SessionPlan {
@@ -29,8 +32,9 @@ class SessionPlan {
 }
 
 /// Fits unscheduled Sessions into free time in their contexts ([ContextResolver]), in
-/// Standing Order priority: project order, then sequence, dependencies
-/// first (TUCSON vNext part 6). Pure: [plan] reads the plan and returns
+/// the Standing Order's order ([SchedulingQueue]), dependencies first, before
+/// their due dates while there is room. Only his Sessions: Ironforge's have a
+/// lane of their own ([IfsPlanner]). Pure: [plan] reads the plan and returns
 /// slots; [SessionScheduler] proposes and commits them.
 abstract final class SessionPlanner {
   static String _date(DateTime wall) =>
@@ -65,6 +69,23 @@ abstract final class SessionPlanner {
     required DateTime to,
     Set<String> leave = const {},
   }) {
+    final first = _plan(data, now: now, from: from, to: to, leave: leave);
+    final late = {for (final s in first.placed) if (s.late) s.session.id};
+    if (late.isEmpty) return first;
+    // What would miss its date chooses first, if that helps.
+    final second = _plan(data, now: now, from: from, to: to, leave: leave, urgent: late);
+    final still = second.placed.where((s) => s.late).length;
+    return still < late.length && second.placed.length >= first.placed.length ? second : first;
+  }
+
+  static SessionPlan _plan(
+    PlanData data, {
+    required DateTime now,
+    required DateTime from,
+    required DateTime to,
+    required Set<String> leave,
+    Set<String> urgent = const {},
+  }) {
     final cfg = data.contextSettings;
     final contexts = ContextResolver(data);
     final offset = cfg.offset;
@@ -79,9 +100,8 @@ abstract final class SessionPlanner {
     final rollouts = Rollouts(data);
     for (final n in data.nodes.values) {
       // What is only possible takes no time from the plan.
-      if (n.startAt == null || n.status == NodeStatus.dropped || rollouts.stateOf(n) != RolloutState.on) continue;
-      // Scheduled work and Events take up time, in Google Calendar or not.
-      if (!n.isFromCalendar && (n.endAt == null || !n.kind.canHoldEvent)) continue;
+      if (!n.takesTime || n.status == NodeStatus.dropped || rollouts.stateOf(n) != RolloutState.on) continue;
+      if (!n.isFromCalendar && n.endAt == null) continue;
       if (contexts.isShift(n)) continue; // the day's kind, not one block of it
       if (_allDay(n, offset)) continue; // holidays, reminders: not busy
       busy.add((n.startAt!.toUtc().subtract(buffer), (n.endAt ?? n.startAt!.add(const Duration(minutes: 30))).toUtc().add(buffer)));
@@ -89,20 +109,10 @@ abstract final class SessionPlanner {
 
     final segments = contexts.segments(start, to, advisory: false);
 
-    // Sessions in Standing Order order, each with its list (for sequence).
-    final uso = Uso.of(data, now: now, horizon: to.difference(now).isNegative ? Duration.zero : to.difference(now));
-    // Priority = who picks first; only dependencies force an order in time.
-    final order = <(PlanNode, String area)>[];
-    for (final p in uso.projects) {
-      for (final i in p.tasks) {
-        if (i.node.kind == NodeKind.session) order.add((i.node, Areas.project));
-      }
-    }
-    for (final MapEntry(:key, :value) in uso.areas.entries) {
-      for (final i in value) {
-        if (i.node.kind == NodeKind.session) order.add((i.node, key));
-      }
-    }
+    // Who comes first in the Standing Order picks first; only dependencies
+    // force an order in time.
+    final queue = [for (final q in SchedulingQueue.sessions(data, now: now)) if (!q.session.isAgentWork) q];
+    final order = [...queue.where((q) => urgent.contains(q.session.id)), ...queue.where((q) => !urgent.contains(q.session.id))];
 
     final deps = <String, List<String>>{}, parents = <String, List<String>>{};
     for (final l in data.liveLinks) {
@@ -111,7 +121,7 @@ abstract final class SessionPlanner {
     }
     final ends = <String, DateTime>{}; // node → when it is done by (timed or placed)
     for (final n in data.nodes.values) {
-      if (n.endAt != null || n.startAt != null) ends[n.id] = (n.endAt ?? n.startAt!).toUtc();
+      if (n.startAt != null) ends[n.id] = (n.endAt ?? n.startAt!).toUtc();
     }
 
     final placed = <SessionSlot>[];
@@ -124,10 +134,22 @@ abstract final class SessionPlanner {
 
     bool free(DateTime s, DateTime e) => !busy.any((b) => s.isBefore(b.$2) && b.$1.isBefore(e));
 
-    for (final (s, area) in order) {
-      if (s.isAgentWork) continue; // agents do it, in their own time
+    /// When [id] is over: its own time, else that of all its open Sessions.
+    DateTime? doneBy(String id) {
+      if (ends[id] case final e?) return e;
+      final open = [for (final l in data.liveLinks) if (l.from == id && l.kind == LinkKind.breakdown && !data.nodes[l.to]!.status.isClosed) l.to];
+      DateTime? last;
+      for (final k in open) {
+        final e = data.nodes[k]!.kind == NodeKind.session ? ends[k] : doneBy(k);
+        if (e == null) return null;
+        if (last == null || e.isAfter(last)) last = e;
+      }
+      return last;
+    }
+
+    for (final QueuedSession(session: s, :area, :due) in order) {
       // Its time is busy already, and what depends on it comes after it.
-      if (s.isTimed || s.scheduledEventId != null) {
+      if (s.isTimed) {
         kept.add(s.id);
         continue;
       }
@@ -159,7 +181,7 @@ abstract final class SessionPlanner {
       for (final d in {...?deps[s.id], for (final p in parents[s.id] ?? const <String>[]) ...?deps[p]}) {
         final n = data.nodes[d];
         if (n == null || n.status.isClosed) continue;
-        final e = ends[d];
+        final e = doneBy(d);
         if (e == null) {
           waits = n.title;
           break;
@@ -184,12 +206,13 @@ abstract final class SessionPlanner {
           windows.add((x.start, x.end, x.shown));
         }
       }
+      final before = due != null && due.toUtc().isAfter(earliest) ? due.toUtc() : null;
       for (final (open, close, block) in windows) {
         var t = open.isBefore(earliest) ? earliest : open;
         // Step through the window in 5-minute steps from each obstacle.
         while (!t.add(need).isAfter(close) && !t.add(length).isAfter(to)) {
           if (free(t, t.add(need))) {
-            slot = SessionSlot(s, t, t.add(length), block, cfg.calendarFor(area), area);
+            slot = SessionSlot(s, t, t.add(length), block, cfg.calendarFor(area), area, late: before != null && t.add(length).isAfter(before));
             break;
           }
           final blocking = busy.where((x) => t.isBefore(x.$2) && x.$1.isBefore(t.add(need))).map((x) => x.$2).reduce((a, b) => a.isAfter(b) ? a : b);
@@ -251,6 +274,7 @@ class SessionScheduler {
             'end': _iso(s.end, cfg.offset),
             'block': s.block.name,
             'calendarId': s.calendarId,
+            if (s.late) 'late': 'after its due date: no room before it',
           },
       ],
       'unplaced': [for (final MapEntry(:key, :value) in p.unplaced.entries) {'sessionId': key, 'title': data.nodes[key]?.title, 'why': value}],
@@ -260,7 +284,7 @@ class SessionScheduler {
     if (p.placed.isEmpty || dryRun) return {...out, 'proposal': null};
     out['proposal'] = await proposals.submit(
       summary: 'Schedule ${p.placed.length} Session${p.placed.length == 1 ? '' : 's'}',
-      reason: 'Standing Order priority (project order, sequence, dependencies) into matching contexts (doctrine §4–5).',
+      reason: 'Standing Order priority (threads, sequence, dependencies, due dates) into matching contexts (doctrine §4–5).',
       trigger: trigger.isEmpty ? null : trigger,
       changes: [
         for (final s in p.placed)
@@ -279,5 +303,94 @@ class SessionScheduler {
       ],
     );
     return out;
+  }
+
+  static const orderTrigger = 'order';
+
+  /// The Standing Order turned round for [tasks]: proposes that their Sessions
+  /// exchange times, so that who comes first now is first in time, and waits
+  /// for him. Only Sessions alike (length and context) exchange, from a day
+  /// ahead on; an exchange that would break a dependency or a due date is not
+  /// made. Null: nothing would move. [revises]: the proposal it replaces.
+  Future<Map<String, Object?>?> reorder(PlanData data, Set<String> tasks, {String? revises}) async {
+    final now = _clock().toUtc(), from = now.add(const Duration(hours: 24));
+    final leave = await proposals.leaveAlone(data, except: revises);
+    final alike = <String, List<QueuedSession>>{};
+    for (final q in SchedulingQueue.sessions(data, now: now)) {
+      final s = q.session;
+      if (!tasks.contains(q.task.id) || !s.takesTime || !s.isFromCalendar || s.seriesId != null || s.endAt == null || s.status != NodeStatus.planned) continue;
+      if (!s.startAt!.isAfter(from) || leave.contains(s.id)) continue;
+      final c = s.context;
+      (alike['${s.duration!.inMinutes}|${c?.block}|${c?.energyTier}|${c?.location}|${c?.minBlockMinutes}'] ??= []).add(q);
+    }
+    var next = data;
+    final moves = <PlanNode>[];
+    for (final group in alike.values) {
+      final slots = [for (final q in group) q.session]..sort((a, b) => a.startAt!.compareTo(b.startAt!));
+      final moved = [
+        for (final (i, q) in group.indexed)
+          if (!q.session.startAt!.isAtSameMomentAs(slots[i].startAt!)) q.session.copyWith(startAt: slots[i].startAt, endAt: slots[i].endAt),
+      ];
+      if (moved.isEmpty) continue;
+      final due = {for (final q in group) q.session.id: q.due};
+      if (moved.any((s) => due[s.id] != null && s.endAt!.isAfter(due[s.id]!) && !data.nodes[s.id]!.endAt!.isAfter(due[s.id]!))) continue;
+      final after = next.after(PlanEdits(next, (_) => '', clock: () => now).updateNodes(moved));
+      if (_outOfOrder(after, now) > _outOfOrder(next, now)) continue;
+      next = after;
+      moves.addAll(moved);
+    }
+    if (moves.isEmpty) return null;
+    final offset = data.contextSettings.offset;
+    return proposals.submit(
+      summary: 'New order: ${moves.length} Sessions exchange times',
+      reason: 'The Standing Order changed. Nothing moves unless you allow it.',
+      trigger: orderTrigger,
+      revises: revises,
+      waitFor: 'the order changed, and these have their time already',
+      changes: [
+        for (final s in moves)
+          Change(
+            action: 'update', calendarId: s.calendarId!, eventId: s.eventId,
+            event: {'start': {'dateTime': _iso(s.startAt!, offset)}, 'end': {'dateTime': _iso(s.endAt!, offset)}},
+            why: s.startAt!.isBefore(data.nodes[s.id]!.startAt!) ? 'earlier: it comes first now' : 'later: others come first now',
+          ),
+      ],
+    );
+  }
+
+  /// Dependencies that are out of order in time, those between Tasks by
+  /// their Sessions.
+  static int _outOfOrder(PlanData data, DateTime now) {
+    final a = PlanAnalysis.of(data, now: now);
+    List<PlanNode> work(String id) => [
+      if (data.nodes[id]!.isTimed) data.nodes[id]!,
+      for (final k in a.children[id] ?? const <String>[]) if (data.nodes[k]!.isTimed && !data.nodes[k]!.status.isClosed) data.nodes[k]!,
+    ];
+    var n = 0;
+    for (final l in data.liveLinks) {
+      if (l.kind != LinkKind.dependency) continue;
+      for (final x in work(l.from)) {
+        for (final y in work(l.to)) {
+          if (y.startAt!.isBefore(x.effectiveEnd!)) n++;
+        }
+      }
+    }
+    return n;
+  }
+}
+
+/// The Tasks of the Standing Order, in order, to see what turned round.
+abstract final class PlanOrder {
+  static List<String> of(PlanData data, DateTime now) => [for (final (t, _) in Uso.of(data, now: now, horizon: null).tasks) t.id];
+
+  /// Tasks that swapped places with another between [before] and [after].
+  static Set<String> turned(List<String> before, List<String> after) {
+    final was = {for (final (i, id) in before.indexed) id: i};
+    final common = [for (final id in after) if (was.containsKey(id)) id];
+    return {
+      for (var i = 0; i < common.length; i++)
+        for (var j = i + 1; j < common.length; j++)
+          if (was[common[i]]! > was[common[j]]!) ...[common[i], common[j]],
+    };
   }
 }

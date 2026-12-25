@@ -117,16 +117,6 @@ class Reconcile {
         writes += change.writes.length;
         data = data.after(change);
       }
-      final doubled = more ? const <PlanNode>[] : Reconciler.doubled(data);
-      if (doubled.isNotEmpty) {
-        final change = PlanEdits(data, plan.newId, clock: () => now)
-            .updateNodes([for (final t in doubled) t.copyWith(startAt: null, endAt: null)], label: 'Its Session has the time');
-        steps.add(change);
-        data = data.after(change);
-        for (final t in doubled) {
-          merged.add({'kept': t.title, 'keptId': t.id, 'why': 'its time only repeated its Session\'s: the Session has it', 'at': _iso(t.startAt)});
-        }
-      }
       if (!apply) {
         asked.addAll([for (final m in _open(data, [...reserved, ..._doubts(data, since)])) {..._pair(m, data.nodes[m.keepId]!, data.nodes[m.dropId]!), 'why': m.why}]);
         break;

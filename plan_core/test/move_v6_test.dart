@@ -124,7 +124,8 @@ void main() {
       'p': doc('project', more: {'startAt': at, 'endAt': to, 'notes': 'Mine'}), 'q': doc('goal', more: {'startAt': at, 'dueAt': to}),
       'e': doc('event', more: {'startAt': at, 'endAt': at}), 'n': doc('note', more: {'pin': 1.0}),
     }, []);
-    expect((d.nodes['p']!.dueAt, d.nodes['p']!.notes), (to, startsWith('Mine\n\nHad the time 2026-12-28T02:00')));
+    expect(d.nodes['p']!.dueAt, to);
+    expect(d.nodes['p']!.notes, startsWith('Mine\n\nHad the time 2026-12-28T02:00'));
     expect(d.nodes['q']!.dueAt, to);
     expect((d.nodes['e']!.startAt, d.nodes['e']!.endAt, d.nodes['n']!.pin), (at, null, 1.0));
     expect(m.cases.keys, containsAll(['time off a project', 'time off a goal', 'end without a span']));

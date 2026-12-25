@@ -15,7 +15,9 @@ import 'package:service_mesh/service_mesh.dart';
 
 import 'src/calendar_api.dart';
 import 'src/calendar_mirror.dart';
+import 'src/ifs.dart';
 import 'src/plan.dart';
+import 'src/plan_model.dart';
 import 'src/proposals.dart';
 import 'src/reconcile.dart';
 import 'src/reminder_store.dart';
@@ -27,16 +29,19 @@ export 'src/backup.dart';
 export 'src/calendar_api.dart';
 export 'src/calendar_mirror.dart';
 export 'src/credentials.dart';
+export 'src/ifs.dart';
+export 'src/move.dart';
 export 'src/plan.dart';
-export 'src/proactive.dart';
-export 'src/processing_digest.dart';
+export 'src/plan_model.dart';
 export 'src/proposals.dart';
+export 'src/reactions.dart';
 export 'src/reconcile.dart';
 export 'src/reminder_store.dart';
 export 'src/reminders.dart';
 export 'src/rollouts.dart';
 export 'src/schedule.dart';
 export 'src/sessions.dart';
+export 'src/updates.dart';
 
 base class TucsonServer extends MCPServer with ToolsSupport {
   TucsonServer(
@@ -60,8 +65,8 @@ base class TucsonServer extends MCPServer with ToolsSupport {
              'has TUCSON open (and goes through by itself after he leaves). Only what is his alone to allow (other '
              "people's events, whole series, invitations) waits for him. "
              'Every change is a version: calendar_versions and calendar_rollback. '
-          "The operator's plan (goals → subtasks, dependencies, conditional branches, scheduled blocks; calendar "
-          'events are its Events, scheduled Tasks and Sessions) is in plan_overview; follow taken branches, treat contingent items '
+          "The operator's plan (goals → Sessions, dependencies, conditional branches; only Milestones, Deliverables, Sessions "
+          'and Events have a time, a Task has a due date) is in plan_overview; follow taken branches, treat contingent items '
           'as possible, ignore off-plan ones. Edit the plan with the plan_* tools on your own judgement: every '
           'edit is logged (plan_changes) and revertible (plan_revert).',
        ) {
@@ -110,8 +115,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
                 'eventId': Schema.string(description: 'For update and delete.'),
                 'event': Schema.object(
                   description: 'Calendar API event fields. create: summary, start, end (and optional description, '
-                      'location, colorId, transparency, reminders). For a block made for a plan node, add '
-                      '"extendedProperties": {"private": {"tucsonNode": "<node id>"}} so the plan links them. '
+                      'location, colorId, transparency, reminders). For the time of a Session, Milestone or Deliverable, add '
+                      '"extendedProperties": {"private": {"tucsonNode": "<node id>"}}: that node holds it (never a Task: give the '
+                      'time to a Session of it). '
                       'update: only the fields to change. '
                       'Times as {"dateTime": "...+08:00", "timeZone": "Asia/Singapore"} or {"date": "YYYY-MM-DD"}.',
                 ),
@@ -166,8 +172,8 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         'includeRetired': Schema.bool(),
       }, readOnly: true): _preferences,
       _tool('plan_overview',
-          "The operator's plan from the TUCSON app, interpreted: every open node (goal, project, milestone, feature, "
-          'task, subtask, session, event, decision, note) with its times and flags — offPlan (only behind a rejected '
+          "The operator's plan from the TUCSON app, interpreted: every open node (goal, subgoal, strategy, project, milestone, "
+          'deliverable, stratagem, task, session, event, decision, note) with its times and flags — offPlan (only behind a rejected '
           'branch: that scenario did not happen), contingent (behind a pending branch: may happen), blocked (an '
           'unfinished dependency first), overdue, slipped, openDecision — the links (breakdown, dependency, branch '
           'with its condition and outcome; conflict when scheduled out of order), the open decisions and the next '
@@ -200,13 +206,15 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'start and priority. Each says if it is contingent.',
           {'limit': Schema.int(description: 'Default 20.')}, readOnly: true): (a) => plan.nextActions(limit: _int(a, 'limit', 20, 100)),
       _tool('plan_create_node',
-          'Adds a node to the plan. It must hang from its level above (goal → project → milestone → feature (optional) → '
-          'task → subtask (optional) → session): give parentId; only a goal, an event, a decision, a note, and a task with '
-          'an area or a recurrence need none. Goes on the named canvas (default: the first Flow canvas), next to its parent '
+          'Adds a node to the plan. It must hang from a level above that may hold it: subgoal (goal), strategy (subgoal, goal), '
+          'project (strategy, subgoal, goal), milestone (project), deliverable (milestone, project), stratagem (deliverable, '
+          'milestone), task (stratagem, deliverable, milestone), session (task). Give parentId; only a goal, an event, a decision, a '
+          'note, and a task with an area or a recurrence need none. A time (startAt) only for a milestone, deliverable, session or '
+          'event; everything else has dueAt. Goes on the named canvas (default: the first Flow canvas), next to its parent '
           'when parentId is given (and linked from it: kind inferred — broader → narrower is a breakdown, out of a '
           'decision a branch, else a dependency — or linkKind), or at x/y.',
           {
-            'kind': Schema.string(description: 'goal | project | milestone | feature | task | subtask | session | event | decision | note. Default task.'),
+            'kind': Schema.string(description: '${NodeKind.values.map((k) => k.name).join(' | ')}. Default task.'),
             'title': Schema.string(),
             'calendarId': Schema.string(description: 'With rollouts: the calendar its event goes in once one of them is taken.'),
             'notes': Schema.string(),
@@ -227,8 +235,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       _tool('plan_update_node',
           'Changes a node: kind, title, status (planned, active, done, dropped), priority (0-3), notes, startAt / '
           'endAt / dueAt (ISO 8601 with offset), or clear: [startAt, endAt, dueAt]. A calendar event keeps the '
-          "calendar's title and times (move it with calendar_propose). kind: an Event that is work becomes a task or "
-          'session and keeps its time and Google event. parentId: hangs it there instead.',
+          "calendar's title and times (move it with calendar_propose). kind: an Event that is work becomes a session (with "
+          'parentId: of that Task, or of a new Task under that Milestone or Deliverable) and keeps its time and Google event. '
+          'parentId: hangs it there instead. outcome: what came of a Session.',
           {
             'id': Schema.string(),
             'kind': Schema.string(),
@@ -241,6 +250,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'endAt': Schema.string(),
             'dueAt': Schema.string(),
             ..._planningFields,
+            'outcome': Schema.object(description: 'A session\'s: {result: done | partly | failed | blocked, text, refs: [soc:…, forge:…, a URL]}. done closes it.'),
             'clear': Schema.list(items: Schema.string(), description: 'Fields to clear: startAt, endAt, dueAt, or a planning field.'),
             'reason': Schema.string(),
           }, required: ['id']): (a) {
@@ -248,11 +258,21 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         return a['rollouts'] is List ? _following(edit) : edit;
       },
       _tool('uso_get',
-          'The Unified Standing Order (Planning Protocol 2), generated from the plan: pinboard (pinned by hand), then '
-          'open projects by priority, each with its open tasks, subtasks and Sessions for the next horizonDays in '
-          'sequence order (dependencies first; blocked and after say what waits), then non-project work by area, then '
-          'daily/recurring work. No time blocks or deadlines are set by it.',
+          'The Unified Standing Order, computed from the plan: pinboard (pinned by hand), then threads of work side by side (one a project, '
+          'by priority, and one an area for work outside projects; merged and named as he set them), each with its open Deliverables and '
+          'their Tasks for the next horizonDays in sequence order (dependencies first; blocked and after say what waits), then everyday '
+          'and recurring work. Order only: no times, and never Sessions (schedule_queue has those without a time).',
           {'horizonDays': Schema.int(description: 'Default 21.')}, readOnly: true): (a) => plan.uso(horizonDays: _int(a, 'horizonDays', 21, 120)),
+      _tool('uso_threads',
+          'Merges, names and orders the threads of the Standing Order: these come first, in this order; every other project and area is a '
+          'thread of its own after them. Replaces the setting ([]: none).',
+          {
+            'threads': Schema.list(items: Schema.object(properties: {
+              'name': Schema.string(description: "Empty: its first member's name."),
+              'members': Schema.list(items: Schema.string(), description: 'project:<node id> | area:<area>; several: one thread.'),
+            })),
+            'reason': Schema.string(),
+          }, required: ['threads']): (a) => plan.usoThreads(a['threads'] is List ? a['threads'] as List : const [], reason: '${a['reason'] ?? ''}'),
       _tool('uso_pin', 'Pins nodes (or notes) to the USO pinboard, after what is pinned.', {
         'ids': Schema.list(items: Schema.string()),
         'reason': Schema.string(),
@@ -263,7 +283,8 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       }, required: ['ids']): (a) => plan.usoPin(_ids(a, 'ids'), pin: false, reason: '${a['reason'] ?? ''}'),
       _tool('uso_reorder',
           'Sets the USO order: ids get sequence 1, 2, 3… (one project\'s or area\'s work, or projects among the same '
-          'priority); pinboard: true reorders the pinboard instead. Project priorities stay as the operator set them.',
+          'priority); pinboard: true reorders the pinboard instead. Project priorities stay as the operator set them. A new '
+          'order changes no time: where Sessions have theirs already, exchanging them is proposed to him.',
           {
             'ids': Schema.list(items: Schema.string()),
             'pinboard': Schema.bool(),
@@ -271,7 +292,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           }, required: ['ids']): (a) => plan.usoReorder(_ids(a, 'ids'), pinboard: a['pinboard'] == true, reason: '${a['reason'] ?? ''}'),
       _tool('plan_frontload',
           'Frontloading (Planning Protocol 3), applied atomically and logged as one change: for each task, its '
-          'objectives, context (LETR), estimate and area; subtasks (breakdown from the task); and Sessions — '
+          'objectives, context (LETR), estimate and area; and Sessions (one for a simple Task, several of at most 2 h for a complex one) — '
           'date-agnostic work units (no start or end) with estMinutes, objectives and context, linked from the task '
           'and from any other tasks they serve. What to write is your judgement; this only applies it.',
           {
@@ -279,7 +300,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
               items: Schema.object(properties: {
                 'taskId': Schema.string(),
                 ..._planningFields,
-                'subtasks': Schema.list(items: Schema.object(properties: {'title': Schema.string(), 'notes': Schema.string(), ..._planningFields})),
                 'sessions': Schema.list(items: Schema.object(properties: {
                   'title': Schema.string(),
                   'notes': Schema.string(),
@@ -291,6 +311,14 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'reason': Schema.string(),
           }, required: ['items']): (a) => plan.frontload([for (final i in (a['items'] as List? ?? const [])) (i as Map).cast<String, Object?>()],
               reason: '${a['reason'] ?? ''}'),
+      _tool('plan_add_sessions',
+          'The last step of processing: gives Tasks that have none their Sessions, without a time: one for a simple Task, several smaller '
+          "ones by its estimate for a longer one. Those of software work are Ironforge's. For Sessions with objectives of their own: plan_frontload.",
+          {
+            'taskIds': Schema.list(items: Schema.string()),
+            'minutes': Schema.int(description: "Instead of each Task's estMinutes."),
+            'reason': Schema.string(),
+          }, required: ['taskIds']): (a) => plan.addSessions(_ids(a, 'taskIds'), minutes: (a['minutes'] as num?)?.toInt(), reason: '${a['reason'] ?? ''}'),
       _tool('plan_delete_nodes', 'Deletes nodes everywhere, with their links and placements (not calendar events).', {
         'ids': Schema.list(items: Schema.string()),
         'reason': Schema.string(),
@@ -376,6 +404,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'copy': Schema.bool(description: "Start from copies of that Rollout's events."),
             'branchLinkId': Schema.string(description: 'The branch it goes with: then the branch\'s outcome is its status.'),
             'notes': Schema.string(),
+            'contingency': Schema.string(description: 'The SOC contingency it comes from, soc:<block id> (empty: none).'),
             'reason': Schema.string(),
           }, required: ['name', 'conditions']): (a) => rollouts.create(a),
       _tool('rollout_update', 'Changes a Rollout: name, conditions, notes, order, what is in it and which Default events it leaves out.', {
@@ -383,6 +412,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         'name': Schema.string(),
         'conditions': Schema.list(items: Schema.string()),
         'notes': Schema.string(),
+        'contingency': Schema.string(description: 'The SOC contingency it comes from, soc:<block id> (empty: none).'),
         'order': Schema.num(),
         'alternativeTo': Schema.string(),
         'branchLinkId': Schema.string(),
@@ -408,9 +438,10 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         return _thenMirror(rollouts.resolve(_str(a, 'rollout'), status, reason: '${a['reason'] ?? ''}'));
       },
       _tool('processing_list',
-          'What needs processing, as the operator sees it: what he unscheduled or put there, your questions, and what the '
-          'audit finds now (noParent, noChildren, wrongLevel, looksLikeWork: an Event that reads like work, '
-          'doesNotAddUp: estimates or dates that do not fit a milestone), each with a suggestion.',
+          'T-processing: what is still to be broken down, level by level, as the operator sees it: what he put there, your questions, and '
+          'what the audit finds now (noParent; noChildren: nothing of the next level under it; wrongLevel; looksLikeWork: an Event that '
+          'reads like work; doesNotAddUp: estimates or dates that do not fit), each with a suggestion. It never sets a time: '
+          'schedule_queue has what waits for one.',
           {
             'snoozed': Schema.bool(description: 'Also what is snoozed.'),
             'limit': Schema.int(description: 'Default 100.'),
@@ -420,12 +451,12 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'when you are not sure; what you are sure of, do. Refused when he answered it already.',
           {
             'nodeIds': Schema.list(items: Schema.string()),
-            'reason': Schema.string(description: '${ProcessingReason.values.map((r) => r.name).join(' | ')}. Default added.'),
+            'reason': Schema.string(description: '${ProcessingReason.values.where((r) => r != ProcessingReason.unscheduled).map((r) => r.name).join(' | ')}. Default added.'),
             'detail': Schema.string(description: 'One line on why, for him.'),
             'suggestion': Schema.object(description: 'One tap accepts it.', properties: {
-              'action': Schema.string(description: 'schedule | parent | convert | merge | drop | breakdown | unlink | done'),
+              'action': Schema.string(description: 'parent | convert | merge | drop | breakdown | unlink | done'),
               'text': Schema.string(description: 'What he reads: "Put under Milestone …".'),
-              'params': Schema.object(description: 'parent: parentId. convert: kind, parentId. merge: keepId, dropId. schedule: startAt, endAt.'),
+              'params': Schema.object(description: 'parent: parentId. convert: kind, parentId. merge: keepId, dropId.'),
             }),
             'why': Schema.string(),
           }, required: ['nodeIds']): (a) => plan.addProcessing(_ids(a, 'nodeIds'), a),
@@ -451,8 +482,9 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'reason': Schema.string(),
           }, required: ['changeId']): (a) => plan.revert(_str(a, 'changeId'), force: a['force'] == true, reason: '${a['reason'] ?? ''}'),
       _tool('schedule_sessions',
-          'Fits unscheduled Sessions into free time in their contexts (context_list: context.block by name, else energyTier), in Standing '
-          'Order priority (project order, sequence, dependencies first), on off-shift days only (shift days come '
+          'Fits his unscheduled Sessions (never a Task, nor an Ironforge Session: ifs_plan) into free time in their contexts (context_list: '
+          "context.block by name, else energyTier), in the Standing Order's order, dependencies first, before their due dates while there is "
+          'room (late says when there was not), on off-shift days only (shift days come '
           'from the calendar), around events with a buffer. Sessions already on the calendar are kept (minimum '
           'disruption; running it again changes nothing); so are those he took off or turned down in the last day. '
           'Returns what it placed and why the rest were not; the placements go through calendar_propose\'s way '
@@ -463,17 +495,23 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'dryRun': Schema.bool(description: 'Only say where they would go. Default false.'),
             'trigger': Schema.string(description: 'What prompted it (e.g. "after shift", "USO updated").'),
           }): _scheduleSessions,
+      _tool('schedule_queue', 'What waits for a time: Sessions, and what was taken off the calendar.', {}, readOnly: true): (_) => plan.queue(),
+      _tool('ifs_plan',
+          "Plans Ironforge's Sessions (executor ironforge): a start and length in a lane of their own, no Google event, none of his time. In the "
+          "Standing Order's order, spread over the days and, where there is not enough, over the weeks by the room in the Claude accounts "
+          '(weeks: roomUsd and plannedUsd, at API prices); never more than there is. guess: too few finished sessions to know what it uses. '
+          'Runs by itself daily and when there are new ones. A planned start is not a start: Ironforge begins only under a signed Deliverable.',
+          {'dryRun': Schema.bool(description: 'Only say what it would plan. Default false.')}): (a) => ifs.run(dryRun: a['dryRun'] == true),
       _tool('tucson_reminder_settings',
-          "The operator's push-reminder settings: per calendar TUCSON's default reminders (null: none set) and "
-          "whether its Google default reminders count, the Session and deadline defaults, and the presets. An event "
-          'is reminded only by its own reminders, its Google reminders, or these defaults.',
+          "The operator's push-reminder settings: per calendar TUCSON's default reminders (null: none set), the Session and deadline "
+          "defaults, and the presets. Only what he set in TUCSON is pushed: a node's own reminders, or these defaults; Google "
+          "Calendar's own popups are Google's.",
           {}, readOnly: true): (_) => _reminderSettings(),
       _tool('tucson_set_reminder_settings',
           'Changes the reminder settings (only what is given; only on the operator\'s say-so). Reminders in the '
           'short forms of plan_update_node.reminders.',
           {
             'calendars': Schema.object(description: 'Calendar id → TUCSON default reminders (a list; [] = none; null = unset).'),
-            'useGoogleDefault': Schema.object(description: "Calendar id → true to count that calendar's Google default reminders."),
             'sessions': Schema.list(items: Schema.string(), description: 'Default for unplaced Sessions.'),
             'deadlines': Schema.list(items: Schema.string(), description: 'Default for anything due (e.g. 1d@09:00 due, 0d@09:00 due).'),
             'presets': Schema.list(
@@ -527,12 +565,12 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       }, required: ['reason']): (a) => plan.saveContextSettings(a),
       _tool('calendar_sync',
           'Mirrors the calendars shown in Google Calendar (14 days back, 90 ahead) into the plan now (it also runs '
-          'every 30 minutes and after each commit). One object is one node: an event made for a Task or Session '
-          '(extendedProperties.private.tucsonNode) is that node\'s own; the rest are Event nodes. An open Task or '
-          'Session whose event was deleted in Google goes to the Processing list.',
+          'every 30 minutes and after each commit). One object is one node: an event made for a Session, Milestone or Deliverable '
+          '(extendedProperties.private.tucsonNode) is that node\'s own; the rest are Event nodes. An open one whose event was deleted '
+          'in Google waits for a time again (schedule_queue).',
           {}): (_) => mirror.sync(),
       _tool('calendar_reconcile',
-          'Finds what is in the plan twice (an Event that is a Task\'s or Session\'s, two Events for one thing) and '
+          'Finds what is in the plan twice (an Event that is a Session\'s, two Events for one thing) and '
           'makes each pair one object: sure pairs are merged and a second Google event deleted, doubtful ones go on '
           'the Processing list. Default a dry run: read it first. Undo: plan_revert the planChanges and '
           'calendar_rollback the calendarVersions. It also runs by itself after the calendar changes.',
@@ -551,6 +589,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   final CalendarMirror mirror;
   final Proposals proposals;
   late final SessionScheduler sessions = SessionScheduler(db, plan, proposals, clock: _clock);
+  late final IfsScheduler ifs = IfsScheduler(db, plan, clock: _clock);
   late final rollouts = RolloutService(plan, schedule, calendar, clock: _clock);
   final Telemetry? telemetry;
   final DateTime Function() _clock;
@@ -567,8 +606,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
               'id': c['id'],
               'name': c['name'],
               'tucsonDefault': s.calendars[c['id']] == null ? null : shorts(s.calendars[c['id']]!),
-              'googleDefault': [for (final m in s.googleCalendarDefaults[c['id']] ?? const <int>[]) Reminder(minutes: m).short],
-              'useGoogleDefault': s.googleDefaults.contains(c['id']),
             },
       ],
       'sessions': shorts(s.sessions),
@@ -592,13 +629,6 @@ base class TucsonServer extends MCPServer with ToolsSupport {
         }
       }
       s = s.copyWith(calendars: cals);
-    }
-    if (a['useGoogleDefault'] case final Map m) {
-      final on = {...s.googleDefaults};
-      for (final e in m.entries) {
-        e.value == true ? on.add('${e.key}') : on.remove('${e.key}');
-      }
-      s = s.copyWith(googleDefaults: on);
     }
     if (a.containsKey('sessions')) s = s.copyWith(sessions: list(a['sessions'], 'sessions'));
     if (a.containsKey('deadlines')) s = s.copyWith(deadlines: list(a['deadlines'], 'deadlines'));
@@ -642,11 +672,13 @@ base class TucsonServer extends MCPServer with ToolsSupport {
   /// The planning fields (USO and Sessions) any node can carry.
   static Map<String, Schema> get _planningFields => {
     'rollouts': Schema.list(items: Schema.string(), description: 'The Rollouts (ids or names) it is in; none or []: Default, in all of them.'),
-    'area': Schema.string(description: 'Non-project work: admin | personal | recreational | … (project work is its project\'s).'),
+    'form': Schema.string(description: "A deliverable's: deliverable (default) | feature | deadline."),
+    'soc': Schema.string(description: 'The SOC block with its text for people (reasoning, specification): soc:<block id>.'),
+    'area': Schema.string(description: "Work outside projects: ${Areas.all.skip(1).join(' | ')} | … (project work is its project's)."),
+    'software': Schema.bool(description: "On a project, milestone, deliverable or task: Sessions made under it are Ironforge's (true) or his (false)."),
     'executor': Schema.string(
-      description: 'ironforge: agents do it (a task, subtask or session). It keeps order, dependencies, due date and state, '
-          'never has a start, end or calendar event, and its project\'s director is told by itself. none: his work again. '
-          'What it breaks down into inherits it.',
+      description: 'A session only. ironforge: an Ironforge Session (IFS): agents do it, at a planned start in a lane of its own, without a '
+          "Google event. none: his. Sessions of software work are Ironforge's unless you say none.",
     ),
     'sequence': Schema.num(description: 'Order within its project or area in the USO (lower first).'),
     'recurrence': Schema.string(description: 'daily | weekdays | an RRULE (FREQ=WEEKLY;BYDAY=MO,TH) | none.'),
@@ -688,6 +720,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     final started = DateTime.now();
     CallToolResult result;
     try {
+      if (await PlanModel.refusal(db) case final why?) throw ScheduleError(why);
       result = _json(await handler(request.arguments ?? const {}));
     } on ScheduleError catch (e) {
       result = _error({'error': e.message, 'details': ?e.details});
@@ -853,8 +886,12 @@ base class TucsonServer extends MCPServer with ToolsSupport {
     final d = await db.get('${PlanCollections.nodes}/$id');
     if (d == null) throw FormatException('tucsonNode: no node $id in the plan');
     final n = PlanNode.fromFields(id, d.data);
-    if (n.isAgentWork) throw FormatException('"${n.title}" is agent work: it takes no time in his calendar');
-    if (n.kind == NodeKind.event || !n.kind.canHoldEvent || n.isFromCalendar) return c;
+    if (n.isAgentWork) throw FormatException('"${n.title}" is an Ironforge Session: it has no event in his calendar (ifs_plan)');
+    if (!n.kind.canHoldEvent) {
+      throw FormatException('"${n.title}" is a ${n.label}: only a session, milestone, deliverable or event has a time. '
+          'Make a Session of it (plan_add_sessions) and give that the time');
+    }
+    if (n.kind == NodeKind.event || n.isFromCalendar) return c;
     return Change(action: c.action, calendarId: c.calendarId, event: {...c.event, 'summary': n.title}, why: c.why);
   }
 

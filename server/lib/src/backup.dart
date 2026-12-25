@@ -9,14 +9,18 @@ import 'calendar_api.dart';
 /// values in Firestore's own encoding, so nothing is lost), taken before a
 /// migration. A backup holds the operator's plan: keep it out of git.
 abstract final class Backup {
+  /// The plan itself: what a move changes and a restore puts back.
+  static const plan = [
+    'tucson_plan_nodes', 'tucson_plan_links', 'tucson_plan_canvases', 'tucson_plan_placements', 'tucson_plan_processing',
+    'tucson_plan_answers', 'tucson_plan_rollouts', 'tucson_plan_settings',
+  ];
   static const collections = [
-    'tucson_plan_nodes', 'tucson_plan_links', 'tucson_plan_canvases', 'tucson_plan_placements',
-    'tucson_plan_changes', 'tucson_plan_sync', 'tucson_proposals', 'tucson_versions',
-    'tucson_overrides', 'tucson_preferences', 'tucson_plan_processing', 'tucson_plan_answers', 'tucson_plan_rollouts', 'tucson_contexts',
+    ...plan, 'tucson_contexts', 'tucson_plan_changes', 'tucson_plan_sync', 'tucson_proposals', 'tucson_versions',
+    'tucson_overrides', 'tucson_preferences',
   ];
 
   /// Writes every collection to [dir], and with [calendar] every Google event
-  /// from a month back to a year ahead (`google_events.json`: calendar id →
+  /// from the start of last month to a year ahead (`google_events.json`: calendar id →
   /// events as Google returns them); returns the count of each.
   static Future<Map<String, int>> save(Firestore db, Directory dir, {CalendarApi? calendar}) async {
     if (dir.existsSync() && dir.listSync().isNotEmpty) throw FormatException('${dir.path} is not empty');
@@ -32,7 +36,8 @@ abstract final class Backup {
       final ids = [for (final c in await calendar.listCalendars()) c['id'] as String];
       final events = await Future.wait([
         for (final id in ids)
-          calendar.listEvents(id, timeMin: now.subtract(const Duration(days: 31)), timeMax: now.add(const Duration(days: 366)), max: 100000),
+          // Whole months, so that two backups of a month have the same span.
+          calendar.listEvents(id, timeMin: DateTime.utc(now.year, now.month - 1), timeMax: DateTime.utc(now.year + 1, now.month + 1), max: 100000),
       ]);
       File('${dir.path}/google_events.json').writeAsStringSync(jsonEncode(Map.fromIterables(ids, events)));
       counts['google_events'] = events.fold(0, (n, e) => n + e.length);

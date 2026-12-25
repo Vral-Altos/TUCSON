@@ -42,6 +42,8 @@ void main() {
       const PlanNode(id: 'P', kind: NodeKind.project, title: 'P', priority: 3),
       const PlanNode(id: 'Q', kind: NodeKind.project, title: 'Q', priority: 1),
       const PlanNode(id: 'T', kind: NodeKind.task, title: 'Write spec'),
+      const PlanNode(id: 'Pt', kind: NodeKind.task, title: 'Pt'),
+      const PlanNode(id: 'Qt', kind: NodeKind.task, title: 'Qt'),
       session('A', block: 'peak', est: 120, created: DateTime.utc(2026, 1, 1)),
       session('D', block: 'peak', created: DateTime.utc(2026, 1, 2)),
       session('B', tier: 2, created: DateTime.utc(2026, 1, 3)),
@@ -54,8 +56,10 @@ void main() {
       event('holiday', sgt(12, 9, 0), sgt(12, 10, 0)), // all day: not busy
     ];
     final links = [
-      for (final s in ['A', 'D', 'B', 'C', 'E', 'Z', 'T']) link('P', s),
-      link('Q', 'F'),
+      for (final t in ['T', 'Pt']) link('P', t),
+      for (final s in ['A', 'D', 'B', 'C', 'E', 'Z']) link('Pt', s),
+      link('Q', 'Qt'),
+      link('Qt', 'F'),
       link('A', 'D', LinkKind.dependency),
       link('T', 'E', LinkKind.dependency),
     ];
@@ -143,5 +147,36 @@ void main() {
     expect(byId(run(only([])))['X']!.start, sgt(12, 8, 18)); // the evening peak
     // Coffee at 11:00: the strong block (tier 2) is tier 1 from 11:50.
     expect(byId(run(only([event('coffee', sgt(12, 8, 11), sgt(12, 8, 11, 30), title: 'Coffee')])))['X']!.start, sgt(12, 8, 11, 50));
+  });
+
+  test('one that has an outcome is over: it gets no time; one of recurring work and one under no Task do', () {
+    final data = plan();
+    final over = run(PlanData(
+      nodes: {...data.nodes, 'A': data.nodes['A']!.copyWith(outcome: const SessionOutcome(result: OutcomeResult.partly))},
+      links: data.links, contexts: data.contexts, contextSettings: data.contextSettings,
+    ));
+    expect(byId(over).keys, isNot(contains('A')));
+    final loose = run(PlanData(
+      nodes: {
+        for (final n in [data.nodes['gcal_shift']!, session('L', block: 'peak'), session('R', block: 'peak'),
+          const PlanNode(id: 'daily', kind: NodeKind.task, title: 'Daily', area: Areas.personal, recurrence: 'FREQ=DAILY')]) n.id: n,
+      },
+      links: {'r': const PlanLink(id: 'r', from: 'daily', to: 'R', kind: LinkKind.breakdown)},
+      contexts: data.contexts, contextSettings: data.contextSettings,
+    ));
+    expect(byId(loose).keys, unorderedEquals(['L', 'R']));
+  });
+
+  test('due dates: before the date while there is room; said when there was none', () {
+    final data = plan();
+    PlanData due(DateTime at) => PlanData(
+      nodes: {...data.nodes, 'F': data.nodes['F']!.copyWith(dueAt: at)},
+      links: data.links, contexts: data.contexts, contextSettings: data.contextSettings,
+    );
+    // F comes last in the order (Q, !), but is due after the first evening.
+    final first = byId(run(due(sgt(12, 9, 0))))['F']!;
+    expect((first.start.isBefore(sgt(12, 9, 0)), first.late), (true, false));
+    final missed = byId(run(due(sgt(12, 8, 12))))['F']!;
+    expect(missed.late, isTrue);
   });
 }

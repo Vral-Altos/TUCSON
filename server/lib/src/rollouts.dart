@@ -40,11 +40,18 @@ class RolloutService {
       'by': r.by,
       if (r.set != null) 'alternatives': [for (final o in Rollouts.ordered(d)) if (o.id != r.id && o.set == r.set) o.name],
       'branchLinkId': ?r.branchId,
+      'contingency': ?r.contingency,
       if (r.notes.isNotEmpty) 'notes': r.notes,
       'nodes': [for (final n in own) node(n)],
       'leavesOut': [for (final id in r.omits) if (d.nodes[id] case final n?) node(n)],
       'overlaps': [for (final (a, b) in all.overlaps(r.id, from: _clock())) '"${a.title}" and "${b.title}" at ${_iso(b.startAt)}'],
     };
+  }
+
+  static String? _contingency(Object? v) {
+    final ref = v is String ? v.trim() : '';
+    if (ref.isEmpty) return null;
+    return Refs.isSoc(ref) ? ref : throw const FormatException('contingency: a reference to a SOC block, soc:<block id>');
   }
 
   Future<Map<String, Object?>> list() async {
@@ -66,7 +73,7 @@ class RolloutService {
     if (d.rollouts.values.any((r) => r.name.toLowerCase() == name.toLowerCase())) throw FormatException('there is a Rollout "$name" already');
     _checkBranch(d, a['branchLinkId']);
     final other = a['alternativeTo'] == null ? null : _find(d, '${a['alternativeTo']}');
-    final (change, id) = _edits(d).createRollout(name, conditions: _strings(a['conditions']), alternativeTo: other?.id, copy: a['copy'] == true,
+    final (change, id) = _edits(d).createRollout(name, contingency: _contingency(a['contingency']), conditions: _strings(a['conditions']), alternativeTo: other?.id, copy: a['copy'] == true,
         branchId: a['branchLinkId'] as String?, notes: '${a['notes'] ?? ''}', by: 'tucson');
     return _save(d, change, id, 'New Rollout "$name"', '${a['reason'] ?? ''}');
   }
@@ -108,6 +115,7 @@ class RolloutService {
       notes: a['notes'] is String ? a['notes'] as String : r.notes,
       order: a['order'] is num ? (a['order'] as num).toDouble() : r.order,
       branchId: a['branchLinkId'] as String? ?? r.branchId,
+      contingency: a.containsKey('contingency') ? _contingency(a['contingency']) : r.contingency,
       set: set,
     )));
     for (final (k, omitted) in const [('leaveOut', true), ('putBack', false)]) {

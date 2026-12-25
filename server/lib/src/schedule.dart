@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:plan_core/plan_core.dart' show CascadeError, PlanCollections, PlanNode;
 import 'package:service_mesh/service_mesh.dart';
 
 import 'calendar_api.dart';
@@ -153,18 +154,19 @@ class Schedule {
   /// Validates [changes] against the live calendar and stores them as a
   /// pending proposal. Writes nothing to the calendar. [onCanvas]: one the app
   /// draws for the operator to answer; it says what is his alone to allow
-  /// (`manual`), and refuses what nobody can write.
+  /// (`manual`; [ask]: this always is, and why), and refuses what nobody can write.
   Future<Map<String, Object?>> propose({
     required String summary,
     required String reason,
     String? trigger,
     required List<Change> changes,
     bool onCanvas = false,
+    String? ask,
     Map<String, Object?> extra = const {},
   }) async {
     if (changes.isEmpty) throw ScheduleError('A proposal needs at least one change.');
     final stored = <Map<String, Object?>>[];
-    final diff = <String>[], manual = <String>[];
+    final diff = <String>[], manual = <String>[?ask];
     final calendars = onCanvas ? await calendar.listCalendars() : const <Map<String, dynamic>>[];
     for (final (i, c) in changes.indexed) {
       final n = 'Change ${i + 1}';
@@ -204,6 +206,12 @@ class Schedule {
           throw ScheduleError('$n: calendar ${c.calendarId} is read-only.');
         }
         if (reserved(c, before) case final why?) manual.add('"${(before ?? after)!['summary'] ?? '(untitled)'}": $why');
+      }
+      if (((c.event['extendedProperties'] as Map?)?['private'] as Map?)?['tucsonNode'] case final String id) {
+        final d = await db.get('${PlanCollections.nodes}/$id');
+        if (d == null) throw ScheduleError('$n: no node $id in the plan.');
+        final node = PlanNode.fromFields(id, d.data);
+        if (!node.canHaveEvent) throw ScheduleError('$n: "${node.title}" (${node.label}) has no event in his calendar: give the time to a Session of his.');
       }
       final private = (after?['extendedProperties'] as Map?)?['private'] as Map?;
       stored.add({
@@ -277,6 +285,8 @@ class Schedule {
           throw ScheduleError('$n: no action "${c.action}".');
       }
     } on FormatException catch (e) {
+      throw ScheduleError('$n: ${e.message}');
+    } on CascadeError catch (e) {
       throw ScheduleError('$n: ${e.message}');
     }
     final clear = [for (final x in (c.node['clear'] as List? ?? const [])) '$x'];

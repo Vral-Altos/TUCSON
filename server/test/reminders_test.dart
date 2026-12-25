@@ -73,29 +73,16 @@ void main() {
     expect((await db.get('${PlanCollections.nodes}/e1'))!.data['remindAt'], isNull);
   });
 
-  test('a Google override pushes at its time, once', () async {
-    await device();
-    await node(event('Call with Ana', sgt(4, 15), google: [10], cal: 'work'));
-    expect(await reminders().run(), 'reminders: sent 0, 1 tick(s) asked');
-    expect(ticks.single, (sgt(4, 14, 50), 'tucson-reminders-${sgt(4, 14, 50).millisecondsSinceEpoch ~/ 60000}'));
-    now = sgt(4, 14, 50);
-    expect(await reminders().run(), 'reminders: sent 1');
-    expect(data().single, allOf(containsPair('title', 'Call with Ana'), containsPair('body', 'In 10 min · 15:00–16:00'),
-        containsPair('url', '/?n=Call+with+Ana'), containsPair('kind', 'events')));
-    now = sgt(4, 14, 51);
-    expect(await reminders().run(), 'reminders: sent 0');
-    expect((await db.get('${PlanCollections.nodes}/Call with Ana'))!.data['remindAt'], isNull);
-  });
-
-  test("a calendar's Google default counts only when turned on for it", () async {
+  test("Google's own popups, an event's or its calendar's, are Google's: nothing is pushed for them", () async {
     await device(prefs: {});
     await db.set(CalendarMirror.statusPath, {'calendarList': [{'id': 'work', 'defaultReminders': [10]}]});
-    await node(event('e1', sgt(4, 15), googleDefault: true, cal: 'work'));
-    expect(await reminders().run(), 'reminders: sent 0');
+    await node(event('e1', sgt(4, 15), google: [10], cal: 'work'));
+    await node(event('e2', sgt(4, 15), googleDefault: true, cal: 'work'));
+    for (final t in [sgt(4, 14, 20), sgt(4, 14, 50), sgt(4, 15)]) {
+      now = t;
+      expect(await reminders().run(), 'reminders: sent 0');
+    }
     expect(ticks, isEmpty);
-    await db.set('users/u1/notifyPrefs/tucson', {ReminderSettings.googleDefaultsKey: ['work']});
-    expect(await reminders().run(), 'reminders: sent 0, 1 tick(s) asked, 1 re-stamped');
-    expect(ticks.single.$1, sgt(4, 14, 50));
   });
 
   test('several TUCSON reminders fire once each, incl. before the end and an absolute time', () async {
@@ -165,8 +152,13 @@ void main() {
     expect(await reminders().run(), 'reminders: sent 0');
   });
 
-  test('deadlines: 09:00 SGT on the day and the day before by default; overridable to none', () async {
+  test('deadlines: only once he turned them on: 09:00 SGT on the day and the day before; overridable to none', () async {
     await device();
+    now = sgt(4, 9);
+    await node(PlanNode(id: 'd0', kind: NodeKind.task, title: 'Off', dueAt: sgt(4, 0)));
+    expect(await reminders().run(), 'reminders: sent 0');
+    await db.delete('${PlanCollections.nodes}/d0');
+    await device(prefs: {'deadlines': true});
     now = sgt(4, 8, 30); // the sweep before asks for a tick at 09:00
     await node(PlanNode(id: 'd1', kind: NodeKind.task, title: 'File taxes', dueAt: sgt(4, 0)));
     await node(PlanNode(id: 'd2', kind: NodeKind.task, title: 'Send deck', dueAt: sgt(5, 17)));
@@ -191,25 +183,18 @@ void main() {
     expect(data().single['title'], 'Due today: Send deck');
   });
 
-  test('Standing Order: pushed when TUCSON\'s changes reorder it, not on the first look', () async {
-    await device();
+  test('quiet: a day of plan changes, by every hand, pushes nothing', () async {
+    await device(prefs: {'enabled': true});
     await node(PlanNode(id: 'a', kind: NodeKind.task, title: 'Alpha', pin: 1));
-    expect(await reminders().run(), 'reminders: sent 0');
-    expect((await db.get(Reminders.statePath))!.data['usoSignature'], isA<String>());
-
-    // A change that leaves the order alone: nothing.
-    await db.add(PlanCollections.changes, {'summary': 'Renamed notes', 'at': now.add(const Duration(seconds: 1))});
-    now = now.add(const Duration(minutes: 1));
-    expect(await reminders().run(), 'reminders: sent 0');
-
-    await node(PlanNode(id: 'b', kind: NodeKind.task, title: 'Bravo', pin: 0));
-    await db.add(PlanCollections.changes, {'summary': 'Pinned Bravo first', 'at': now.add(const Duration(seconds: 1))});
-    now = now.add(const Duration(minutes: 1));
-    expect(await reminders().run(), 'reminders: sent 1');
-    expect(data().single, allOf(containsPair('title', 'Standing Order changed'), containsPair('body', 'Pinned Bravo first · First: Bravo'), containsPair('kind', 'standingOrder')));
-
-    sent.clear();
-    now = now.add(const Duration(minutes: 1));
-    expect(await reminders().run(), 'reminders: sent 0');
+    for (var h = 0; h < 24; h++) {
+      now = sgt(4, h);
+      await node(PlanNode(id: 'n$h', kind: NodeKind.task, title: 'New $h', pin: -h.toDouble(), dueAt: sgt(5, 0)));
+      await node(PlanNode(id: 's$h', kind: NodeKind.session, title: 'Session $h', startAt: now.add(const Duration(minutes: 20)), endAt: now.add(const Duration(minutes: 50))));
+      await node(event('e$h', now.add(const Duration(minutes: 30)), google: [10], cal: 'work'));
+      await db.add(PlanCollections.changes, {'summary': 'Reordered', 'at': now});
+      await db.set('${PlanCollections.processing}/n$h', ProcessingItem(nodeId: 'n$h', reason: ProcessingReason.noParent).toFields());
+      expect(await reminders().run(), 'reminders: sent 0');
+    }
+    expect([sent, ticks], [isEmpty, isEmpty]);
   });
 }

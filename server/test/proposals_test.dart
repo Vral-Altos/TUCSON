@@ -193,7 +193,7 @@ void main() {
 
   test('the plan and the calendar in one: both go through, both come back', () async {
     final e = gym();
-    await db.set('${PlanCollections.nodes}/t', const PlanNode(id: 't', kind: NodeKind.task, title: 'Pack', area: 'personal').toFields());
+    await db.set('${PlanCollections.nodes}/t', const PlanNode(id: 't', kind: NodeKind.session, title: 'Pack').toFields());
     Future<Map<String, Object?>> node() async => (await db.get('${PlanCollections.nodes}/t'))!.data;
     final bad = proposals.submit(summary: 's', reason: 'r', changes: [
       Change(action: 'plan_update', calendarId: 'primary', nodeId: 't', node: const {'startAt': '2026-11-06T18:00:00+08:00', 'endAt': '2026-11-06T17:00:00+08:00'}),
@@ -209,8 +209,8 @@ void main() {
     expect(((await node())['startAt'], apis.calendars['primary']![e['id']]!['status']), (null, 'confirmed'));
   });
 
-  test('an event for a Task is that Task; what he turned down is left alone for a day', () async {
-    await db.set('${PlanCollections.nodes}/t', const PlanNode(id: 't', kind: NodeKind.task, title: 'Pack', area: 'personal').toFields());
+  test('an event for a Session is that Session; what he turned down is left alone for a day', () async {
+    await db.set('${PlanCollections.nodes}/t', const PlanNode(id: 't', kind: NodeKind.session, title: 'Pack').toFields());
     final c = Change(action: 'create', calendarId: 'primary', event: const {
       'summary': 'Pack', 'start': {'dateTime': '2026-11-06T20:00:00+08:00'}, 'end': {'dateTime': '2026-11-06T21:00:00+08:00'},
       'extendedProperties': {'private': {'tucsonNode': 't'}},
@@ -229,33 +229,21 @@ void main() {
     expect(await db.list(PlanCollections.nodes), hasLength(1)); // no Event beside it
   });
 
-  test('proactive: one morning pass, only when there is news; a clash later in the day, once settled', () async {
-    Future<String> run() => Proactive(db, clock: () => now).run();
-    Future<List<Doc>> asked() => db.list('messages');
-    Future<void> event(String id, int hour, {DateTime? updated}) => db.set('${PlanCollections.nodes}/$id', PlanNode(
-      id: id, kind: NodeKind.event, title: id, source: NodeSources.calendar, calendarId: 'primary', eventId: id,
-      startAt: DateTime.utc(2026, 11, 7, hour), endAt: DateTime.utc(2026, 11, 7, hour + 1), updatedAt: updated ?? now).toFields());
-
-    now = DateTime.utc(2026, 11, 5, 22); // 06:00
-    expect(await run(), contains('quiet'));
-    now = DateTime.utc(2026, 11, 5, 23); // 07:00
-    await event('coffee', 2);
-    expect(await run(), contains('queued'));
-    expect(await run(), contains('not again yet'));
-    final m = (await asked()).single.data;
-    expect([m['threadId'], m['text']], ['tucson-2026-11-06', contains('"coffee"')]);
-
-    now = DateTime.utc(2026, 11, 6, 3); // 11:00
-    await event('lunch', 5); // clashes with nothing
-    expect(await run(), contains('nothing that matters'));
-    await event('call', 2);
-    expect(await run(), contains('still changing'));
-    now = now.add(const Duration(minutes: 20));
-    expect(await run(), contains('1 change'));
-    expect((await asked()), hasLength(2));
-
-    now = DateTime.utc(2026, 11, 6, 23, 30); // the next morning: nothing new
-    expect(await run(), contains('nothing new'));
-    expect((await asked()), hasLength(2));
+  test('no way to a time for a Task: neither an event for it, nor a time in the plan, and nothing is kept of the try', () async {
+    await db.set('${PlanCollections.nodes}/t', const PlanNode(id: 't', kind: NodeKind.task, title: 'Pack', area: 'personal').toFields());
+    for (final c in [
+      Change(action: 'create', calendarId: 'primary', event: const {
+        'summary': 'Pack', 'start': {'dateTime': '2026-11-06T20:00:00+08:00'}, 'end': {'dateTime': '2026-11-06T21:00:00+08:00'},
+        'extendedProperties': {'private': {'tucsonNode': 't'}},
+      }),
+      Change(action: 'plan_update', calendarId: 'primary', nodeId: 't', node: const {'startAt': '2026-11-06T18:00:00+08:00', 'endAt': '2026-11-06T19:00:00+08:00'}),
+    ]) {
+      for (final open in [false, true]) {
+        if (open) await looking();
+        await expectLater(proposals.submit(summary: 's', reason: 'r', changes: [c]), throwsA(isA<ScheduleError>()), reason: c.action);
+      }
+    }
+    expect([apis.writes, await db.list(TucsonCollections.proposals)], [isEmpty, isEmpty]);
+    expect((await db.get('${PlanCollections.nodes}/t'))!.data['startAt'], isNull);
   });
 }

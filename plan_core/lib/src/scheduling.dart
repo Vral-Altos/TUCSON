@@ -16,10 +16,13 @@ class QueueEntry {
 
 /// A Session in the order it gets to choose its time.
 class QueuedSession {
-  const QueuedSession(this.session, this.task, this.thread, {this.due});
+  const QueuedSession(this.session, this.task, this.thread, {required this.area, this.due});
   final PlanNode session;
   final PlanNode task;
   final UsoThread thread;
+
+  /// [Areas.project], or its Task's area outside projects.
+  final String area;
 
   /// The earliest due date of its Task and what that is part of.
   final DateTime? due;
@@ -35,7 +38,7 @@ abstract final class SchedulingQueue {
     final items = {for (final i in data.openProcessing(now)) if (isScheduling(i)) i.nodeId: i};
     return [
       for (final n in data.nodes.values)
-        if (!n.isTimed && !n.status.isClosed && n.canSchedule && !a.offPath.contains(n.id) && !a.possible.contains(n.id))
+        if (!n.isTimed && !n.status.isClosed && n.canSchedule && n.outcome == null && !a.offPath.contains(n.id) && !a.possible.contains(n.id))
           if (n.kind == NodeKind.session || items.containsKey(n.id))
             QueueEntry(n, detail: items[n.id]?.detail ?? '', suggestion: items[n.id]?.suggestion, item: items[n.id]),
     ];
@@ -44,7 +47,8 @@ abstract final class SchedulingQueue {
   /// [i] asks for a time, not for a breakdown or a decision.
   static bool isScheduling(ProcessingItem i) => i.reason == ProcessingReason.unscheduled || i.suggestion?.action == 'schedule';
 
-  /// Open Sessions in the order they choose their time: the Standing Order's
+  /// Open Sessions (none that has an outcome: it is over) in the order they
+  /// choose their time: the Standing Order's
   /// Tasks, each Task's Sessions by sequence.
   static List<QueuedSession> sessions(PlanData data, {required DateTime now, PlanAnalysis? analysis}) {
     final a = analysis ?? PlanAnalysis.of(data, now: now);
@@ -55,15 +59,38 @@ abstract final class SchedulingQueue {
     final out = <QueuedSession>[], seen = <String>{};
     for (final (task, thread) in Uso.of(data, now: now, horizon: null, analysis: a).tasks) {
       final due = dueOf(a, data, task.id);
+      final area = _inProject(a, data, task.id) ? Areas.project : task.area ?? 'other';
       final own = [
         for (final k in a.children[task.id] ?? const <String>[])
-          if (data.nodes[k] case final s? when s.kind == NodeKind.session && !s.status.isClosed && !a.offPath.contains(k) && !a.possible.contains(k) && seen.add(k)) s,
+          if (data.nodes[k] case final s? when s.kind == NodeKind.session && !s.status.isClosed && s.outcome == null && !a.offPath.contains(k) && !a.possible.contains(k) && seen.add(k)) s,
       ];
       for (final s in Uso.ordered(own, deps)) {
-        out.add(QueuedSession(s, task, thread, due: s.dueAt != null && (due == null || s.dueAt!.isBefore(due)) ? s.dueAt : due));
+        out.add(QueuedSession(s, task, thread, area: area, due: s.dueAt != null && (due == null || s.dueAt!.isBefore(due)) ? s.dueAt : due));
       }
     }
+    // Last, so that none is lost: those of recurring work, and those that hang
+    // from no Task yet (the audit asks about them).
+    final rest = [
+      for (final s in data.nodes.values)
+        if (s.kind == NodeKind.session && !s.status.isClosed && s.outcome == null && !a.offPath.contains(s.id) && !a.possible.contains(s.id) && !seen.contains(s.id))
+          if ((a.parents[s.id] ?? const <String>[]).every((p) => !data.nodes[p]!.status.isClosed)) s,
+    ];
+    for (final s in Uso.ordered(rest, deps)) {
+      final over = data.nodes[a.parents[s.id]?.firstOrNull] ?? s;
+      final area = _inProject(a, data, s.id) ? Areas.project : over.area ?? 'other';
+      out.add(QueuedSession(s, over, const UsoThread(id: 'area:other', name: '', members: ['area:other']), area: area, due: dueOf(a, data, s.id)));
+    }
     return out;
+  }
+
+  static bool _inProject(PlanAnalysis a, PlanData data, String id) {
+    final seen = {id}, stack = [id];
+    while (stack.isNotEmpty) {
+      final x = stack.removeLast();
+      if (data.nodes[x]!.kind == NodeKind.project) return true;
+      stack.addAll([for (final p in a.parents[x] ?? const <String>[]) if (seen.add(p)) p]);
+    }
+    return false;
   }
 
   /// The earliest due date of [id] and everything it is part of.

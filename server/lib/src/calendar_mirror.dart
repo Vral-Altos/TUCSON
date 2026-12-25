@@ -10,15 +10,14 @@ const operatorOffset = '+08:00';
 
 /// Mirrors Google Calendar into the plan. One object is one node (DECISIONS.md
 /// 22/12/26): a calendar event is the node that holds its id, whatever its
-/// kind. An event nobody holds goes to the Task or Session it was made for
+/// kind. An event nobody holds goes to the node it was made for (a Session, Milestone or Deliverable)
 /// (`extendedProperties.private.tucsonNode`), else becomes an Event node
 /// (`calendarNodeId`). The calendar owns title, times, link and colour; kind,
 /// notes, priority, status, links and placements stay the operator's.
 ///
 /// An event that disappears from the calendar: an Event is dropped (kept,
 /// struck through, so links to it survive) when the operator added to it, else
-/// deleted; an open Task or Session goes back to the Processing list for a new
-/// time. The status document also lists the calendars (`calendars`: id, name,
+/// deleted; an open Session is waiting for a time again. The status document also lists the calendars (`calendars`: id, name,
 /// colour, primary, writable) for the app's pickers: the app's own Google
 /// token has only the `calendar.events` scope.
 ///
@@ -150,7 +149,7 @@ class CalendarMirror {
           }(),
       ]);
     }
-    // Made for a Task or Session that has no event yet: it is that node's. An
+    // Made for a node that has no event yet: it is that node's. An
     // Event node of an earlier sync, or one cut loose, takes its own back.
     var linked = 0;
     final forOther = <String, PlanNode>{}; // new Event node → the node it was made for
@@ -161,7 +160,7 @@ class CalendarMirror {
         final d = docs[madeFor] ?? await db.get('${PlanCollections.nodes}/$madeFor');
         if (d != null) {
           final n = existing[madeFor] ?? PlanNode.fromFields(madeFor, d.data);
-          if (n.kind.canHoldEvent && !n.isFromCalendar && n.scheduledEventId == null && n.status != NodeStatus.dropped && !owner.containsKey(madeFor)) {
+          if (n.canHaveEvent && !n.isFromCalendar && n.scheduledEventId == null && n.status != NodeStatus.dropped && !owner.containsKey(madeFor)) {
             docs[madeFor] = d;
             existing[madeFor] = n;
             claim(madeFor, e);
@@ -186,7 +185,7 @@ class CalendarMirror {
       final had = series[n.seriesId!];
       if (had == null || (n.updatedAt ?? DateTime(0)).isAfter(had.updatedAt ?? DateTime(0))) series[n.seriesId!] = n;
     }
-    // A series he made work (Tasks, Sessions) stays that in what is still to
+    // A series he made work (Sessions) stays that in what is still to
     // come into range, under the same parent.
     final workSeries = <String, PlanNode>{};
     for (final n in existing.values) {
@@ -334,12 +333,12 @@ class CalendarMirror {
     };
   }
 
-  /// An event made for [n], which cannot hold it (a milestone, or a Task that
-  /// has one): work, probably.
+  /// An event made for [n], which cannot hold it (a Task, or what has one
+  /// already): work, probably.
   static ProcessingItem _madeFor(String id, PlanNode n, DateTime now) {
-    final task = n.kind == NodeKind.task || n.kind == NodeKind.subtask;
+    final task = n.kind == NodeKind.task;
     final kind = task ? NodeKind.session : NodeKind.task;
-    final parent = task || n.kind == NodeKind.milestone || n.kind == NodeKind.feature;
+    final parent = task || Cascade.fits(n.kind, NodeKind.task);
     return ProcessingItem(
       nodeId: id,
       reason: ProcessingReason.looksLikeWork,

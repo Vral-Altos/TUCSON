@@ -57,6 +57,7 @@ void main() {
     env.clear();
     apis = await FakeApis.start();
     db = Firestore(emulator.client());
+    await db.set(PlanModel.path, PlanModel.mark(PlanNode.model, DateTime.utc(2026)));
     await connect({
       CredentialKeys.calendarClientId: 'client',
       CredentialKeys.calendarClientSecret: 'shh',
@@ -86,14 +87,40 @@ void main() {
 
   Map<String, dynamic> event(String id) => apis.calendars['primary']![id]!;
 
-  test('agent work: marked, inherited, and refused a time', () async {
-    final task = await ok('plan_create_node', {'kind': 'task', 'title': 'Build it', 'area': 'admin', 'executor': 'ironforge'});
-    final child = await ok('plan_create_node', {'kind': 'session', 'title': 'Part one', 'parentId': task['nodeId']});
-    expect((await db.get('tucson_plan_nodes/${child['nodeId']}'))!.data['executor'], 'ironforge');
-    final timed = await fails('plan_update_node', {'id': task['nodeId'], 'startAt': '2026-11-06T20:00:00+08:00', 'endAt': '2026-11-06T21:00:00+08:00'});
-    expect(timed['error'], contains('agent work'));
-    final event = await fails('plan_create_node', {'kind': 'goal', 'title': 'G', 'executor': 'ironforge'});
-    expect(event['error'], contains('agent work'));
+  test('Ironforge Sessions: only Sessions; those of software work by themselves; a time, but no event', () async {
+    final gym = apis.addEvent('Gym', '2026-11-06T20:00:00+08:00', '2026-11-06T21:30:00+08:00');
+    expect((await fails('plan_create_node', {'kind': 'task', 'title': 'Build it', 'area': 'admin', 'executor': 'ironforge'}))['error'], contains('Session'));
+    final task = await ok('plan_create_node', {'kind': 'task', 'title': 'Build it', 'area': 'admin', 'software': true});
+    final one = await ok('plan_create_node', {'kind': 'session', 'title': 'Part one', 'parentId': task['nodeId']});
+    final his = await ok('plan_create_node', {'kind': 'session', 'title': 'Try it', 'parentId': task['nodeId'], 'executor': 'none'});
+    Future<Map<String, Object?>> node(Object? id) async => (await db.get('tucson_plan_nodes/$id'))!.data;
+    expect([for (final x in [one, his]) (await node(x['nodeId']))['executor']], ['ironforge', null]);
+    await ok('plan_update_node', {'id': one['nodeId'], 'startAt': '2026-11-06T20:00:00+08:00', 'endAt': '2026-11-06T21:00:00+08:00'});
+    expect((await node(one['nodeId']))['startAt'], isNotNull);
+    for (final id in [one['nodeId'], task['nodeId']]) {
+      expect((await fails('calendar_propose', {'summary': 's', 'reason': 'r', 'changes': [
+        {'action': 'update', 'eventId': gym['id'], 'event': {'extendedProperties': {'private': {'tucsonNode': id}}}},
+        {'action': 'create', 'event': {'summary': 'x', 'start': {'dateTime': '2026-11-07T20:00:00+08:00'}, 'end': {'dateTime': '2026-11-07T21:00:00+08:00'},
+          'extendedProperties': {'private': {'tucsonNode': id}}}},
+      ]}))['error'], anyOf(contains('Ironforge Session'), contains('Make a Session')));
+    }
+    expect(apis.writes, isEmpty);
+  });
+
+  test('a plan of another model: nothing is read or written by this build', () async {
+    await db.set('${PlanCollections.nodes}/old', {'model': 5, 'kind': 'feature', 'title': 'Old'});
+    for (final model in [null, 5, PlanNode.model + 1]) {
+      model == null ? await db.delete(PlanModel.path) : await db.set(PlanModel.path, {'model': model});
+      for (final (tool, args) in [('plan_overview', <String, Object?>{}), ('plan_create_node', {'title': 'x', 'area': 'admin'}), ('calendar_sync', <String, Object?>{})]) {
+        expect((await fails(tool, args))['error'], allOf(contains('model'), contains('nothing was read or changed')));
+      }
+    }
+    expect(await db.list(PlanCollections.nodes), hasLength(1));
+    // An empty one is of the newest from the first look on.
+    await db.delete('${PlanCollections.nodes}/old');
+    await db.delete(PlanModel.path);
+    await ok('plan_create_node', {'title': 'x', 'area': 'admin'});
+    await ok('plan_overview');
   });
 
   group('calendar', () {
@@ -359,7 +386,7 @@ void main() {
         const PlanNode(id: 'visa', kind: NodeKind.decision, title: 'Visa outcome'),
         const PlanNode(id: 'fly', kind: NodeKind.task, title: 'Book flights', priority: 2),
         const PlanNode(id: 'appeal', kind: NodeKind.task, title: 'File an appeal'),
-        PlanNode(id: 'pack', kind: NodeKind.task, title: 'Pack', startAt: t, endAt: t.add(const Duration(hours: 2))),
+        PlanNode(id: 'pack', kind: NodeKind.session, title: 'Pack', startAt: t, endAt: t.add(const Duration(hours: 2))),
         PlanNode(id: 'late', kind: NodeKind.task, title: 'Renew passport', dueAt: DateTime.utc(2026, 11, 1)),
       ]) {
         await put(PlanCollections.nodes, n.id, n.toFields());
@@ -462,12 +489,13 @@ void main() {
       // Placed on the Plan canvas (beside its parent if the parent is there, else below the rest).
       expect(await db.get('${PlanCollections.placements}/flow__$nodeId'), isNotNull);
 
-      await ok('plan_update_node', {'id': nodeId, 'kind': 'subtask', 'priority': 3, 'notes': 'compare two quotes'});
+      await fails('plan_update_node', {'id': nodeId, 'kind': 'subtask'}); // gone
+      await ok('plan_update_node', {'id': nodeId, 'priority': 3, 'notes': 'compare two quotes'});
       final node = (await db.get('${PlanCollections.nodes}/$nodeId'))!.data;
-      expect((node['kind'], node['priority'], node['notes'], node['title']), ('subtask', 3, 'compare two quotes', 'Get travel insurance'));
+      expect((node['kind'], node['priority'], node['notes'], node['title']), ('task', 3, 'compare two quotes', 'Get travel insurance'));
 
-      // A goal does not break down into a subtask.
-      expect((await fails('plan_create_link', {'from': 'g', 'to': nodeId, 'kind': 'breakdown'}))['error'], 'A Subtask goes under a Task, not under a Goal.');
+      // A goal does not break down into a task.
+      expect((await fails('plan_create_link', {'from': 'g', 'to': nodeId, 'kind': 'breakdown'}))['error'], 'A Task goes under a Stratagem, a Deliverable or a Milestone, not under a Goal.');
       final l = await ok('plan_create_link', {'from': 'g', 'to': nodeId, 'kind': 'dependency'});
       await fails('plan_update_link', {'id': l['linkId'], 'kind': 'breakdown'});
       expect((await db.get('${PlanCollections.links}/${l['linkId']}'))!.data['kind'], 'dependency');
@@ -530,7 +558,7 @@ void main() {
       expect(await db.get('${PlanCollections.links}/${made['linkId']}'), isNull);
     });
 
-    test('the calendar mirror: events become Event nodes, keep the operator\'s fields, drop when gone; one made for a Task is that Task', () async {
+    test('the calendar mirror: events become Event nodes, keep the operator\'s fields, drop when gone; one made for a Session is that Session', () async {
       final now = DateTime.now().toUtc();
       String at(int h) => now.add(Duration(hours: h)).toIso8601String();
       final standup = apis.addEvent('Standup', at(20), at(21));
@@ -554,10 +582,10 @@ void main() {
       expect(n['color'], '#a2845e'); // its calendar's colour
       final offsite = (await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', allDay['id'] as String)}'))!.data;
       expect(offsite['startAt'], DateTime.parse('${day}T00:00:00+08:00').toUtc()); // local midnight
-      // Made for a Task: the Task has its time and its event; no second node.
+      // Made for a Session: the Session has its time and its event; no second node.
       const bid = 'pack';
       final pack = (await db.get('${PlanCollections.nodes}/pack'))!.data;
-      expect((pack['kind'], pack['eventId'], pack['startAt'], pack['color']), ('task', block['id'], DateTime.parse(at(30)), '#dc2127')); // its own colour (event palette)
+      expect((pack['kind'], pack['eventId'], pack['startAt'], pack['color']), ('session', block['id'], DateTime.parse(at(30)), '#dc2127')); // its own colour (event palette)
       expect(await db.get('${PlanCollections.nodes}/${calendarNodeId('primary', block['id'] as String)}'), isNull);
 
       // The operator's own fields survive; the calendar's change follows.
@@ -584,18 +612,19 @@ void main() {
       await fails('plan_update_node', {'id': bid, 'title': 'Other'});
       await fails('plan_delete_nodes', {'ids': [bid]});
       await ok('plan_update_node', {'id': bid, 'notes': 'fine to edit'});
-      await ok('plan_update_node', {'id': bid, 'kind': 'session'});
-      await fails('plan_update_node', {'id': bid, 'kind': 'milestone'});
       expect((await ok('calendar_sync'))['updated'], 0); // the mirror leaves its kind alone
 
-      // A second event for it, and one for a milestone: Events, to ask about.
+      // One for a milestone is that Milestone's own; a second one for it, and
+      // one for a Task, are Events, to ask about.
       await db.set('${PlanCollections.nodes}/ms', const PlanNode(id: 'ms', kind: NodeKind.milestone, title: 'Draft in').toFields());
-      for (final (title, node) in [('Pack more', 'pack'), ('Write draft', 'ms')]) {
+      for (final (title, node) in [('Pack more', 'pack'), ('Write draft', 'ms'), ('For late', 'late')]) {
         apis.addEvent(title, at(50), at(51))['extendedProperties'] = {'private': {'tucsonNode': node}};
       }
-      expect((await ok('calendar_sync'))['created'], 2);
+      final more = await ok('calendar_sync');
+      expect((more['created'], more['linked']), (2, 1));
+      expect((await db.get('${PlanCollections.nodes}/ms'))!.data['startAt'], isNotNull);
       final asked = {for (final d in await db.list(PlanCollections.processing)) (d.data['reason'], ((d.data['suggestion'] as Map)['params'] as Map)['parentId'])};
-      expect(asked, {('looksLikeWork', null), ('looksLikeWork', 'ms')});
+      expect(asked, {('looksLikeWork', null), ('looksLikeWork', 'late')});
 
       // Deleted in Google: the open Session waits for a new time, itself intact.
       block['status'] = 'cancelled';
@@ -622,16 +651,16 @@ void main() {
       var n = await node(popup);
       expect(n['googleReminders'], [60]); // popups only
       expect(n['googleDefault'], isNull);
-      expect(n['remindAt'], DateTime.parse(at(10)).subtract(const Duration(minutes: 60)));
+      expect(n['remindAt'], isNull);
       n = await node(dflt);
-      expect((n['googleDefault'], n['remindAt']), (true, null)); // Google defaults off by default
+      expect((n['googleDefault'], n['remindAt']), (true, null)); // Google's own to remind of
       expect((((await db.get(CalendarMirror.statusPath))!.data['calendarList'] as List).first as Map)['defaultReminders'], [30]);
       expect((await node(weekly))['seriesId'], 'gymseries');
 
-      // The operator counts primary's Google defaults; TUCSON reminders on the series.
-      await fails('tucson_set_reminder_settings', {'useGoogleDefault': {'primary': true}}); // no TUCSON user yet
-      await db.set('users/u1/notifyPrefs/tucson', {'enabled': true});
-      await ok('tucson_set_reminder_settings', {'useGoogleDefault': {'primary': true}});
+      // TUCSON reminders on the series, and a default of a calendar.
+      await fails('tucson_set_reminder_settings', {'calendars': {'primary': ['30m']}}); // no TUCSON user yet
+      await db.set('users/u1/notifyPrefs/tucson', {'enabled': true, 'deadlines': true});
+      await ok('tucson_set_reminder_settings', {'calendars': {'primary': ['30m']}});
       await ok('plan_update_node', {'id': id(weekly), 'reminders': ['2h', '10m end']});
       n = await node(weekly);
       expect(n['remindAt'], DateTime.parse(at(30)).subtract(const Duration(hours: 2))); // stamped by the MCP write
@@ -643,11 +672,10 @@ void main() {
       expect(Reminder.listOf(n['reminders']).map((r) => r.short), ['2h', '10m end']); // a new occurrence takes the series'
       expect(n['remindAt'], DateTime.parse(at(30 + 168)).subtract(const Duration(hours: 2)));
       n = await node(dflt);
-      expect(n['remindAt'], DateTime.parse(at(20)).subtract(const Duration(minutes: 30))); // its calendar's Google default
+      expect(n['remindAt'], DateTime.parse(at(20)).subtract(const Duration(minutes: 30))); // his default for its calendar
       expect(Reminder.listOf((await node(weekly))['reminders']).map((r) => r.short), ['2h', '10m end']); // kept by the mirror
 
       final settings = await ok('tucson_reminder_settings');
-      expect(((settings['calendars'] as List).first as Map)['useGoogleDefault'], true);
       expect(settings['deadlines'], ['1d@09:00 due', '0d@09:00 due']);
     });
 
@@ -679,7 +707,7 @@ void main() {
 
     test('the cascade: what TUCSON adds hangs from its level above; an Event becomes work in place', () async {
       expect((await fails('plan_create_node', {'title': 'Pack boxes'}))['error'],
-          allOf(contains('A Task goes under a Milestone or a Feature'), contains('area'), contains('make it first')));
+          allOf(contains('A Task goes under a Stratagem, a Deliverable or a Milestone'), contains('area'), contains('make it first')));
       final p = await ok('plan_create_node', {'kind': 'project', 'title': 'Flat', 'parentId': 'g'});
       final m = await ok('plan_create_node', {'kind': 'milestone', 'title': 'Moved in', 'parentId': p['nodeId']});
       expect((await fails('plan_create_node', {'title': 'Pack boxes'}))['error'], contains('milestone "Moved in" (${m['nodeId']})'));
@@ -695,7 +723,7 @@ void main() {
       String id(Map e) => calendarNodeId('primary', e['id'] as String);
       final one = weekly(5);
       await ok('calendar_sync');
-      await fails('plan_update_node', {'id': id(one), 'kind': 'session', 'parentId': m['nodeId']}); // a Session under a Milestone
+      await fails('plan_update_node', {'id': id(one), 'kind': 'session', 'parentId': p['nodeId']}); // a Session under a Project
       await ok('plan_update_node', {'id': id(one), 'kind': 'session', 'parentId': t['nodeId']});
       final two = weekly(5 + 168);
       await ok('calendar_sync');
@@ -760,7 +788,7 @@ void main() {
       final first = await ok('processing_list');
       List<Map> entries(Map r) => (r['entries'] as List).cast<Map>();
       Iterable<(Object?, Object?)> brief(Map r) => entries(r).map((e) => (e['reason'], ((e['nodes'] as List).first as Map)['id']));
-      expect(brief(first).toSet(), {('noParent', 'pack'), ('noParent', 'late'), ('wrongLevel', 'visa')});
+      expect(brief(first).toSet(), {('noParent', 'pack'), ('noParent', 'late'), ('wrongLevel', 'visa'), ('noChildren', 'appeal'), ('noChildren', 'fly')});
 
       await fails('processing_add', {'nodeIds': ['late'], 'reason': 'nope'});
       await fails('processing_add', {'nodeIds': ['late'], 'suggestion': {'action': 'explode', 'text': 'x'}});
@@ -852,10 +880,18 @@ void main() {
       expect(await store.apply(change, base: await store.load(), summary: 'x'), isNotNull);
     });
 
-    test('the USO: frontload a task (subtasks, Sessions, context) atomically; uso_get lists it; pin, reorder', () async {
-      await put(PlanCollections.nodes, 'proj', const PlanNode(id: 'proj', kind: NodeKind.project, title: 'Relocation', priority: 3).toFields());
-      await put(PlanCollections.links, 'k2', const PlanLink(id: 'k2', from: 'proj', to: 'fly', kind: LinkKind.breakdown).toFields());
-      await put(PlanCollections.links, 'k3', const PlanLink(id: 'k3', from: 'proj', to: 'pack', kind: LinkKind.breakdown).toFields());
+    test('the Standing Order: frontload a Task (Sessions, context) atomically; uso_get shows threads, never Sessions; pin, reorder, merge', () async {
+      for (final n in [
+        const PlanNode(id: 'proj', kind: NodeKind.project, title: 'Relocation', priority: 3),
+        const PlanNode(id: 'ms', kind: NodeKind.milestone, title: 'Moved'),
+        const PlanNode(id: 'del', kind: NodeKind.deliverable, title: 'Flat signed'),
+        const PlanNode(id: 'boxes', kind: NodeKind.task, title: 'Fill boxes'),
+      ]) {
+        await put(PlanCollections.nodes, n.id, n.toFields());
+      }
+      for (final (a, b) in [('proj', 'ms'), ('ms', 'del'), ('del', 'fly'), ('ms', 'boxes')]) {
+        await put(PlanCollections.links, '$a-$b', PlanLink(id: '$a-$b', from: a, to: b, kind: LinkKind.breakdown).toFields());
+      }
       final r = await ok('plan_frontload', {
         'reason': 'USO changed',
         'items': [
@@ -864,34 +900,45 @@ void main() {
             'objectives': 'Tickets booked, refundable',
             'estMinutes': 60,
             'context': {'block': 'admin', 'energyTier': 3, 'resources': ['Skyscanner']},
-            'subtasks': [{'title': 'Compare fares'}],
             'sessions': [
-              {'title': 'Book flights + pack list', 'estMinutes': 90, 'tasks': ['pack'], 'context': {'block': 'admin', 'minBlockMinutes': 60}},
+              {'title': 'Book flights + boxes list', 'estMinutes': 90, 'tasks': ['boxes'], 'context': {'block': 'admin', 'minBlockMinutes': 60}},
             ],
           },
         ],
       });
       final made = ((r['created'] as Map)['fly'] as List).cast<String>();
-      expect(made, hasLength(2));
-      final session = PlanNode.fromFields(made[1], (await db.get('${PlanCollections.nodes}/${made[1]}'))!.data);
+      expect(made, hasLength(1));
+      final session = PlanNode.fromFields(made[0], (await db.get('${PlanCollections.nodes}/${made[0]}'))!.data);
       expect((session.kind, session.startAt, session.estMinutes, session.context!.minBlockMinutes), (NodeKind.session, null, 90, 60));
       final links = [for (final d in await db.list(PlanCollections.links)) d.data];
-      expect(links.where((l) => l['to'] == made[1]).map((l) => l['from']).toSet(), {'fly', 'pack'});
+      expect(links.where((l) => l['to'] == made[0]).map((l) => l['from']).toSet(), {'fly', 'boxes'});
       final fly = (await db.get('${PlanCollections.nodes}/fly'))!.data;
       expect((fly['objectives'], (fly['context'] as Map)['block']), ('Tickets booked, refundable', 'admin'));
       // One logged change; it reverts as one.
       expect(((await ok('plan_changes'))['list'] as List).first['summary'], 'Frontloaded "Book flights"');
       await fails('plan_frontload', {'items': [{'taskId': 'fly', 'sessions': [{'title': 'No estimate'}]}]});
+      // The other Task's: 3 h, so two of them; none has a time, all wait for one.
+      await ok('plan_update_node', {'id': 'late', 'area': 'home', 'estMinutes': 180});
+      await ok('plan_add_sessions', {'taskIds': ['late']});
+      final queue = [for (final e in (await ok('schedule_queue'))['list'] as List) (e as Map)['title']];
+      expect(queue, hasLength(3));
 
       var uso = await ok('uso_get');
-      final proj = (uso['projects'] as List).single;
-      expect(proj['title'], 'Relocation');
-      final order = [for (final t in proj['tasks'] as List) t['title']];
-      expect(order.indexOf('Book flights') < order.indexOf('Pack'), isTrue); // dependency first
-      expect(order, containsAll(['Compare fares', 'Book flights + pack list']));
+      Map threadOf(String id) => (uso['threads'] as List).cast<Map>().firstWhere((t) => t['id'] == id);
+      final proj = threadOf('project:proj');
+      expect([for (final i in proj['items'] as List) (i['kind'], i['title'], [for (final t in i['tasks'] as List? ?? const []) t['title']].join())],
+          unorderedEquals([('deliverable', 'Flat signed', 'Book flights'), ('task', 'Fill boxes', '')]));
+      expect(jsonEncode(uso), isNot(contains('"session"')));
+      expect(threadOf('area:home')['name'], 'Home');
+      await ok('uso_threads', {'threads': [{'name': 'Moving', 'members': ['project:proj', 'area:home']}]});
+      uso = await ok('uso_get');
+      expect(((uso['threads'] as List).first as Map)['name'], 'Moving');
+      expect([for (final i in (uso['threads'] as List).first['items'] as List) i['title']], contains('Renew passport'));
+      await fails('uso_threads', {'threads': [{'members': ['proj']}]});
+      await ok('uso_threads', {'threads': <Object?>[]});
 
-      await ok('uso_reorder', {'ids': [made[1], 'fly']});
-      expect((await db.get('${PlanCollections.nodes}/fly'))!.data['sequence'], 2);
+      await ok('uso_reorder', {'ids': ['boxes', 'del']});
+      expect((await db.get('${PlanCollections.nodes}/del'))!.data['sequence'], 2);
       await ok('uso_pin', {'ids': ['late', 'appeal']});
       await ok('uso_reorder', {'ids': ['appeal', 'late'], 'pinboard': true});
       uso = await ok('uso_get');
@@ -906,6 +953,42 @@ void main() {
       expect((await db.get('${PlanCollections.nodes}/late'))!.data.containsKey('recurrence'), isFalse);
     });
 
+    test('a Task gets no time by any tool, whatever kind it was or becomes', () async {
+      const time = {'startAt': '2026-11-20T10:00:00+08:00', 'endAt': '2026-11-20T11:00:00+08:00'};
+      Future<void> no(String tool, Map<String, Object?> args) async => expect('${(await fails(tool, args))['error']}', contains('Session'), reason: '$tool $args');
+      await no('plan_create_node', {'title': 'x', 'area': 'admin', ...time});
+      await no('plan_update_node', {'id': 'late', ...time});
+      await no('plan_update_node', {'id': 'late', 'startAt': time['startAt']});
+      await no('calendar_propose', {'summary': 's', 'reason': 'r', 'changes': [
+        {'action': 'plan_update', 'nodeId': 'late', 'node': time},
+      ]});
+      await no('calendar_propose', {'summary': 's', 'reason': 'r', 'changes': [
+        {'action': 'create', 'event': {'summary': 'x', 'start': {'dateTime': time['startAt']}, 'end': {'dateTime': time['endAt']}, 'extendedProperties': {'private': {'tucsonNode': 'late'}}}},
+      ]});
+      await fails('processing_add', {'nodeIds': ['late'], 'suggestion': {'action': 'schedule', 'text': 'x', 'params': time}});
+      // A Session with a time does not become one either.
+      await call('plan_update_node', {'id': 'pack', 'kind': 'task', 'area': 'admin'});
+      final pack = (await db.get('${PlanCollections.nodes}/pack'))!.data;
+      expect((pack['kind'], pack['startAt'] != null), ('session', true));
+      // An event of Google's that names one stays an Event; the Task is untouched.
+      final soon = DateTime.now().toUtc().add(const Duration(hours: 5));
+      apis.addEvent('For it', soon.toIso8601String(), soon.add(const Duration(hours: 1)).toIso8601String())['extendedProperties'] = {'private': {'tucsonNode': 'late'}};
+      await ok('calendar_sync');
+      final late = (await db.get('${PlanCollections.nodes}/late'))!.data;
+      expect((late['kind'], late['startAt'], late['eventId']), ('task', null, null));
+      // And when somebody wrote one all the same, nothing builds on it.
+      await db.set('${PlanCollections.nodes}/late', {'startAt': soon}, mask: ['startAt']);
+      expect(jsonEncode(await ok('schedule_queue')), isNot(contains('"late"')));
+    });
+
+    test('an outcome: said by him or by Ironforge; done closes the Session; what is no Session has none', () async {
+      await ok('plan_update_node', {'id': 'pack', 'outcome': {'result': 'done', 'text': 'All packed', 'refs': ['soc:abc']}});
+      final n = PlanNode.fromFields('pack', (await db.get('${PlanCollections.nodes}/pack'))!.data);
+      expect((n.status, n.outcome!.result, n.outcome!.text, n.outcome!.asked), (NodeStatus.done, OutcomeResult.done, 'All packed', true)); // the agent's own words are no news to it
+      await fails('plan_update_node', {'id': 'late', 'outcome': {'result': 'done'}});
+      await fails('plan_update_node', {'id': 'pack', 'outcome': {'result': 'great'}});
+    });
+
     test('schedule_sessions: Sessions into their contexts around the rota, committed and linked; again changes nothing', () async {
       // Today (Singapore) is a shift; tomorrow is off-shift day 1.
       final sg = DateTime.now().toUtc().add(const Duration(hours: 8));
@@ -918,10 +1001,12 @@ void main() {
       shift['end'] = {'date': day(1)};
       apis.addEvent('Dinner', '${day(1)}T18:00:00+08:00', '${day(1)}T19:00:00+08:00');
       await put(PlanCollections.nodes, 'proj', const PlanNode(id: 'proj', kind: NodeKind.project, title: 'Thesis', priority: 3).toFields());
+      await put(PlanCollections.nodes, 'write', const PlanNode(id: 'write', kind: NodeKind.task, title: 'Write').toFields());
+      await put(PlanCollections.links, 'pw', const PlanLink(id: 'pw', from: 'proj', to: 'write', kind: LinkKind.breakdown).toFields());
       for (final (id, est) in [('s1', 90), ('s2', 60)]) {
         await put(PlanCollections.nodes, id, PlanNode(id: id, kind: NodeKind.session, title: 'Draft $id', estMinutes: est,
             objectives: 'Section $id', context: const WorkContext(block: 'peak'), createdAt: DateTime.utc(2026, 1, id == 's1' ? 1 : 2)).toFields());
-        await put(PlanCollections.links, 'p$id', PlanLink(id: 'p$id', from: 'proj', to: id, kind: LinkKind.breakdown).toFields());
+        await put(PlanCollections.links, 'p$id', PlanLink(id: 'p$id', from: 'write', to: id, kind: LinkKind.breakdown).toFields());
       }
       await put(PlanCollections.links, 'dep', const PlanLink(id: 'dep', from: 's1', to: 's2', kind: LinkKind.dependency).toFields());
       await ok('calendar_sync');
@@ -966,7 +1051,7 @@ void main() {
 
       final again = await ok('schedule_sessions', {'days': 5});
       expect(again['placed'], isEmpty);
-      expect((again['kept'], again['proposal']), (2, null));
+      expect((again['kept'], again['proposal']), (3, null));
       expect(apis.calendars['primary']!.values.where((e) => '${e['summary']}'.startsWith('Draft')), hasLength(2));
     });
 

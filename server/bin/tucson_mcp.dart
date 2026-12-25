@@ -33,21 +33,26 @@ import 'package:tucson_server/tucson_server.dart';
 ///       more than two weeks ago.
 ///   tucson_mcp reminders
 ///       Push reminders (each sweep, and the ticks it schedules).
-///   tucson_mcp processing-digest
-///       Pushes TUCSON's open questions about the plan, at most once a day and
-///       only at a free moment (each sweep).
 ///   tucson_mcp schedule-sessions [--daily] [--days N]
-///       Schedules unscheduled Sessions for the next N days (default 7).
+///       Schedules unscheduled Sessions for the next N days (default 7), and
+///       plans Ironforge's by the room in the Claude accounts.
 ///       --daily: once a day, from 06:30 local (the runner's sweep calls it
 ///       every 30 minutes).
 ///   tucson_mcp proposals
 ///       Settles proposals: applies what he allowed and what he left
 ///       unanswered when he closed TUCSON, reverts what he asked to (the
 ///       runner's /tick, when one is made or answered; each sweep).
-///   tucson_mcp proactive
-///       Starts TUCSON's morning pass, and a turn after calendar changes that
-///       matter (each sweep; at most one and three a day, none when nothing
-///       changed).
+///   tucson_mcp react
+///       What the plan's changes ask of TUCSON, silently ([Reactions]; each
+///       sweep): Sessions' outcomes, a new order, new Ironforge Sessions, a
+///       clash. Nothing changed: nothing happens.
+///   tucson_mcp move [--apply DIR]
+///       What the move of the stored plan to model 6 does; does it, given the
+///       backup taken just before.
+///   tucson_mcp restore DIR [--apply] [--force]
+///       Puts the plan back as it is in a backup.
+///   tucson_mcp compare DIR DIR
+///       Google Calendar in two backups: what differs.
 ///   tucson_mcp seed-contexts
 ///       Makes the first contexts (tucson_contexts) from the old context blocks
 ///       and the doctrine's energy rules. Once: refuses when there are any.
@@ -65,6 +70,14 @@ Future<void> main(List<String> args) async {
   final credentials = Credentials(SecretCredentials(rest, credentialsSecret));
   final calendar = CalendarApi(credentials);
   final notion = NotionApi(Credentials(SecretCredentials(rest, NotionKeys.secret)));
+
+  // What works on the plan works on a plan of its own model only.
+  if (const {'sync-calendar', 'reconcile', 'schedule-sessions', 'reminders', 'proposals', 'react', 'seed-contexts'}.contains(args.firstOrNull)) {
+    if (await PlanModel.refusal(Firestore(rest)) case final why?) {
+      stderr.writeln('${args.first}: $why');
+      exit(1);
+    }
+  }
 
   switch (args.firstOrNull) {
     case null:
@@ -126,11 +139,12 @@ Future<void> main(List<String> args) async {
           }
         }
         final r = await scheduler.run(from: now, to: now.add(Duration(days: days)), trigger: 'daily sweep');
+        final ironforge = await IfsScheduler(db, PlanStore(db)).run();
         final done = (r['proposal'] as Map?)?['status'];
         await db.set(state, {'lastDailyRun': today, 'lastRunAt': now, 'placed': (r['placed'] as List).length, 'unplaced': (r['unplaced'] as List).length,
           'committed': done == 'applied'}, mask: ['lastDailyRun', 'lastRunAt', 'placed', 'unplaced', 'committed']);
         stderr.writeln('Sessions: ${(r['placed'] as List).length} placed${done == 'waiting' ? ' (on his canvas)' : ''}, '
-            '${(r['unplaced'] as List).length} not placed, ${r['kept']} kept.');
+            '${(r['unplaced'] as List).length} not placed, ${r['kept']} kept; Ironforge: ${(ironforge['planned'] as List).length} planned, ${(ironforge['unplaced'] as List).length} not.');
         exit(0);
       } catch (e) {
         stderr.writeln('Sessions failed: $e');
@@ -159,23 +173,35 @@ Future<void> main(List<String> args) async {
         stderr.writeln('Proposals failed: $e');
         exit(1);
       }
-    case 'proactive':
+    case 'react':
       try {
-        stderr.writeln(await Proactive(Firestore(rest)).run());
+        final db = Firestore(rest), plan = PlanStore(db);
+        stderr.writeln(await Reactions(db, plan, SessionScheduler(db, plan, _proposals(db, calendar)), IfsScheduler(db, plan)).run());
         exit(0);
       } catch (e) {
-        stderr.writeln('Proactive pass failed: $e');
+        stderr.writeln('Reactions failed: $e');
         exit(1);
       }
-    case 'processing-digest':
-      final db = Firestore(rest);
-      try {
-        stderr.writeln(await ProcessingDigest(db, PushSender(db: db, send: PushSender.fcm(rest))).run());
-        exit(0);
-      } catch (e) {
-        stderr.writeln('Processing digest failed: $e');
-        exit(1);
+    case 'move':
+      final i = args.indexOf('--apply');
+      if (i >= 0 && i + 1 >= args.length) _fail('usage: tucson_mcp move [--apply DIR]');
+      _print(await PlanMover(Firestore(rest)).run(apply: i >= 0, dir: i < 0 ? null : Directory(args[i + 1])));
+      exit(0);
+    case 'restore':
+      if (args.length < 2) _fail('usage: tucson_mcp restore DIR [--apply] [--force]');
+      _print(await PlanMover(Firestore(rest)).restore(Directory(args[1]), apply: args.contains('--apply'), force: args.contains('--force')));
+      exit(0);
+    case 'compare':
+      if (args.length < 3) _fail('usage: tucson_mcp compare DIR DIR');
+      final [a, b] = [for (final d in args.sublist(1, 3)) CalendarPrint.of(CalendarPrint.read(File('$d/google_events.json')))];
+      final c = CalendarPrint.compare(a, b);
+      stdout.writeln('${a.length} and ${b.length} events: ${c.same} the same, ${c.changed.length} changed, ${c.gone.length} gone, ${c.added.length} new.');
+      for (final (what, ids) in [('changed', c.changed), ('gone', c.gone), ('new', c.added)]) {
+        for (final id in ids) {
+          stdout.writeln('$what $id');
+        }
       }
+      exit(c.changed.isEmpty && c.gone.isEmpty && c.added.isEmpty ? 0 : 1);
     case 'seed-contexts':
       stdout.writeln(await PlanStore(Firestore(rest)).seedContexts());
       exit(0);
@@ -205,7 +231,7 @@ Future<void> main(List<String> args) async {
       }
       exit(ok ? 0 : 1);
     default:
-      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, proposals, proactive, reminders, processing-digest, seed-contexts, backup (none = serve).');
+      _fail('Unknown command ${args.first}. Commands: login-calendar, login-notion, check, sync-calendar, reconcile, schedule-sessions, proposals, react, reminders, seed-contexts, backup, move, restore, compare (none = serve).');
   }
 }
 
@@ -221,6 +247,8 @@ Future<void> Function(DateTime at, String name)? _tick(GoogleRest rest) {
   final tasks = CloudTasks(rest: rest, queue: queue, invoker: invoker);
   return (at, name) => tasks.schedule(Uri.parse('$runner/tick'), const {}, at: at, name: name);
 }
+
+void _print(Map<String, Object?> v) => stdout.writeln(const JsonEncoder.withIndent(' ').convert(v));
 
 Never _fail(String message) {
   stderr.writeln(message);

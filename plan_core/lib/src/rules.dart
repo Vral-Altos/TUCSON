@@ -28,7 +28,8 @@ abstract final class PlanRules {
 
   /// Why [change] may not be made to [data], or null: what a node it writes
   /// may not be ([node]), or the cascade ([Cascade.refusal]).
-  static String? refusal(PlanData data, Change change) {
+  /// An [undo] puts links back as they were, wrong or not: the audit's to ask.
+  static String? refusal(PlanData data, Change change, {bool undo = false}) {
     for (final w in change.writes) {
       if (w.collection != PlanCollections.nodes || w.after == null) continue;
       final kind = w.after!['kind'];
@@ -37,6 +38,6 @@ abstract final class PlanRules {
       }
       if (node(PlanNode.fromFields(w.id, w.after!)) case final why?) return why;
     }
-    return Cascade.refusal(data, change);
+    return undo ? null : Cascade.refusal(data, change);
   }
 }

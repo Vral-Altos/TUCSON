@@ -10,14 +10,12 @@ import 'reminder_store.dart';
 /// [horizon] (a Cloud Task calling the runner's `/tick`), so nothing runs
 /// every minute.
 ///
-/// - **Events, Sessions, deadlines**: only the reminders a node has
-///   ([ReminderSettings.fires]: its own, Google Calendar's, and the
-///   operator's defaults). Every writer (the app, the MCP server, the
+/// - Only what the operator set in TUCSON is sent ([ReminderSettings.fires]:
+///   a node's own reminders, else his defaults); Google Calendar's own popups
+///   are Google's. Every writer (the app, the MCP server, the
 ///   mirror) keeps the next one on the node as `remindAt`, so a run reads
 ///   only what is due or about to be; after sending, the run moves
 ///   `remindAt` on. When the settings change, every node is re-stamped.
-/// - **Standing Order**: when TUCSON's own edits (`tucson_plan_changes`)
-///   change its order.
 ///
 /// Each reminder is sent once: a marker per (user, node, time) in
 /// [sentCollection], created only if absent; one node is one occurrence of
@@ -44,8 +42,6 @@ class Reminders {
   final Duration offset;
 
   static const sentCollection = 'tucson_reminders_sent';
-  static const statePath = 'tucson_plan_sync/reminders';
-
   /// Due within this is sent now (a tick runs at the start of its minute).
   static const grace = Duration(minutes: 1);
 
@@ -88,7 +84,6 @@ class Reminders {
       if (tick != null && next != null && !next.isAfter(now.add(horizon))) ticks.add(_minute(next));
     }
     await store.setRemindAt(moves);
-    sent += await _standingOrder(now);
     if (_wall(now).hour == 3) await _prune(now);
     var asked = 0;
     if (tick != null) {
@@ -161,14 +156,14 @@ class Reminders {
       return PushNote(
         app: 'tucson', kind: 'deadlines',
         title: '$head: ${n.title}',
-        body: [?msg, '${n.kind.label}${atTime.isEmpty ? '' : ', due$atTime'}', if (n.notes.trim().isNotEmpty) PushSender.firstLine(n.notes)].join(' · '),
+        body: [?msg, '${n.label}${atTime.isEmpty ? '' : ', due$atTime'}', if (n.notes.trim().isNotEmpty) PushSender.firstLine(n.notes)].join(' · '),
         url: nodeUrl(n.id), tag: 'node-${n.id}',
       );
     }
     final start = n.startAt?.toUtc();
     final String? when;
     if (start == null) {
-      when = n.notes.trim().isEmpty ? n.kind.label : '${n.kind.label} · ${PushSender.firstLine(n.notes)}';
+      when = n.notes.trim().isEmpty ? n.label : '${n.label} · ${PushSender.firstLine(n.notes)}';
     } else if (f.reminder.anchor == ReminderAnchor.end && !f.reminder.isAbsolute && n.endAt != null) {
       when = _when(n.endAt!.toUtc(), now, verb: 'Ends');
     } else {
@@ -179,7 +174,7 @@ class Reminders {
         : n.endAt == null ? _time(start) : '${_time(start)}–${_time(n.endAt!.toUtc())}';
     return PushNote(
       app: 'tucson', kind: 'events',
-      title: n.title.trim().isEmpty ? (n.kind == NodeKind.session ? 'Session' : n.kind.label) : n.title,
+      title: n.title.trim().isEmpty ? n.label : n.title,
       body: [?msg, when, ?span, if (n.kind == NodeKind.session) 'Session'].join(' · '),
       url: nodeUrl(n.id), tag: 'node-${n.id}',
     );
@@ -198,58 +193,6 @@ class Reminders {
   }
 
   static String nodeUrl(String id) => '/?n=${Uri.encodeQueryComponent(id)}';
-
-  /// The Standing Order's order as one string: pinboard, then each
-  /// project's tasks, then each area's, then recurring work.
-  static String signature(Uso uso) => [
-    for (final i in uso.pinboard) 'p:${i.node.id}',
-    for (final p in uso.projects) ...[for (final i in p.tasks) '${p.project.id}:${i.node.id}'],
-    for (final e in uso.areas.entries) ...[for (final i in e.value) 'a${e.key}:${i.node.id}'],
-    for (final i in uso.recurring) 'r:${i.node.id}',
-  ].join(',');
-
-  static String? first(Uso uso) =>
-      uso.pinboard.firstOrNull?.node.title ??
-      uso.projects.expand((p) => p.tasks).firstOrNull?.node.title ??
-      uso.areas.values.expand((l) => l).firstOrNull?.node.title;
-
-  /// Only after TUCSON changed the plan (its change log): the operator's own
-  /// edits in the app need no notification.
-  Future<int> _standingOrder(DateTime now) async {
-    final state = await db.get(statePath);
-    final seen = state?.data['changesSeenAt'];
-    final changes = seen is DateTime
-        ? await db.query(PlanCollections.changes, ranges: [('at', '>', seen)], orderBy: 'at')
-        : const <Doc>[];
-    if (seen is DateTime && changes.isEmpty) return 0;
-    final (nodes, links, rollouts) = await (
-      db.list(PlanCollections.nodes, max: 5000), db.list(PlanCollections.links, max: 10000), db.list(PlanCollections.rollouts, max: 500),
-    ).wait;
-    final data = PlanData(
-      nodes: {for (final d in nodes) d.id: PlanNode.fromFields(d.id, d.data)},
-      links: {for (final d in links) d.id: PlanLink.fromFields(d.id, d.data)},
-      rollouts: {for (final d in rollouts) d.id: Rollout.fromFields(d.id, d.data)},
-    );
-    final uso = Uso.of(data, now: now);
-    final sig = signature(uso);
-    final lastAt = changes.map((c) => c.data['at']).whereType<DateTime>().fold<DateTime?>(
-        seen is DateTime ? seen : null, (a, b) => a == null || b.isAfter(a) ? b : a) ?? now;
-    final before = state?.data['usoSignature'];
-    try {
-      await db.set(statePath, {'changesSeenAt': lastAt, 'usoSignature': sig, 'checkedAt': now},
-          mask: ['changesSeenAt', 'usoSignature', 'checkedAt'], ifUpdateTime: state?.updateTime, mustNotExist: state == null);
-    } on PreconditionFailed {
-      return 0; // another run took it
-    }
-    if (before is! String || before == sig) return 0;
-    final summary = changes.map((c) => c.data['summary']).whereType<String>().where((s) => s.trim().isNotEmpty).lastOrNull;
-    final top = first(uso);
-    return push.deliver(PushNote(
-      app: 'tucson', kind: 'standingOrder', title: 'Standing Order changed',
-      body: [?summary, if (top != null) 'First: $top'].join(' · '),
-      url: '/', tag: 'standing-order',
-    ));
-  }
 
   Future<void> _prune(DateTime now) async {
     final old = await db.query(sentCollection, ranges: [('at', '<', now.subtract(const Duration(days: 14)))], limit: 500);

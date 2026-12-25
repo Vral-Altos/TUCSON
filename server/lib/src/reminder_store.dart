@@ -1,12 +1,10 @@
 import 'package:plan_core/plan_core.dart';
 import 'package:service_mesh/service_mesh.dart';
 
-import 'calendar_mirror.dart';
 
 /// The operator's reminder settings as the server sees them: his
 /// `users/{uid}/notifyPrefs/tucson` (the plan has one owner: the first user
-/// with TUCSON preferences, else with a TUCSON device) and the calendars'
-/// Google defaults (the mirror's `calendarList`).
+/// with TUCSON preferences, else with a TUCSON device).
 class ReminderStore {
   ReminderStore(this.db);
 
@@ -32,10 +30,7 @@ class ReminderStore {
     return path == null ? null : (await db.get(path))?.data;
   }
 
-  Future<ReminderSettings> settings() async {
-    final (p, status) = await (prefs(), db.get(CalendarMirror.statusPath)).wait;
-    return ReminderSettings.from(p, status?.data);
-  }
+  Future<ReminderSettings> settings() async => ReminderSettings.from(await prefs());
 
   /// Saves [s] (only the reminder fields of the document).
   Future<void> save(ReminderSettings s) async {

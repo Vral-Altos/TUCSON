@@ -45,15 +45,17 @@ class Proposals {
 
   /// Checks and stores [changes]; applies them now unless he is looking or
   /// they are his to allow. [revises]: the proposal this one replaces.
+  /// [waitFor]: why he must say yes, whatever it changes.
   Future<Map<String, Object?>> submit({
     required String summary,
     required String reason,
     String? trigger,
     required List<Change> changes,
     String? revises,
+    String? waitFor,
   }) async {
     if (revises != null) await _replace(revises);
-    final p = await schedule.propose(summary: summary, reason: reason, trigger: trigger, changes: changes, onCanvas: true, extra: {'revises': ?revises});
+    final p = await schedule.propose(summary: summary, reason: reason, trigger: trigger, changes: changes, onCanvas: true, ask: waitFor, extra: {'revises': ?revises});
     final id = p['proposalId'] as String;
     final visible = await onScreen();
     if (p['manual'] == null && !visible) return {...p, 'status': 'applied', ...await apply(id, approval: automatic, auto: true)};
@@ -95,7 +97,7 @@ class Proposals {
     return done;
   }
 
-  /// A Task or Session given an event has its time and that event itself.
+  /// What was given an event has its time and that event itself.
   Future<void> _hold(Map<String, Object?> done) async {
     final version = (await db.get('${TucsonCollections.versions}/${done['versionId']}'))!.data;
     final held = <String, Map<String, dynamic>>{};
@@ -109,7 +111,7 @@ class Proposals {
     final plan = schedule.plan, data = await plan.load();
     final nodes = [
       for (final MapEntry(:key, value: e) in held.entries)
-        if (data.nodes[key] case final n? when n.kind != NodeKind.event && n.kind.canHoldEvent && !n.isFromCalendar)
+        if (data.nodes[key] case final n? when n.kind != NodeKind.event && n.canHaveEvent && !n.isFromCalendar)
           n.copyWith(startAt: eventInstant(e['start']), endAt: eventInstant(e['end']), source: NodeSources.calendar,
               calendarId: e['calendarId'] as String?, eventId: e['id'] as String?),
     ];
@@ -230,14 +232,15 @@ class Proposals {
 
   /// Nodes to leave alone when scheduling by itself: in a proposal that is
   /// open, or turned down (or taken off the schedule by hand) within a day.
-  Future<Set<String>> leaveAlone(PlanData data) async {
+  /// [except]: a proposal about to be replaced.
+  Future<Set<String>> leaveAlone(PlanData data, {String? except}) async {
     final now = _clock().toUtc();
     bool recent(Object? t) => t is DateTime && now.difference(t) < const Duration(hours: 24);
     return {
       for (final i in data.processing.values)
         if (i.reason == ProcessingReason.unscheduled && i.doneAt == null && recent(i.createdAt)) i.nodeId,
       for (final d in await db.query(TucsonCollections.proposals, ranges: [('createdAt', '>', now.subtract(const Duration(days: 7)))]))
-        if (d.data['onCanvas'] == true)
+        if (d.data['onCanvas'] == true && d.id != except)
           for (final (i, c) in (d.data['changes'] as List).cast<Map>().indexed)
             if (c['nodeId'] case final String id
                 when const {'pending', 'accepted', 'applying', 'advised'}.contains(d.data['status']) ||

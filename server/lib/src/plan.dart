@@ -29,7 +29,7 @@ class PlanStore {
       String.fromCharCodes(List.generate(20, (_) => _alphabet.codeUnitAt(_random.nextInt(_alphabet.length))));
 
   Future<PlanData> load() async {
-    final (nodes, links, canvases, placements, processing, answers, rollouts, contexts) = await (
+    final (nodes, links, canvases, placements, processing, answers, rollouts, contexts, settings) = await (
       db.list(PlanCollections.nodes, max: 5000),
       db.list(PlanCollections.links, max: 10000),
       db.list(PlanCollections.canvases, max: 200),
@@ -38,6 +38,7 @@ class PlanStore {
       db.list(PlanCollections.answers, max: 5000),
       db.list(PlanCollections.rollouts, max: 500),
       db.list(PlanCollections.contexts, max: 500),
+      db.list(PlanCollections.settings, max: 100),
     ).wait;
     final data = PlanData(
       nodes: {for (final d in nodes) d.id: PlanNode.fromFields(d.id, d.data)},
@@ -49,9 +50,10 @@ class PlanStore {
       rollouts: {for (final d in rollouts) d.id: Rollout.fromFields(d.id, d.data)},
       contexts: {for (final d in contexts) if (d.id != ContextSettings.docId) d.id: LetrContext.fromFields(d.id, d.data)},
       contextSettings: ContextSettings.fromFields(contexts.where((d) => d.id == ContextSettings.docId).firstOrNull?.data ?? const {}),
+      threads: ThreadSettings.fromFields(settings.where((d) => d.id == ThreadSettings.docId).firstOrNull?.data ?? const {}),
     );
     _read[data] = {
-      for (final docs in [nodes, links, canvases, placements, processing, answers, rollouts, contexts])
+      for (final docs in [nodes, links, canvases, placements, processing, answers, rollouts, contexts, settings])
         for (final d in docs) d.path: d.updateTime,
     };
     return data;
@@ -68,17 +70,20 @@ class PlanStore {
   /// With [base] (a plan from [load] the change was made from), nothing is
   /// written when a document it touches was edited since
   /// ([PreconditionFailed]).
-  /// With [on] (the plan it edits), what the cascade does not allow is refused
-  /// ([CascadeError]).
-  Future<String?> apply(Change change, {required String summary, String reason = '', PlanData? base, PlanData? on}) async {
+  /// What a plan may never hold is refused ([PlanRules], [CascadeError]); with
+  /// [on] (the plan it edits), what the cascade does not allow too.
+  Future<String?> apply(Change change, {required String summary, String reason = '', PlanData? base, PlanData? on, bool undo = false}) async {
     if (change.isEmpty) return null;
-    if (on != null) {
-      if (Cascade.refusal(on, change) case final why?) throw CascadeError(why);
-    }
+    if (PlanRules.refusal(on ?? PlanData(), change, undo: undo) case final why?) throw CascadeError(why);
     if (change.writes.length > 400) {
       throw FormatException('too much in one change (${change.writes.length} writes); split it');
     }
     if (dry) return null;
+    // An undo writes a state from before: of this model all the same.
+    change = Change(change.label, [
+      for (final w in change.writes)
+        w.collection == PlanCollections.nodes && w.after != null ? DocWrite(w.collection, w.id, before: w.before, after: {...w.after!, 'model': PlanNode.model}) : w,
+    ]);
     // The next reminder of each node written (DECISIONS.md 11/12/26).
     change = (await ReminderStore(db).settings()).stamp(change, _clock());
     final id = newId();
@@ -106,6 +111,7 @@ class PlanStore {
   Map<String, Object?> _node(PlanNode n, PlanData data, PlanAnalysis a, {bool notes = true}) => {
     'id': n.id,
     'kind': n.kind.name,
+    if (n.kind == NodeKind.deliverable) 'form': (n.form ?? DeliverableForm.deliverable).name,
     'title': n.title,
     'status': n.status.name,
     if (n.priority > 0) 'priority': n.priority,
@@ -114,6 +120,10 @@ class PlanStore {
     'dueAt': ?_iso(n.dueAt),
     if (n.isFromCalendar) 'fromCalendar': n.calendarId,
     'executor': ?n.executor,
+    'soc': ?n.soc,
+    'software': ?n.software,
+    if (n.outcome case final o?) 'outcome': {'result': o.result.name, 'text': o.text, if (o.refs.isNotEmpty) 'refs': o.refs, 'by': o.by, 'at': ?_iso(o.at)},
+    'hint': ?Cascade.spanHint(n),
     'area': ?n.area,
     'sequence': ?n.sequence,
     'recurrence': ?n.recurrence,
@@ -289,9 +299,18 @@ class PlanStore {
     if (a['executor'] case final String v) {
       final to = v.trim().isEmpty || v.trim() == 'none' ? null : v.trim().toLowerCase();
       if (to != null && !Executors.all.contains(to)) throw FormatException('executor: ${Executors.all.join(' | ')} | none');
-      if (to != null && !n.kind.canBeAgentWork) throw const FormatException('only a task, subtask or session can be agent work');
       n = n.copyWith(executor: to);
     }
+    if (a['form'] case final String v) {
+      final form = DeliverableForm.parse(v) ?? (throw const FormatException('form: deliverable | feature | deadline'));
+      if (n.kind != NodeKind.deliverable) throw const FormatException('only a deliverable has a form');
+      n = n.copyWith(form: form);
+    }
+    if (a['soc'] case final String v) {
+      if (v.trim().isNotEmpty && !Refs.isSoc(v.trim())) throw const FormatException('soc: a reference to a SOC block, soc:<block id>');
+      n = n.copyWith(soc: v.trim().isEmpty ? null : v.trim());
+    }
+    if (a['software'] case final bool v) n = n.copyWith(software: v);
     if (a['sequence'] case final num v) n = n.copyWith(sequence: v.toDouble());
     if (a['recurrence'] case final String v) n = n.copyWith(recurrence: Recurrence.normalize(v));
     if (a['estMinutes'] case final num v) {
@@ -316,16 +335,6 @@ class PlanStore {
           .id,
   ];
 
-  static void _checkTimes(PlanNode n) {
-    if (n.isAgentWork && (n.startAt != null || n.isFromCalendar)) {
-      throw const FormatException('agent work takes no time in his calendar: take its event or times away first (calendar_propose, or clear: [startAt]), and use dueAt for a date');
-    }
-    if (n.startAt == null && n.endAt != null) throw const FormatException('an end needs a start');
-    if (n.startAt != null && n.endAt != null && !n.endAt!.isAfter(n.startAt!)) {
-      throw const FormatException('endAt must be after startAt');
-    }
-  }
-
   /// A placement on a Flow canvas, or on a Timescale (x = its time).
   Placement _place(PlanData data, PlanCanvas canvas, PlanNode node, {double? x, double? y, String? parentId}) {
     if (canvas.kind == CanvasKind.timescale) {
@@ -344,7 +353,7 @@ class PlanStore {
 
   // ───────────────────────────── USO ─────────────────────────────
 
-  /// The Unified Standing Order, generated from the plan ([Uso]).
+  /// The Unified Standing Order, computed from the plan ([Uso]).
   Future<Map<String, Object?>> uso({int horizonDays = 21}) async {
     final data = await load();
     final now = _clock();
@@ -383,8 +392,62 @@ class PlanStore {
     return {'changeId': id, 'changed': change.writes.length};
   }
 
+  /// How the threads are merged, named and ordered: [threads] are his first
+  /// ones, in this order; the rest follow by themselves.
+  Future<Map<String, Object?>> usoThreads(List<Object?> threads, {String reason = ''}) async {
+    final data = await load();
+    final next = ThreadSettings.fromFields({'threads': threads});
+    if (next.threads.length != threads.length) throw const FormatException('threads: [{name, members: [project:<id> | area:<area>]}]');
+    if (next.problem case final p?) throw FormatException(p);
+    for (final t in next.threads) {
+      for (final m in t.members) {
+        if (m.startsWith('project:') && data.nodes[m.substring(8)]?.kind != NodeKind.project) throw FormatException('no project ${m.substring(8)}');
+      }
+    }
+    final id = await apply(_edits(data).saveThreads(next), on: data, summary: 'Threads of the Standing Order', reason: reason);
+    return {'changeId': id, 'threads': [for (final t in Uso.of(data.after(_edits(data).saveThreads(next)), now: _clock()).threads) {'id': t.id, 'name': t.name, 'members': t.members}]};
+  }
+
+  /// Sessions without a time for [taskIds]: one each, or several smaller ones
+  /// for a longer Task ([PlanEdits.addSessions]).
+  Future<Map<String, Object?>> addSessions(List<String> taskIds, {int? minutes, String reason = ''}) async {
+    if (minutes != null && (minutes <= 0 || minutes > 24 * 60)) throw const FormatException('minutes must be 1-1440');
+    var data = await load();
+    final base = data;
+    final steps = <Change>[];
+    final had = <String>[];
+    for (final id in taskIds) {
+      final t = _nodeOf(data, id);
+      if (t.kind != NodeKind.task) throw FormatException('"${t.title}" is a ${t.label}: only a Task has Sessions');
+      final c = _edits(data).addSessions(id, minutes: minutes);
+      c.isEmpty ? had.add(id) : steps.add(c);
+      data = data.after(c);
+    }
+    final change = Change.join('Sessions', steps);
+    final changeId = await apply(change, on: base, summary: 'Sessions for ${_titles(base, taskIds)}', reason: reason);
+    return {
+      'changeId': changeId,
+      'sessions': [
+        for (final w in change.writes)
+          if (w.collection == PlanCollections.nodes)
+            if (data.nodes[w.id] case final s?) {'id': s.id, 'title': s.title, 'estMinutes': s.estMinutes, 'executor': ?s.executor},
+      ],
+      if (had.isNotEmpty) 'haveSessions': had,
+    };
+  }
+
+  /// What waits for a time ([SchedulingQueue]).
+  Future<List<Map<String, Object?>>> queue() async {
+    final data = await load();
+    return [
+      for (final q in SchedulingQueue.of(data, now: _clock()))
+        {'id': q.node.id, 'kind': q.node.kind.name, 'title': q.node.title, 'estMinutes': ?q.node.estMinutes, 'executor': ?q.node.executor,
+          if (q.detail.isNotEmpty) 'detail': q.detail, 'suggestion': ?q.suggestion?.toFields()},
+    ];
+  }
+
   /// Frontloading (Planning Protocol 3): for each task, what TUCSON worked
-  /// out (its objectives, context, estimate; subtasks; Sessions linked to it
+  /// out (its objectives, context, estimate; Sessions linked to it
   /// and to any other tasks they serve), applied as one change.
   Future<Map<String, Object?>> frontload(List<Map<String, Object?>> items, {String reason = ''}) async {
     if (items.isEmpty) throw const FormatException('items is empty');
@@ -416,25 +479,24 @@ class PlanStore {
           PlanNode(id: newId(), kind: kind, title: title, notes: '${m['notes'] ?? ''}', createdAt: now, updatedAt: now), m);
     }
 
-    for (final item in items) {
+    for (var item in items) {
       final taskId = '${item['taskId'] ?? ''}';
       final task = _nodeOf(data, taskId);
-      if (task.kind == NodeKind.event) throw FormatException('$taskId is an Event, not a Task');
-      final executor = item['executor'] ?? task.executor ?? 'none';
+      if (task.kind != NodeKind.task) throw FormatException('$taskId is a ${task.label}, not a Task');
+      if (item['subtasks'] != null) throw const FormatException('there are no subtasks: make more Tasks, or Sessions of this one');
+      final executor = item['executor'] ?? _edits(data).executorUnder(taskId) ?? 'none';
+      item = {...item}..remove('executor');
       final updated = _planning(task, item).copyWith(updatedAt: now);
       if (updated != task.copyWith(updatedAt: now)) {
         writes.add(DocWrite(PlanCollections.nodes, task.id, before: task.toFields(), after: updated.toFields()));
       }
       final ids = made[taskId] = [];
-      for (final st in (item['subtasks'] as List? ?? const []).cast<Map>()) {
-        ids.add(add(fresh(NodeKind.subtask, {'executor': executor, ...st.cast<String, Object?>()}), [taskId]));
-      }
       for (final se in (item['sessions'] as List? ?? const []).cast<Map>()) {
         final m = {'executor': executor, ...se.cast<String, Object?>()};
         if (m['estMinutes'] == null) throw const FormatException('a Session needs estMinutes');
         final serves = [taskId, for (final t in (m['tasks'] as List? ?? const [])) if ('$t' != taskId) '$t'];
         for (final t in serves) {
-          _nodeOf(data, t);
+          if (_nodeOf(data, t).kind != NodeKind.task) throw FormatException('$t is not a Task');
         }
         // Date-agnostic: no start or end.
         ids.add(add(fresh(NodeKind.session, m), serves));
@@ -471,10 +533,12 @@ class PlanStore {
       createdAt: now,
       updatedAt: now,
     );
-    // What agent work breaks down into is agent work too, unless it says so.
-    if (parentId != null && kind.canBeAgentWork && a['executor'] == null && const {null, 'breakdown'}.contains(a['linkKind'])) a = {...a, 'executor': data.nodes[parentId]!.executor ?? 'none'};
+    // A Session of software work is Ironforge's, unless it says otherwise or
+    // has a time of his.
+    if (parentId != null && kind == NodeKind.session && a['executor'] == null && a['startAt'] == null && const {null, 'breakdown'}.contains(a['linkKind'])) {
+      a = {...a, 'executor': _edits(data).executorUnder(parentId) ?? 'none'};
+    }
     final node = _planning(base.copyWith(rollouts: _rollouts(data, a['rollouts']), calendarId: a['rollouts'] is List && kind.canHoldEvent ? a['calendarId'] as String? : null), a);
-    _checkTimes(node);
     if (parentId == null && Cascade.needsParent(node)) throw CascadeError(_needsParent(data, node));
     final writes = <DocWrite>[DocWrite(PlanCollections.nodes, node.id, after: node.toFields())];
     if (canvas != null) {
@@ -507,13 +571,12 @@ class PlanStore {
     final wanted = Cascade.parentsOf(n.kind);
     final open = [for (final p in data.nodes.values) if (wanted.contains(p.kind) && !p.status.isClosed) p];
     return '${Cascade.rule(n.kind)}: give its parentId'
-        '${n.kind == NodeKind.task ? ', or an area (admin, personal, recreational) for work outside projects' : ''}. '
+        '${n.kind == NodeKind.task ? ', or an area (${Areas.all.skip(1).join(', ')}) for work outside projects' : ''}. '
         '${open.isEmpty ? 'There is none yet: make it first' : 'Open ones: ${open.take(12).map((p) => '${p.kind.name} "${p.title}" (${p.id})').join(', ')}${open.length > 12 ? ', …' : ''}'}.';
   }
 
   /// Changes any field of a node, its kind and its parent too. What is in Google Calendar keeps the
-  /// calendar's title and times (those change through calendar_propose); its
-  /// kind may change between those that can be scheduled.
+  /// calendar's title and times (those change through calendar_propose).
   Future<Map<String, Object?>> updateNode(String id, Map<String, Object?> a) async {
     final data = await load();
     final node = _nodeOf(data, id);
@@ -540,19 +603,27 @@ class PlanStore {
         'objectives' => n.copyWith(objectives: null),
         'context' => n.copyWith(context: null),
         'reminders' => n.copyWith(reminders: null),
-        _ => throw const FormatException('clear takes startAt, endAt, dueAt, area, sequence, recurrence, estMinutes, objectives, context, reminders'),
+        'soc' => n.copyWith(soc: null),
+        'software' => n.copyWith(software: null),
+        'outcome' => n.copyWith(outcome: null),
+        _ => throw const FormatException('clear takes startAt, endAt, dueAt, area, sequence, recurrence, estMinutes, objectives, context, reminders, soc, software, outcome'),
       };
     }
-    if (n.kind.isPoint) n = n.copyWith(endAt: null);
+    if (a['outcome'] case final Map o) {
+      final said = SessionOutcome.parse(o) ?? (throw const FormatException('outcome: {result: done | partly | failed | blocked, text, refs}'));
+      if (n.kind != NodeKind.session) throw const FormatException('only a session has an outcome');
+      // Its own words are no news to TUCSON.
+      n = n.copyWith(outcome: said.copyWith(by: 'tucson', at: _clock().toUtc(), asked: true), status: said.result == OutcomeResult.done && a['status'] == null ? NodeStatus.done : n.status);
+    }
+    if (n.kind.isPoint && !n.isFromCalendar) n = n.copyWith(endAt: null);
     if (node.isFromCalendar) {
       if (n.title != node.title || n.startAt != node.startAt || n.endAt != node.endAt) {
         throw FormatException('it is in Google Calendar (calendar ${node.calendarId}, event ${node.eventId}): change its title and times with calendar_propose');
       }
-      if (!n.kind.canHoldEvent) throw FormatException('it is in Google Calendar: only an event, task, subtask or session can be');
+      if (n.isAgentWork) throw const FormatException('it is in his Google Calendar: delete that event with calendar_propose first, then give it to Ironforge');
     }
-    _checkTimes(n);
     final parentId = a['parentId'] as String?;
-    if (parentId != null) {
+    if (parentId != null && n.kind == node.kind) {
       final p = _nodeOf(data, parentId);
       if (Cascade.refuse(p.kind, n.kind) case final why?) throw CascadeError(why);
     }
@@ -564,7 +635,13 @@ class PlanStore {
       next = next.after(c);
     }
 
-    if (n.kind != node.kind) step(_edits(data).convert({id}, n.kind, parentId: parentId));
+    if (n.kind != node.kind) {
+      step(_edits(data).convert({id}, n.kind, parentId: parentId));
+      // A time makes it a Session of a new Task ([PlanEdits.convert]).
+      final as = next.nodes[id]!;
+      n = n.copyWith(kind: as.kind, endAt: as.kind.isPoint && !as.isFromCalendar ? null : n.endAt, executor: as.kind == NodeKind.session ? n.executor : null,
+          outcome: as.kind == NodeKind.session ? n.outcome : null, form: as.kind == NodeKind.deliverable ? n.form : null);
+    }
     step(_edits(next).updateNodes([n]));
     if (parentId != null && n.kind == node.kind) step(_edits(next).setParent({id}, parentId));
     final change = Change.join('Edit', steps);
@@ -754,7 +831,6 @@ class PlanStore {
             'suggestion': ?e.suggestion?.toFields(),
             'by': e.item?.by ?? 'audit',
             'since': ?_iso(e.item?.createdAt),
-            'askedAt': ?_iso(e.item?.askedAt),
           },
       ],
       if (snoozed)
@@ -772,6 +848,7 @@ class PlanStore {
     final reason = _enum(ProcessingReason.values, a['reason'] ?? 'added', 'reason');
     final suggestion = ProcessingSuggestion.parse(a['suggestion']);
     if (a['suggestion'] != null && suggestion == null) throw const FormatException('suggestion: {action, text, params}');
+    if (reason == ProcessingReason.unscheduled || suggestion?.action == 'schedule') throw const FormatException('processing breaks work down; what needs a time is scheduling\'s (schedule_queue, schedule_sessions)');
     if (suggestion != null && !_suggestions.contains(suggestion.action)) throw FormatException('suggestion.action must be one of ${_suggestions.join(', ')}');
     for (final id in ids) {
       final n = _nodeOf(data, id);
@@ -787,7 +864,7 @@ class PlanStore {
     return {'changeId': await apply(change, on: data, summary: 'To Processing: ${_titles(data, ids)}', reason: '${a['why'] ?? ''}')};
   }
 
-  static const _suggestions = {'schedule', 'parent', 'convert', 'merge', 'drop', 'breakdown', 'unlink', 'done'};
+  static const _suggestions = {'parent', 'convert', 'merge', 'drop', 'breakdown', 'unlink', 'done'};
 
   static String _titles(PlanData data, List<String> ids) =>
       '${ids.take(3).map((id) => '"${data.nodes[id]?.title}"').join(', ')}${ids.length > 3 ? ' and ${ids.length - 3} more' : ''}';
@@ -965,7 +1042,7 @@ class PlanStore {
     final inverse = Change('Revert', [
       for (final w in c.change.writes.reversed) DocWrite(w.collection, w.id, before: current[w.path], after: w.before),
     ]);
-    final id = await apply(inverse, summary: 'Reverted: ${c.summary}', reason: reason);
+    final id = await apply(inverse, summary: 'Reverted: ${c.summary}', reason: reason, undo: true);
     await db.set('${PlanCollections.changes}/$changeId', {'revertedAt': _clock().toUtc()}, mask: ['revertedAt']);
     return {'changeId': id, 'reverted': c.summary, 'overwrote': drifted};
   }

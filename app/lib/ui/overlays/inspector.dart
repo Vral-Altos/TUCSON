@@ -9,6 +9,7 @@ import '../format.dart';
 import '../reminders.dart';
 import '../theme.dart';
 import 'floating.dart';
+import 'refs.dart';
 import 'rollouts.dart';
 
 /// The details of the one selected node or link, beside the canvas. Every
@@ -479,7 +480,7 @@ class _OutcomeEditor extends ConsumerWidget {
           readOnly: readOnly,
           onCommit: (v) => save(o.copyWith(text: v.trim(), by: 'operator')),
         ),
-        if (o.refs.isNotEmpty) Text(o.refs.join(' · '), style: TextStyle(fontSize: 12, color: VaColors.muted)),
+        for (final r in o.refs) RefLink(r),
         if (o.by != 'operator') Text('Said by ${o.by == Executors.ironforge ? 'Ironforge' : 'TUCSON'}', style: TextStyle(fontSize: 12, color: VaColors.muted)),
       ],
     ]);

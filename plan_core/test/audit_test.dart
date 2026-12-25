@@ -368,6 +368,10 @@ void main() {
       for (final bad in ['k3fabc012xyz', 'soc:', 'soc:short', 'soc:3abcabcabcab', 'tucson:k3fabc012xyz', 'https://x.y']) {
         expect(Refs.isSoc(bad), isFalse, reason: bad);
       }
+      expect(Refs.forge('forge:demo.first-one.summary'), (session: 'demo.first-one', field: 'summary'));
+      expect(Refs.forge('forge:demo'), isNull);
+      expect('${Refs.link('forge:demo.one')}', 'https://genie.vraltos.dev/?ref=forge%3Ademo.one');
+      expect(Refs.link('http://x'), isNull);
       expect(PlanRules.node(node('p', NodeKind.project).copyWith(soc: 'x')), contains('soc'));
       final d = node('d', NodeKind.deliverable).copyWith(form: DeliverableForm.feature, soc: 'soc:k3fabc012xyz', software: true);
       expect(PlanNode.fromFields('d', d.toFields()), d);

@@ -500,6 +500,25 @@ abstract final class Refs {
   static bool isSoc(String v) => v.length <= 500 && _soc.hasMatch(v);
 
   static String node(String id) => 'tucson:$id';
+
+  static final _forge = RegExp(r'^forge:([\w-]+\.[\w-]+)(?:\.(\w+))?$');
+
+  /// The session of Ironforge that `forge:<project>.<brief id>[.<field>]` names; null for anything else.
+  static ({String session, String? field})? forge(String v) =>
+      switch (_forge.firstMatch(v)) { final m? => (session: m[1]!, field: m[2]), null => null };
+
+  /// Where [v] is opened: its owner's app, or itself when it is an address; null: nowhere.
+  static Uri? link(String v) {
+    if (v.startsWith('https://')) return Uri.tryParse(v);
+    final app = switch (v.split(':').first) {
+      'soc' when isSoc(v) => 'soc',
+      'forge' when forge(v) != null => 'genie',
+      'tucson' => 'tucson',
+      'fsuite' => 'fsuite',
+      _ => null,
+    };
+    return app == null ? null : Uri.https('$app.vraltos.dev', '/', {'ref': v});
+  }
 }
 
 /// What a piece of work needs to get done (LETR: Location, Energy, Time,

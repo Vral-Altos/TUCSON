@@ -12,7 +12,10 @@ dependencies:
   plan_core:
     path: ../plan_core
   service_mesh:
-    path: ../../../meshes/service_mesh
+    git:
+      url: https://github.com/Vral-Altos/VA-Meshes.git
+      ref: bcb8ce04eb05125e2a4800ef2fc808beb1e8f74a
+      path: service_mesh
 
 dev_dependencies:
   stream_channel: ^2.1.4

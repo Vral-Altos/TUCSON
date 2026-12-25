@@ -124,7 +124,7 @@ packages:
   chat_mesh:
     dependency: "direct main"
     description:
-      path: "../../../meshes/chat_mesh"
+      path: ".deps/VA-Meshes/chat_mesh"
       relative: true
     source: path
     version: "0.1.0"
@@ -209,9 +209,9 @@ packages:
     source: hosted
     version: "3.1.3"
   encephalon:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      path: "../../../meshes/encephalon"
+      path: ".deps/VA-Meshes/encephalon"
       relative: true
     source: path
     version: "0.1.0"
@@ -667,9 +667,9 @@ packages:
     source: hosted
     version: "0.28.0"
   service_mesh:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      path: "../../../meshes/service_mesh"
+      path: ".deps/VA-Meshes/service_mesh"
       relative: true
     source: path
     version: "0.1.0"
@@ -777,7 +777,7 @@ packages:
   ui_mesh:
     dependency: "direct main"
     description:
-      path: "../../../meshes/ui_mesh"
+      path: ".deps/VA-Meshes/ui_mesh"
       relative: true
     source: path
     version: "0.1.0"

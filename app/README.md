@@ -300,7 +300,7 @@ their node or its derived state changes.
 ## Develop
 
 ```
-flutter pub get && dart run build_runner build -d      # also in ../plan_core
+forge deps . ../plan_core && dart run build_runner build -d      # also in ../plan_core; Ironforge/forge/README.md
 flutter analyze && flutter test
 ```
 

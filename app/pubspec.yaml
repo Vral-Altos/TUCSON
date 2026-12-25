@@ -17,11 +17,17 @@ dependencies:
   freezed_annotation: ^3.1.0
   http: ^1.6.0
   chat_mesh:
-    path: ../../../meshes/chat_mesh
+    git:
+      url: https://github.com/Vral-Altos/VA-Meshes.git
+      ref: bcb8ce04eb05125e2a4800ef2fc808beb1e8f74a
+      path: chat_mesh
   plan_core:
     path: ../plan_core
   ui_mesh:
-    path: ../../../meshes/ui_mesh
+    git:
+      url: https://github.com/Vral-Altos/VA-Meshes.git
+      ref: bcb8ce04eb05125e2a4800ef2fc808beb1e8f74a
+      path: ui_mesh
   web: ^1.1.1
 
 dev_dependencies:

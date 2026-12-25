@@ -267,7 +267,7 @@ packages:
   service_mesh:
     dependency: "direct main"
     description:
-      path: "../../../meshes/service_mesh"
+      path: ".deps/VA-Meshes/service_mesh"
       relative: true
     source: path
     version: "0.1.0"

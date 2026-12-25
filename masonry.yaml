@@ -1,0 +1,58 @@
+# How Masonry works here (Ironforge/contracts/masonry.schema.json). `masonry map` shows what each block covers.
+v: 1
+project: tucson
+setup:
+  # Packages, and what comes from other repositories (`forge deps`, Ironforge/forge/README.md).
+  - { id: deps, run: "forge deps", inputs: ["**/pubspec.yaml", "**/pubspec.lock"] }
+  - { id: generated, run: "(cd plan_core && dart run build_runner build) && (cd app && dart run build_runner build)", inputs: ["plan_core/lib/**/*.dart", "plan_core/pubspec.lock", "plan_core/build.yaml", "app/lib/**/*.dart", "app/pubspec.lock", "app/build.yaml"], outputs: ["plan_core/lib/**/*.g.dart", "plan_core/lib/**/*.freezed.dart", "app/lib/**/*.g.dart", "app/lib/**/*.freezed.dart"] }
+blocks:
+  - id: plan_core
+    paths: ["plan_core/**"]
+    language: dart
+    root: plan_core
+    checks:
+      - { id: analyze, level: 0, run: "dart analyze --fatal-infos" }
+      - { id: test, level: 1, run: "dart test {tests}", select: tests, timeout: 900 }
+  - id: server
+    paths: ["server/**"]
+    language: dart
+    root: server
+    checks:
+      - { id: analyze, level: 0, run: "dart analyze --fatal-infos" }
+      - { id: test, level: 1, run: "dart test {tests}", select: tests, timeout: 900 }
+  # Shares proposals and presence with the server as Firestore documents.
+  - id: app
+    paths: ["app/**"]
+    language: dart
+    root: app
+    dependsOn: [server]
+    checks:
+      - { id: analyze, level: 0, run: "flutter analyze --no-pub" }
+      - { id: test, level: 1, run: "flutter test --no-pub {tests}", select: tests, timeout: 900 }
+  - id: app-scripts
+    paths: ["app/tool/**"]
+    language: python
+    root: app/tool
+    checks:
+      - id: syntax
+        level: 0
+        run: python3 -c "import ast,sys; [ast.parse(open(f, 'rb').read(), f) for f in sys.argv[1:]]" {files}
+        select: files
+  # The browser tests need emulators and a build: they are run by hand (app/README.md).
+  - id: e2e
+    paths: ["app/e2e/**"]
+    language: python
+    root: app/e2e
+    checks:
+      - id: syntax
+        level: 0
+        run: python3 -c "import ast,sys; [ast.parse(open(f, 'rb').read(), f) for f in sys.argv[1:]]" {files}
+        select: files
+protected: ["masonry.yaml", "release.yaml"]
+# Opus for the workers too while Vral Altos 2.0 is being built (operator, 25/12/26).
+models:
+  secom: { model: claude-opus-5-6, effort: medium }
+  worker: { model: claude-opus-5-6, effort: medium }
+  verifier: { model: claude-opus-5-6, effort: medium }
+compactAt: 150000
+runner: [forge, run]

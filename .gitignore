@@ -4,3 +4,8 @@ build/
 # OAuth client files downloaded for `tucson_mcp login-calendar`.
 *client_secret*.json
 creds/
+# Written by `forge deps` (Ironforge).
+pubspec_overrides.yaml
+.deps/
+.masonry/
+.worktrees/

@@ -245,8 +245,7 @@ class PanelFrame extends StatelessWidget {
                 const PanelGripIcon(),
                 Icon(icon, size: 16, color: VaColors.accentText),
                 const SizedBox(width: 8),
-                Flexible(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: VaColors.text))),
-                const Spacer(),
+                Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: VaColors.text))),
                 ...actions,
                 if (onClose != null)
                   IconButton(

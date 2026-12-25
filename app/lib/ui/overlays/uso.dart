@@ -241,11 +241,14 @@ class _ColumnState extends ConsumerState<_Column> {
     final title = Padding(
       padding: const EdgeInsets.fromLTRB(10, 7, 0, 3),
       child: Row(children: [
-        Flexible(child: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: VaColors.text))),
-        if (p > 0) Padding(padding: const EdgeInsets.only(left: 6), child: _Priority(p)),
-        const SizedBox(width: 6),
-        Text('${t.items.length}', style: TextStyle(fontSize: 12, color: VaColors.faint)),
-        const Spacer(),
+        Expanded(
+          child: Row(children: [
+            Flexible(child: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: VaColors.text))),
+            if (p > 0) Padding(padding: const EdgeInsets.only(left: 6), child: _Priority(p)),
+            const SizedBox(width: 6),
+            Text('${t.items.length}', style: TextStyle(fontSize: 12, color: VaColors.faint)),
+          ]),
+        ),
         PopupMenuButton<VoidCallback>(
           key: ValueKey('uso-column-menu-${t.id}'),
           tooltip: 'Column', color: VaColors.panel, padding: EdgeInsets.zero, iconSize: 17,

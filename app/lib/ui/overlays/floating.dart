@@ -210,3 +210,78 @@ class PanelGripBar extends StatelessWidget {
     );
   }
 }
+
+/// A floating panel's look: its header (drag it, close it) over its body.
+class PanelFrame extends StatelessWidget {
+  const PanelFrame({super.key, required this.title, required this.icon, required this.child, required this.width, this.height, this.maxHeight = 600, this.shortcut, this.onClose, this.actions = const [], this.highlight = false});
+  final String title;
+  final IconData icon;
+  final Widget child;
+  final double width, maxHeight;
+
+  /// Null: as high as what is in it, up to [maxHeight].
+  final double? height;
+  final String? shortcut;
+  final VoidCallback? onClose;
+  final List<Widget> actions;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: width,
+    height: height,
+    constraints: height == null ? BoxConstraints(maxHeight: maxHeight) : null,
+    decoration: vaOverlayDecoration(radius: 14),
+    foregroundDecoration: highlight ? BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: VaColors.accentText, width: 2)) : null,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(mainAxisSize: height == null ? MainAxisSize.min : MainAxisSize.max, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          PanelDragArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 6, 4),
+              child: Row(children: [
+                const PanelGripIcon(),
+                Icon(icon, size: 16, color: VaColors.accentText),
+                const SizedBox(width: 8),
+                Flexible(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: VaColors.text))),
+                const Spacer(),
+                ...actions,
+                if (onClose != null)
+                  IconButton(
+                    tooltip: shortcut == null ? 'Close' : 'Close ($shortcut)',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.close_rounded, size: 17, color: VaColors.muted),
+                    onPressed: onClose,
+                  ),
+              ]),
+            ),
+          ),
+          height == null ? Flexible(child: child) : Expanded(child: child),
+        ]),
+      ),
+    ),
+  );
+}
+
+/// Grey lines where a list will be, while the plan loads.
+class ListSkeleton extends StatelessWidget {
+  const ListSkeleton({super.key, this.rows = 6});
+  final int rows;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    key: const ValueKey('skeleton'),
+    padding: const EdgeInsets.all(14),
+    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (var i = 0; i < rows; i++)
+        Container(
+          height: 12,
+          width: 220 - 30.0 * (i % 3),
+          margin: const EdgeInsets.only(bottom: 14),
+          decoration: BoxDecoration(color: VaColors.border.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(4)),
+        ),
+    ]),
+  );
+}

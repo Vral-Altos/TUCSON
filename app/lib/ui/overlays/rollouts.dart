@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
 import '../../data/providers.dart';
-import '../actions.dart' show showUndo;
+import '../actions.dart' show openSoc, showUndo;
 import '../format.dart';
 import '../theme.dart';
 import 'floating.dart';
@@ -267,6 +267,11 @@ class _Entry extends ConsumerWidget {
           Text('${clashes.length == 1 ? 'Overlap' : '${clashes.length} overlaps'}: "${clashes.first.$1.title}" and "${clashes.first.$2.title}" ${formatDay(clashes.first.$2.startAt!.toLocal())}',
               style: small.copyWith(color: VaColors.warning)),
         if (r.notes.trim().isNotEmpty) Text(r.notes.trim(), maxLines: 3, overflow: TextOverflow.ellipsis, style: small),
+        if (r.contingency case final soc?)
+          TextButton.icon(
+            key: ValueKey('rollout-soc-${r.id}'), onPressed: () => openSoc(soc), style: _compact,
+            icon: const Icon(Icons.article_outlined, size: 14), label: const Text('Its contingency in SOC', style: TextStyle(fontSize: 12)),
+          ),
         if (status == RolloutStatus.possible)
           Row(children: [
             TextButton(key: ValueKey('rollout-take-${r.id}'), onPressed: () => resolve(RolloutStatus.taken), style: _compact, child: const Text('It happened', style: TextStyle(fontSize: 12))),

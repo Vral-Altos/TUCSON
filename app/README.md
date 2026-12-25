@@ -72,13 +72,13 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
   @10-11 +work`; `+none` = plan only). New Events (a drag on empty time, `#event`) go to
   the calendar used last, at first the primary one. An event removed from the
   calendar is dropped (kept, struck through) when you added anything to it,
-  else deleted. The status bar shows how fresh the mirror is.
+  else deleted. **Notifications** says how fresh the mirror is.
 - **Colour by calendar.** On the timescale (both orientations) an Event
   in a calendar is filled with its colour in Google Calendar (the event's
   own colour first, as Google shows it); every other node, and Events with
   no calendar, sit on a neutral surface with their kind's colour as outline
-  and icon. Flow keeps kind colours. **Calendars** in the status bar is the
-  legend: one row per calendar with its colour and event count; clicking one
+  and icon. Flow keeps kind colours. **Calendars** beside the canvas tabs is
+  the legend: one row per calendar with its colour and event count; clicking one
   hides or shows its events on this timescale (saved with the canvas as
   `hiddenCalendars`, undoable).
 - **Editing an Event edits Google Calendar.** Creating it, its title, its
@@ -99,20 +99,52 @@ pending branch: dashed amber), **blocked** (an unfinished dependency: lock),
 - **Schedule with TUCSON** (inspector) has TUCSON find the node a time; it
   comes as a proposal on the canvas.
 - **TUCSON edits the plan on its own** (create, change, delete anything).
-  Each edit is logged with its reason: the status bar counts the last day's,
-  and ⌘K → *TUCSON* lists them; ↵ reverts one (undoable; refused if you
+  Each edit is logged with its reason: **Notifications** counts the last
+  day's, and ⌘K → *TUCSON* lists them; ↵ reverts one (undoable; refused if you
   edited the same items since).
 
-## The Standing Order and Sessions
+## The control bar
 
-**O** (or *Order* in the status bar, or ⌘K) opens the **Standing Order**
-beside the canvas, generated from the plan (`plan_core` `Uso`, the same as
-TUCSON's `uso_get`): the **pinboard** (pinned by hand: **P** or right-click
-→ Pin), then the **threads of work** (projects by priority, then areas; merged
-and named as set in `tucson_plan_settings/threads`) with their Deliverables and
-Tasks for the next three weeks (dependencies first; a lock when blocked), then
-**daily and recurring** work. Sessions are not in it. Drag a row by its grip to reorder its list (writes `sequence`, or the
-pin order); ⌘Z undoes it. Click a row to go to it.
+At the foot of the screen, on a computer and a phone, these eight and nothing
+else (`ui/overlays/control_bar.dart`). What a view shows is worked out in
+`plan_core` (`Uso`, `OrderEdits`, `Today`, `Breakdown`, `SchedulingQueue`);
+while the plan loads there are grey lines in its place.
+
+| | Key | |
+|---|---|---|
+| **USO** | O | the Unified Standing Order, one column per thread of work |
+| **Today** | J | today in time order; what is now, what is next |
+| **T-Processing** | Q | the plan level by level: what is to be broken down |
+| **Rollouts** | W | possible sequences of events |
+| **Contexts** | E | what a stretch of time is good for |
+| **Split** | ⌘\ | two views side by side |
+| **Chat** | C | TUCSON |
+| **Notifications** | B | what is there to know; the reminders' settings |
+
+**USO**: each column a project, or an area for work outside projects, with its
+open Deliverables and their Tasks (never Sessions): what blocks each, when it
+is due, its priority, the share done. Drag an entry within its column to order
+it (writes `sequence`), or into another column to move it there, where the plan
+allows. A column's ⋮ renames, moves, merges, splits and hides it
+(`tucson_plan_settings/threads`); *hidden* brings one back. A click goes to the
+entry's place in the plan; the page icon opens its text in SOC. ⌘Z undoes each.
+
+**Today**: Sessions, Events, and the Milestones and Deliverables due; Ironforge's
+Sessions apart. ✓ on a Session marks its outcome.
+
+**T-Processing**: the cascade as an outline, Deliverables and below at first; what
+has nothing beneath it or is too coarse is marked. From the keyboard: ↑ ↓ ← →,
+↵ adds after, Tab adds beneath, R rewords, M moves under something else, ⌥↑ ⌥↓
+order, A asks TUCSON for a breakdown (it arrives there, to change, accept or
+reject). It never sets a time: *Schedule →* opens **To schedule**, whose rows are
+dragged onto the timescale or given to TUCSON. Only Sessions wait there: a Task
+gets its Sessions first.
+
+**Notifications**: what agents left about the plan (`agent_updates`), proposals that
+wait, Sessions late or failed, what is overdue, TUCSON's changes, the calendar's
+freshness. Nothing there causes a push.
+
+## Planning a node
 
 The inspector's **Planning** section (below Notes) sets a node's area,
 estimate (`45m`, `1h30m`), repetition (`daily`, `weekdays`, or an RRULE such
@@ -157,23 +189,20 @@ and end stand in the timescale at its edges, live; the day too when it changes.
 
 **Unschedule** (**U**, right-click, the inspector's × by *When*, the phone
 sheet; several at once): a calendar event leaves Google Calendar (of a
-recurring one, this event only), the times go, and the object waits on the
-**Processing** list with its links and notes. One undo step. What can't go is
+recurring one, this event only), the times go, and the object waits in
+**To schedule** with its links and notes. One undo step. What can't go is
 kept and named: read-only calendars, events someone else organises. An
 unscheduled Event given a time returns to its calendar.
 
-**Processing** (**Q**, status bar with the count; the tray on a phone): what
-still needs a time, a parent, breaking down or a decision, by reason. It holds
-what he or TUCSON put there (`tucson_plan_processing/{node id}`) and what the
-audit finds now (`plan_core` `PlanAudit`: nothing above or below it, the wrong
-level, an Event that reads like work, milestones that don't add up).
-**Q** with something selected, right-click → *To Processing*, or a card dropped
-on the panel puts it there. A row's suggestion is one tap; drag a row onto the
-timescale to schedule it (a Task's time is given to a Session of it); what only
-waits for a time is listed first; ⋮ has *Move under…*, *Make it a Session/Task…*, *It
-really is an event* (remembered for its name or series), *Hand it to TUCSON*
-and snooze; ✓ takes it off, and for a finding means "fine as it is"
-(`tucson_plan_answers`).
+**Questions** (in T-Processing): what still needs a parent, another level or a
+decision, by reason. It holds what he or TUCSON put there
+(`tucson_plan_processing/{node id}`) and what the audit finds now (`plan_core`
+`PlanAudit`: nothing above it, the wrong level, an Event that reads like work,
+milestones that don't add up). **Q** with something selected, right-click → *To
+Processing*, or a card dropped on the panel puts it there. A row's suggestion is
+one tap; ⋮ has *Move under…*, *Make it a Session/Task…*, *It really is an event*
+(remembered for its name or series), *Hand it to TUCSON* and snooze; ✓ takes it
+off, and for a finding means "fine as it is" (`tucson_plan_answers`).
 
 **The levels**: goal → subgoal → strategy → project → milestone → deliverable →
 stratagem → task → session (some may be skipped); events, decisions and notes stand alone. A new link or kind that
@@ -181,7 +210,7 @@ does not fit, or a time on a Task, is refused with the reason (`plan_core`
 `PlanRules`). A Session given to **Ironforge** is drawn in a lane of its own and
 has no Google event; every Session can have an **outcome** (inspector).
 
-**Rollouts** (**W**, status bar; the branches icon on a phone): different
+**Rollouts** (**W**): different
 possible sequences of events, told apart by their preconditions
 (`tucson_plan_rollouts`, `plan_core` `Rollouts`). What is in no Rollout is
 **Default** and looks as always. An event of a possible Rollout has a dashed
@@ -194,9 +223,10 @@ lists every Rollout with its preconditions and what is in it, makes new ones
 alone. New events go where you say: a chip in the inline editor, the
 inspector's and phone sheet's *Rollout* row, or `?rain` / `?default` in quick
 entry; while one is focused, into it. A Default event can be left out of one
-(*Except in…*). A Rollout tied to a branch follows its outcome.
+(*Except in…*). A Rollout tied to a branch follows its outcome;
+one that comes from a contingency links to it in SOC.
 
-**Contexts** (**E**, status bar; the sun icon on a phone): what a stretch of
+**Contexts** (**E**): what a stretch of
 time is good for (LETR: place, energy 1–5, uninterrupted time, resources) and
 when that holds (`tucson_contexts`, `plan_core` `ContextResolver`). A context's
 rules are the same hours on some days (weekdays, or the rota: shift, off day 1,
@@ -230,7 +260,8 @@ event's).
 
 ## Chat with TUCSON
 
-**C** (or *Chat* in the status bar, or ⌘K) opens the chat beside the canvas.
+**C** opens the chat beside the canvas. The model and effort stand under its
+header: Sonnet 5.6 at medium unless you choose another.
 It is the Console's mailbox: the same conversations (TUCSON project), run by
 the Mac worker or the cloud runner. Each message says which canvas you are on
 and what is selected (click the line above the input to leave it out), so
@@ -239,7 +270,7 @@ the canvas shows its edits live and ⌘K → *TUCSON* lists them to revert. Its
 reply streams in with what it is doing; *Stop* ends the turn. Changes
 to the schedule come as proposals on the canvas.
 
-**Split view** (`⌘\`, or *Split* in the status bar): two canvases side by
+**Split** (`⌘\`): two canvases, or a canvas and the USO or Today, side by
 side (stacked below 1100 px wide; none on a phone). Each pane picks its canvas
 (the bar at its top; × closes it) and keeps its own view, so the same canvas
 can show two time ranges. The pane clicked last has the focus (accent border):
@@ -247,7 +278,7 @@ shortcuts, the canvas tabs, ⌘1…9, the inspector and the chat follow it. Both
 edit the same plan, live, with one undo stack. The divider drags; the split,
 its ratio and the second pane's view are kept in this browser.
 
-The panels (Standing Order, chat, inspector, palette) float: drag one by its
+The panels (USO, Today, T-Processing, chat, inspector, palette) float: drag one by its
 header to put it anywhere; the place is kept in this browser, clamped into the
 window (again when it changes size) and snapped to an edge when close. Its
 grip, double-clicked, docks it again (⌘K → *Dock all panels* for every one).
@@ -351,8 +382,7 @@ above, plus `python3 tool/version_build.py build/e2e`:
 
 ## Notifications
 
-The bell (the status bar; the top bar on a phone) → Notifications turns web
-push on for this device; on iPhone it needs the Home Screen app. TUCSON
+**Notifications** (**B**) → *Reminders* turns web push on for this device; on iPhone it needs the Home Screen app. TUCSON
 pushes only the reminders set in TUCSON: a node's own, or the operator's
 defaults (by calendar, for Sessions, for deadlines); Google Calendar's popups
 are Google's. A tap opens TUCSON with that node

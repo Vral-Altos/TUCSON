@@ -39,9 +39,4 @@ Future<void> main() async {
   );
 }
 
-/// `/?n=<node>`: a notification opened the app on that node.
-String? _linkedNode() {
-  if (!kIsWeb) return null;
-  final n = Uri.base.queryParameters['n'];
-  return n == null || n.isEmpty ? null : n;
-}
+String? _linkedNode() => kIsWeb ? linkedNode(Uri.base) : null;

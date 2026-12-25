@@ -76,9 +76,9 @@ void main() {
     final canvases = await docs(db, PlanCollections.canvases);
     expect(canvases.map((c) => (c['name'], c['kind'])).toSet(), {('Plan', 'flow'), ('Schedule', 'timescale')});
     expect(find.text('No plan yet'), findsOneWidget);
-    expect(find.text('Saved'), findsOneWidget);
+    expect(find.byTooltip('Saved'), findsOneWidget);
     // The one VA theme: dark, ink canvas, Cairo.
-    final theme = Theme.of(tester.element(find.text('Saved')));
+    final theme = Theme.of(tester.element(find.byTooltip('Saved')));
     expect(theme.brightness, Brightness.dark);
     expect(theme.scaffoldBackgroundColor, VaColors.canvas);
     expect(theme.textTheme.bodyMedium!.fontFamily, VaType.family);
@@ -256,20 +256,20 @@ void main() {
   });
 
   testWidgets('floating panels: dragged by the header (not the canvas), kept, clamped into the window, snapped to an edge, docked by double-click', (tester) async {
-    addTearDown(() => resetPanels(const ['uso', 'chat', 'inspector', 'palette']));
+    addTearDown(() => resetPanels(const ['notifications', 'chat', 'inspector', 'palette']));
     await pumpWorkspace(tester, seed: oneNode(const PlanNode(id: 'p', kind: NodeKind.project, title: 'Launch')));
     await selectCentre(tester);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
     await settle(tester);
-    final panel = find.byKey(const ValueKey('uso-panel'));
+    final panel = find.byKey(const ValueKey('notifications-panel'));
     final docked = tester.getTopLeft(panel);
     final canvas = tester.state<PlanCanvasState>(find.byType(PlanCanvasView));
     final pan = canvas.view.pan;
-    await tester.timedDragFrom(tester.getCenter(find.text('Standing Order')), const Offset(300, 200), const Duration(milliseconds: 300));
+    await tester.timedDragFrom(tester.getCenter(find.descendant(of: panel, matching: find.text('Notifications'))), const Offset(300, 200), const Duration(milliseconds: 300));
     await settle(tester);
     expect(tester.getTopLeft(panel), docked + const Offset(300, 200));
     expect(canvas.view.pan, pan); // the canvas underneath stays put
-    expect(Prefs.get('panel.uso'), '${(docked.dx + 300).toStringAsFixed(1)},${(docked.dy + 200).toStringAsFixed(1)}');
+    expect(Prefs.get('panel.notifications'), '${(docked.dx + 300).toStringAsFixed(1)},${(docked.dy + 200).toStringAsFixed(1)}');
 
     // A smaller window: still wholly inside it.
     tester.view.physicalSize = const Size(800, 600);
@@ -281,7 +281,7 @@ void main() {
 
     // Near the left edge: snapped to the margin.
     final at = tester.getRect(panel);
-    await tester.timedDragFrom(tester.getCenter(find.text('Standing Order')), Offset(20 - at.left, 0), const Duration(milliseconds: 300));
+    await tester.timedDragFrom(tester.getCenter(find.descendant(of: panel, matching: find.text('Notifications'))), Offset(20 - at.left, 0), const Duration(milliseconds: 300));
     await settle(tester);
     expect(tester.getRect(panel).left, FloatingPanel.margin);
 
@@ -293,8 +293,8 @@ void main() {
     await settle(tester);
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.getTopLeft(panel), docked);
-    expect(Prefs.get('panel.uso'), '');
-    ProviderScope.containerOf(tester.element(find.byType(Workspace))).read(usoOpenProvider.notifier).set(false); // kept per browser
+    expect(Prefs.get('panel.notifications'), '');
+    ProviderScope.containerOf(tester.element(find.byType(Workspace))).read(notificationsOpenProvider.notifier).set(false);
     await unmount(tester);
   });
 
@@ -311,28 +311,32 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyO);
     await settle(tester);
     expect(find.byKey(const ValueKey('uso-panel')), findsOneWidget);
-    expect(find.text('LAUNCH'), findsOneWidget);
-    expect(find.text('ADMIN'), findsOneWidget);
+    for (final t in ['project:p', 'area:admin']) {
+      expect(find.byKey(ValueKey('uso-column-$t')), findsOneWidget);
+    }
     final a = tester.getTopLeft(find.byKey(const ValueKey('uso-a'))).dy, b = tester.getTopLeft(find.byKey(const ValueKey('uso-b'))).dy;
     expect(a < b, isTrue); // by age, unsequenced
     // Drag "Record demo" above "Write copy".
-    final handle = find.descendant(of: find.byKey(const ValueKey('uso-b')), matching: find.byIcon(Icons.drag_indicator_rounded));
-    final g = await tester.startGesture(tester.getCenter(handle), kind: PointerDeviceKind.mouse);
+    final to = tester.getTopLeft(find.byKey(const ValueKey('uso-a'))) + const Offset(60, 3);
+    final g = await tester.startGesture(tester.getCenter(find.descendant(of: find.byKey(const ValueKey('uso-panel')), matching: find.text('Record demo'))), kind: PointerDeviceKind.mouse);
     await tester.pump(const Duration(milliseconds: 50));
-    for (var i = 0; i < 6; i++) {
-      await g.moveBy(Offset(0, -(b - a) / 4));
+    for (var i = 0; i < 3; i++) {
+      await g.moveTo(to + Offset(0, 2.0 - i));
       await tester.pump(const Duration(milliseconds: 50));
     }
     await g.up();
-    await tester.pumpAndSettle();
+    await settle(tester);
     final nodes = {for (final d in await docs(db, PlanCollections.nodes)) d['id']: d};
     expect(nodes['b']!['sequence'], 1);
     expect(nodes['a']!['sequence'], 2);
     // Pin the Task: it heads the panel.
+    await tester.tap(find.byKey(const ValueKey('uso-more-s')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('uso-pin-s')));
+    await tester.pumpAndSettle();
     await settle(tester);
     expect((await docs(db, PlanCollections.nodes)).firstWhere((d) => d['id'] == 's')['pin'], 1);
-    expect(find.text('PINBOARD'), findsOneWidget);
+    expect(find.byKey(const ValueKey('uso-column-pins')), findsOneWidget);
     // ⌘Z unpins.
     await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
@@ -464,7 +468,7 @@ void main() {
       await unmount(tester);
     });
 
-    testWidgets('Unschedule from the sheet: off the calendar, into Processing; it opens from the bar', (tester) async {
+    testWidgets('Unschedule from the sheet: off the calendar, to be scheduled anew; T-Processing leads there', (tester) async {
       final cal = calendar();
       final db = await phone(tester, cal);
       await tester.tap(find.text('Standup'));
@@ -473,7 +477,9 @@ void main() {
       await wait(tester);
       expect(cal.events['primary']!['1']!['status'], 'cancelled');
       expect((await docs(db, PlanCollections.nodes)).single['startAt'], isNull);
-      await tester.tap(find.byKey(const ValueKey('phone-processing')));
+      await tester.tap(find.byKey(const ValueKey('bar-processing')));
+      await wait(tester);
+      await tester.tap(find.byKey(const ValueKey('to-scheduling')));
       await wait(tester);
       expect(find.byKey(const ValueKey('processing-gcal_x_1')), findsOneWidget);
       await unmount(tester);
@@ -1107,7 +1113,7 @@ void main() {
       });
     }
 
-    testWidgets('U unschedules a calendar event: gone from Google, waiting in Processing; undo brings it back', (tester) async {
+    testWidgets('U unschedules a calendar event: gone from Google, waiting to be scheduled; undo brings it back', (tester) async {
       final cal = FakeCalendar()..add('e1', start, start.add(const Duration(hours: 1)));
       final db = await pumpWorkspace(tester, seed: seed('e1'), calendar: cal);
       await tester.pump(const Duration(milliseconds: 500));
@@ -1119,12 +1125,13 @@ void main() {
       final n = (await docs(db, PlanCollections.nodes)).single;
       expect((n['title'], n['startAt'], n['eventId']), ('Standup', null, null));
       expect((await docs(db, PlanCollections.processing)).single['reason'], 'unscheduled');
-      expect(find.text('Processing 1'), findsOneWidget);
-      expect(find.textContaining('now in Processing'), findsOneWidget);
+      expect(find.textContaining('waits for a new time'), findsOneWidget);
       // The list names it and why.
-      await tester.tap(find.byKey(const ValueKey('processing-button')));
+      await tester.tap(find.byKey(const ValueKey('bar-processing')));
       await settle(tester);
-      expect(find.byKey(const ValueKey('processing-panel')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('to-scheduling')));
+      await settle(tester);
+      expect(find.byKey(const ValueKey('scheduling-panel')), findsOneWidget);
       expect(find.byKey(const ValueKey('processing-gcal_e1')), findsOneWidget);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
@@ -1134,16 +1141,18 @@ void main() {
       expect(startOf((await docs(db, PlanCollections.nodes)).single), start);
       expect(await docs(db, PlanCollections.processing), isEmpty);
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.textContaining('now in Processing'), findsNothing); // its Undo would undo something else now
+      expect(find.textContaining('waits for a new time'), findsNothing); // its Undo would undo something else now
       await unmount(tester);
     });
 
-    testWidgets('Q puts the selection in Processing without touching its times', (tester) async {
+    testWidgets('⇧Q puts the selection on the questions without touching its times', (tester) async {
       final db = await pumpWorkspace(tester, seed: seed('e1'), calendar: FakeCalendar());
       await tester.pump(const Duration(milliseconds: 500));
       await tester.tapAt(cardRect(tester, 'Standup').center);
       await settle(tester);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await waitForWrites(tester);
       expect((await docs(db, PlanCollections.processing)).single['reason'], 'added');
       expect(startOf((await docs(db, PlanCollections.nodes)).single), start);

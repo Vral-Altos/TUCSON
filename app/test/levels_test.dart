@@ -127,7 +127,7 @@ void main() {
     await settle(tester);
     final panel = find.byKey(const ValueKey('uso-panel'));
     Finder inPanel(String s) => find.descendant(of: panel, matching: find.text(s));
-    for (final (s, n) in [('HOUSE AND MAPS', 1), ('Map', 1), ('Draw it', 1), ('Clean', 1), ('Hidden one', 0), ('ATLAS', 0), ('HOME', 0)]) {
+    for (final (s, n) in [('House and maps', 1), ('Map', 1), ('Draw it', 1), ('Clean', 1), ('Hidden one', 0), ('Atlas', 0), ('Home', 0)]) {
       expect(inPanel(s).evaluate().length, n, reason: s);
     }
     container(tester).read(usoOpenProvider.notifier).set(false);

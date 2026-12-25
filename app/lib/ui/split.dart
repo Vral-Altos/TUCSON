@@ -7,7 +7,12 @@ import '../data/providers.dart';
 /// Below this width a split stacks its panes (one above the other).
 const splitSideBySideWidth = 1100.0;
 
-/// Two canvases side by side. The focused pane's canvas is always the
+/// What a pane can show instead of a canvas. It never takes the focus: the
+/// canvas in the other pane is the active one.
+const paneViews = {'view:uso': 'USO', 'view:today': 'Today'};
+bool isPaneView(String id) => paneViews.containsKey(id);
+
+/// Two canvases side by side, or a canvas and one of [paneViews]. The focused pane's canvas is always the
 /// active canvas (so the tabs, shortcuts, panels and chat follow it); this
 /// keeps the other pane's canvas, the divider and which side has the focus.
 @immutable
@@ -63,7 +68,7 @@ class SplitNotifier extends Notifier<SplitState?> {
   /// Pane [pane] (0 or 1) takes the focus: its canvas becomes the active one.
   void focus(int pane) {
     final s = state;
-    if (s == null || s.focused == pane) return;
+    if (s == null || s.focused == pane || isPaneView(s.other)) return;
     final active = ref.read(activeCanvasProvider);
     ref.read(activeCanvasProvider.notifier).focus(s.other);
     _set(SplitState(other: active ?? s.other, ratio: s.ratio, focused: pane));
@@ -73,6 +78,14 @@ class SplitNotifier extends Notifier<SplitState?> {
   void showOther(String canvasId) {
     final s = state;
     if (s != null) _set(s.copyWith(other: canvasId));
+  }
+
+  /// Pane [pane] shows the view [id]; the canvas stays (or goes) in the other.
+  void showView(int pane, String id) {
+    final s = state;
+    if (s == null) return;
+    if (pane == s.focused && !isPaneView(s.other)) ref.read(activeCanvasProvider.notifier).focus(s.other);
+    _set(SplitState(other: id, ratio: s.ratio, focused: 1 - pane));
   }
 
   /// While the divider is dragged (kept on [commitRatio]).
@@ -87,7 +100,7 @@ class SplitNotifier extends Notifier<SplitState?> {
   void closePane(int pane) {
     final s = state;
     if (s == null) return;
-    if (pane == s.focused) ref.read(activeCanvasProvider.notifier).focus(s.other);
+    if (pane == s.focused && !isPaneView(s.other)) ref.read(activeCanvasProvider.notifier).focus(s.other);
     close();
   }
 }

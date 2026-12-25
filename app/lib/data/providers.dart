@@ -426,10 +426,10 @@ class FlagNotifier extends Notifier<bool> {
 
 final inspectorOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('inspector', true));
 
-/// The Standing Order panel (O): open or not, kept in this browser.
+/// The Unified Standing Order (O): open or not, kept in this browser.
 final usoOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('uso', false));
 
-/// The Processing panel (Q): open or not, kept in this browser.
+/// T-Processing (Q): open or not, kept in this browser.
 final processingOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('processing', false));
 
 /// What does not add up in the plan ([PlanAudit]), looked at again when the
@@ -450,8 +450,8 @@ final waitingProvider = Provider<List<ProcessingEntry>>((ref) => [
     ProcessingEntry(reason: ProcessingReason.unscheduled, nodeIds: [q.node.id], detail: q.detail, suggestion: q.suggestion, item: q.item),
 ]);
 
-/// How much is on the list as shown: what waits for a time, and the rest.
-final processingCountProvider = Provider<int>((ref) => ref.watch(waitingProvider).length + ref.watch(processingProvider).length);
+/// How much T-Processing asks about.
+final processingCountProvider = Provider<int>((ref) => ref.watch(processingProvider).length);
 
 /// How Ironforge's Sessions were last planned (`tucson_plan_sync/ifs`): the
 /// estimate of each, and why one has no time. Null: never.
@@ -467,7 +467,7 @@ final listedProvider = Provider<Set<String>>(
 
 /// Where a card dropped from the canvas goes to Processing: the open panel, or
 /// its button (their keys), and whether one is being held over them.
-final processingDropKeys = [GlobalKey(debugLabel: 'processing-panel-drop'), GlobalKey(debugLabel: 'processing-button-drop')];
+final processingDropKeys = [GlobalKey(debugLabel: 'processing-panel-drop'), GlobalKey(debugLabel: 'processing-button-drop'), GlobalKey(debugLabel: 'scheduling-panel-drop')];
 final processingHoverProvider = NotifierProvider<FlagNotifier, bool>(FlagNotifier.new);
 
 /// A notification asked for the Processing list (the workspace opens it).
@@ -478,8 +478,50 @@ bool overProcessing(Offset global) => processingDropKeys.any((k) {
   return box is RenderBox && box.attached && (box.localToGlobal(Offset.zero) & box.size).contains(global);
 });
 
-/// The Unified Standing Order, generated from the plan (`plan_core` [Uso]).
-final usoProvider = Provider<Uso>((ref) => Uso.of(ref.watch(planProvider), now: ref.watch(nowProvider), analysis: ref.watch(analysisProvider)));
+/// The quarter of an hour it is: for what does not change by the minute.
+final quarterProvider = Provider<DateTime>((ref) => ref.watch(nowProvider.select((t) => DateTime(t.year, t.month, t.day, t.hour, t.minute ~/ 15 * 15))));
+
+/// The Unified Standing Order, generated from the plan (`plan_core` [Uso]):
+/// worked out again when the plan changes and every quarter of an hour.
+final usoProvider = Provider<Uso>((ref) => Uso.of(ref.watch(planProvider), now: ref.watch(quarterProvider),
+    horizon: ref.watch(usoAllProvider) ? null : const Duration(days: 21)));
+
+/// The Standing Order with what is due later than three weeks from now.
+final usoAllProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('uso.all', false));
+
+/// Today's list ([Today]), by the minute.
+final todayProvider = Provider<Today>((ref) => Today.of(ref.watch(planProvider), now: ref.watch(nowProvider), analysis: ref.watch(analysisProvider)));
+
+/// Sessions that failed or were blocked, still open.
+final failedSessionsProvider = Provider<List<PlanNode>>((ref) => Today.failedSessions(ref.watch(planProvider), now: ref.watch(quarterProvider)));
+
+/// The cascade as a tree, with what it lacks ([Breakdown]).
+final breakdownProvider = Provider<Breakdown>((ref) => Breakdown(ref.watch(planProvider), now: ref.watch(quarterProvider)));
+
+/// The Today panel (J), what waits for a time, and Notifications (B).
+final todayOpenProvider = NotifierProvider<ToggleNotifier, bool>(() => ToggleNotifier('today', false));
+final schedulingOpenProvider = NotifierProvider<FlagNotifier, bool>(FlagNotifier.new);
+final notificationsOpenProvider = NotifierProvider<FlagNotifier, bool>(FlagNotifier.new);
+
+/// The model of a new conversation with TUCSON (operator, 25/12/26: Sonnet
+/// 5.6, medium), as last chosen in this browser.
+typedef ChatModel = ({String model, String effort});
+final chatModelProvider = NotifierProvider<ChatModelNotifier, ChatModel>(ChatModelNotifier.new);
+
+class ChatModelNotifier extends Notifier<ChatModel> {
+  static const usual = (model: 'claude-sonnet-5-6', effort: 'medium');
+
+  @override
+  ChatModel build() {
+    final v = (Prefs.get('chat.model') ?? '').split('|');
+    return v.length == 2 && chatModels.contains(v[0]) && chatEfforts.contains(v[1]) ? (model: v[0], effort: v[1]) : usual;
+  }
+
+  void set({String? model, String? effort}) {
+    state = (model: model ?? usual.model, effort: effort ?? usual.effort);
+    Prefs.set('chat.model', '${state.model}|${state.effort}');
+  }
+}
 
 class ToggleNotifier extends Notifier<bool> {
   ToggleNotifier(this.key, this.initial);

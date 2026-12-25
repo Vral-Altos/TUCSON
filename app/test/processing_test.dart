@@ -39,20 +39,24 @@ Future<void> plan(FakeFirebaseFirestore db) async {
   await put(db, 'done', NodeKind.session, 'First draft', under: 't', more: {'status': 'done'});
 }
 
-Future<void> open(WidgetTester tester) async {
-  await tester.tap(find.byKey(const ValueKey('processing-button')));
+Future<void> open(WidgetTester tester, {bool scheduling = false}) async {
+  await tester.tap(find.byKey(const ValueKey('bar-processing')));
+  await settle(tester);
+  await tester.tap(find.byKey(ValueKey(scheduling ? 'to-scheduling' : 'processing-tab-questions')));
   await settle(tester);
 }
 
 void main() {
-  setUp(() => Prefs.set('processing', 'false'));
+  setUp(() {
+    Prefs.set('processing', 'false');
+    Prefs.set('scheduling', 'false');
+  });
 
   testWidgets('an Event that is work: one tap makes it a Session of its Task, with its time', (tester) async {
     final db = await pumpWorkspace(tester, seed: (db) async {
       await plan(db);
       await put(db, 'e', NodeKind.event, 'Atlas landing page', more: {'startAt': tomorrow(10), 'endAt': tomorrow(12)});
     });
-    expect(find.text('Processing 1'), findsOneWidget);
     await open(tester);
     expect(find.textContaining('Event or work?'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('processing-accept-e')));
@@ -61,8 +65,7 @@ void main() {
     expect(e['kind'], 'session');
     expect((e['startAt'] as Timestamp).toDate(), tomorrow(10));
     expect((await docs(db, PlanCollections.links)).any((l) => l['from'] == 't' && l['to'] == 'e'), isTrue);
-    expect(find.text('Processing'), findsWidgets);
-    expect(find.text('Processing 1'), findsNothing);
+    expect(find.text('Questions'), findsOneWidget); // none left
     await unmount(tester);
   });
 
@@ -114,7 +117,7 @@ void main() {
         ...ProcessingItem(nodeId: 's1', reason: ProcessingReason.unscheduled, createdAt: now).toFields(), 'createdAt': Timestamp.fromDate(now),
       });
     });
-    await open(tester);
+    await open(tester, scheduling: true);
     final g = await tester.startGesture(tester.getCenter(find.text('Write the copy').last), kind: PointerDeviceKind.mouse);
     await g.moveBy(const Offset(30, 10));
     await tester.pump();
@@ -145,14 +148,20 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('what waits for a time stands apart; a Task dragged onto the timescale gets a Session with the time, itself none', (tester) async {
+  testWidgets('what waits for a time stands apart; a Task gets a Session first, and that the time', (tester) async {
     final calendar = FakeCalendar();
     final db = await pumpWorkspace(tester, calendar: calendar, seed: (db) async {
       await plan(db);
       await put(db, 't2', NodeKind.task, 'Send the letters', under: 'd', more: {'estMinutes': 45});
     });
-    await open(tester);
-    final g = await tester.startGesture(tester.getCenter(find.text('Send the letters').last), kind: PointerDeviceKind.mouse);
+    await open(tester, scheduling: true);
+    final waiting = find.descendant(of: find.byKey(const ValueKey('scheduling-panel')), matching: find.text('Send the letters'));
+    expect(waiting, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('processing-tab-questions')));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('processing-accept-t2')));
+    await settle(tester);
+    final g = await tester.startGesture(tester.getCenter(waiting), kind: PointerDeviceKind.mouse);
     await g.moveBy(const Offset(30, 10));
     await tester.pump();
     await g.moveTo(const Offset(900, 450));
@@ -225,7 +234,9 @@ void main() {
       await plan(db);
       await put(db, 'e', NodeKind.event, 'Atlas landing page', more: {'startAt': tomorrow(10), 'endAt': tomorrow(12)});
     });
-    await tester.tap(find.byKey(const ValueKey('phone-processing')));
+    await tester.tap(find.byKey(const ValueKey('bar-processing')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('processing-tab-questions')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('processing-accept-e')));
     await tester.pumpAndSettle();

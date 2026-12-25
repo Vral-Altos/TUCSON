@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:chat_mesh/chat_mesh.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -26,8 +28,11 @@ const tucsonContextMarker = '\n\n— TUCSON app context: ';
 /// the canvas shows its edits live. Each message carries where the operator
 /// is (canvas, selection) unless they leave it out.
 class ChatPanel extends ConsumerStatefulWidget {
-  const ChatPanel({super.key, required this.canvas, required this.onClose, this.width = 400});
+  const ChatPanel({super.key, required this.canvas, required this.onClose, this.width = 400, this.height});
   final PlanCanvas canvas;
+
+  /// Null: a floating panel's.
+  final double? height;
   final VoidCallback onClose;
   final double width;
 
@@ -54,7 +59,7 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
   ChatThread? _thread(List<ChatThread> threads) {
     final chosen = ref.watch(chatThreadProvider);
     if (chosen == newChat) return null;
-    if (chosen != null) return threads.where((t) => t.id == chosen).firstOrNull;
+    if (chosen != null) return threads.where((t) => t.id == chosen).firstOrNull ?? ChatThread(id: chosen, agent: 'tucson', title: '', folder: tucsonFolder);
     return threads.where((t) => !t.closed && !t.archived).firstOrNull;
   }
 
@@ -113,11 +118,12 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
 
     return Container(
       width: widget.width,
-      height: (height - 120).clamp(320.0, 720.0),
+      height: widget.height ?? (height - 120).clamp(320.0, 720.0),
       decoration: vaOverlayDecoration(radius: 14),
       clipBehavior: Clip.antiAlias,
       child: Column(children: [
         _header(threads, thread),
+        Padding(padding: const EdgeInsets.fromLTRB(30, 0, 8, 6), child: Align(alignment: Alignment.centerLeft, child: _model(thread))),
         const Divider(height: 1, color: VaColors.border),
         Expanded(
           child: thread == null || thread.closed
@@ -144,9 +150,24 @@ class ChatPanelState extends ConsumerState<ChatPanel> {
     );
   }
 
+  Widget _model(ChatThread? thread) => ModelEffortPicker(
+    key: const ValueKey('chat-model'),
+    agent: 'tucson',
+    compact: true,
+    model: thread == null || thread.closed ? ref.watch(chatModelProvider).model : thread.model,
+    effort: thread == null || thread.closed ? ref.watch(chatModelProvider).effort : thread.effort,
+    onChanged: ({model, effort}) {
+      if (thread == null || thread.closed) {
+        ref.read(chatModelProvider.notifier).set(model: model, effort: effort);
+      } else {
+        ref.read(chatRepositoryProvider)!.setModelEffort(thread.id, model: model, effort: effort);
+      }
+    },
+  );
+
   Widget _header(List<ChatThread> threads, ChatThread? thread) => PanelDragArea(
     child: Padding(
-    padding: const EdgeInsets.fromLTRB(8, 8, 6, 8),
+    padding: const EdgeInsets.fromLTRB(8, 8, 6, 0),
     child: Row(children: [
       const PanelGripIcon(),
       const TucsonMark(size: 18),
@@ -241,8 +262,7 @@ class _NewConversationState extends ConsumerState<_NewConversation> {
             Text(
               '${widget.closed ? 'That conversation is closed; this starts a new one. ' : ''}'
               'TUCSON reads the plan and your calendar and edits the plan directly; you see its edits on the canvas, '
-              'and each one is listed under TUCSON\'s changes (⌘K) to revert. Calendar changes still wait for your '
-              'approval in the Console.',
+              'and each one is listed under TUCSON\'s changes (⌘K) to revert. Calendar changes show on the canvas first while you are here.',
               style: VaType.bodySmall,
             ),
             const SizedBox(height: 14),
@@ -260,16 +280,19 @@ class _NewConversationState extends ConsumerState<_NewConversation> {
         hint: 'Message TUCSON…',
         leading: widget.leading,
         onEscape: widget.onEscape,
-        onSend: (text, attachments, mentions) async {
-          final id = await ref.read(chatRepositoryProvider)!.startThread(
-            agent: 'tucson',
-            folder: tucsonFolder,
-            folderSet: true,
-            title: text,
-            text: widget.beforeSend(text),
-            attachments: attachments,
-            mentions: mentions,
-          );
+        onSend: (text, attachments, mentions, _) async {
+          // As Genie does: it opens at once, the write finishes there.
+          final repo = ref.read(chatRepositoryProvider)!, model = ref.read(chatModelProvider);
+          final id = repo.newThreadId(), messageId = repo.newMessageId();
+          final said = widget.beforeSend(text);
+          final sent = ref.read(outboxProvider.notifier).send(OutboxEntry(
+            id: messageId, threadId: id, text: said, attachments: attachments, mentions: mentions,
+            write: (retry) => repo.startThread(
+              agent: 'tucson', folder: tucsonFolder, folderSet: true, title: text, text: said, attachments: attachments, mentions: mentions,
+              id: id, messageId: messageId, model: model.model, effort: model.effort, retry: retry,
+            ),
+          ));
+          unawaited(sent.catchError((Object _) {}));
           widget.onStarted(id);
         },
       ),

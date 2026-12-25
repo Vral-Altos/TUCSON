@@ -68,16 +68,19 @@ class PlanRepository {
     final batch = db.batch();
     for (final w in change.writes) {
       final ref = _col(w.collection).doc(w.id);
+      final fields = w.after == null ? null : changedFields(w);
       if (w.after == null) {
         batch.delete(ref);
+      } else if (fields != null) {
+        batch.update(ref, fields);
       } else {
         // An undo writes a state from before: of this model all the same.
         batch.set(ref, w.collection == PlanCollections.nodes ? {...w.after!, 'model': PlanNode.model} : w.after!);
-        // An Event put at a date not loaded yet must not vanish.
-        if (w.collection == PlanCollections.nodes && w.after!['startAt'] is DateTime) {
-          final at = w.after!['startAt'] as DateTime;
-          ensureRange(at, at.add(const Duration(minutes: 1)));
-        }
+      }
+      // An Event put at a date not loaded yet must not vanish.
+      if (w.collection == PlanCollections.nodes && w.after?['startAt'] is DateTime) {
+        final at = w.after!['startAt'] as DateTime;
+        ensureRange(at, at.add(const Duration(minutes: 1)));
       }
     }
     _writing++;
@@ -88,6 +91,22 @@ class PlanRepository {
       _writing--;
       _feed?.emitSoon();
     }
+  }
+
+  /// What [w] changes in a node or link that is there already: only that is
+  /// written, so an edit made on another device meanwhile (its name, while
+  /// it is put in order here) stays. Null: the whole document is written.
+  static Map<String, Object?>? changedFields(DocWrite w) {
+    final a = w.before, b = w.after;
+    if (a == null || b == null || !const {PlanCollections.nodes, PlanCollections.links}.contains(w.collection)) return null;
+    return {
+      for (final k in {...a.keys, ...b.keys})
+        if (!sameFields({'v': a[k]}, {'v': b[k]}) || a.containsKey(k) != b.containsKey(k) || k == ReminderSettings.remindAtField)
+          k: b.containsKey(k) ? b[k] : FieldValue.delete(),
+      if (w.collection == PlanCollections.nodes) 'model': PlanNode.model,
+      // Undoing puts back a state without its next reminder: work it out anew.
+      if (w.collection == PlanCollections.nodes && !b.containsKey(ReminderSettings.remindAtField)) ReminderSettings.remindAtField: FieldValue.delete(),
+    };
   }
 
   /// The calendar mirror's last run (`tucson_plan_sync/calendar`), or null.

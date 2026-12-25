@@ -1613,7 +1613,8 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
         toggleVertical();
       case 'u' when sel.nodes.isNotEmpty:
         _unschedule(sel.nodes);
-      case 'q' when sel.nodes.isNotEmpty:
+      // Alone, Q opens T-Processing (the workspace's).
+      case 'q' when sel.nodes.isNotEmpty && HardwareKeyboard.instance.isShiftPressed:
         _process(sel.nodes);
       case 'p' when sel.nodes.isNotEmpty:
         _togglePin(sel.nodes);

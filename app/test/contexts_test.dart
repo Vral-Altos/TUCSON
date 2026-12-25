@@ -74,7 +74,7 @@ void main() {
 
   testWidgets('a new context: the timescale shows it as it is typed; saved, switched off, deleted, undone', (tester) async {
     final db = await pumpWorkspace(tester, seed: plan);
-    await tester.tap(find.byKey(const ValueKey('contexts-button')));
+    await tester.tap(find.byKey(const ValueKey('bar-contexts')));
     await settle(tester);
     expect(find.textContaining('None yet.'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('context-new')));
@@ -114,7 +114,7 @@ void main() {
 
   testWidgets("TUCSON's own are marked with the reason; a rule around events, with a condition", (tester) async {
     final db = await pumpWorkspace(tester, seed: seed, size: const Size(1400, 1300));
-    await tester.tap(find.byKey(const ValueKey('contexts-button')));
+    await tester.tap(find.byKey(const ValueKey('bar-contexts')));
     await settle(tester);
     expect(find.text('TUCSON: he works faster then'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('context-coffee')));

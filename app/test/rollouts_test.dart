@@ -66,7 +66,7 @@ void main() {
   testWidgets('it happened: its event goes into Google Calendar, its alternative leaves the schedule; undo restores both', (tester) async {
     final cal = FakeCalendar();
     final db = await pumpWorkspace(tester, seed: seed, calendar: cal);
-    await tester.tap(find.byKey(const ValueKey('rollouts-button')));
+    await tester.tap(find.byKey(const ValueKey('bar-rollouts')));
     await settle(tester);
     await tester.tap(find.byKey(const ValueKey('rollout-take-rain')));
     await tester.pumpAndSettle();
@@ -88,7 +88,7 @@ void main() {
   testWidgets('a new Rollout from the panel; what is typed next goes in it, dashed and out of Google Calendar', (tester) async {
     final cal = FakeCalendar();
     final db = await pumpWorkspace(tester, seed: plan, calendar: cal);
-    await tester.tap(find.byKey(const ValueKey('rollouts-button')));
+    await tester.tap(find.byKey(const ValueKey('bar-rollouts')));
     await settle(tester);
     await tester.tap(find.byKey(const ValueKey('rollout-new')));
     await tester.pumpAndSettle();
@@ -182,7 +182,7 @@ void main() {
     await tester.pumpAndSettle();
     expect((await docs(db, PlanCollections.nodes)).firstWhere((n) => n['title'] == 'Cinema')['rollouts'], ['rain']);
     expect(cal.writes, isEmpty);
-    await tester.tap(find.byKey(const ValueKey('phone-rollouts')));
+    await tester.tap(find.byKey(const ValueKey('bar-rollouts')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('rollout-dry')), findsOneWidget);
     await unmount(tester);

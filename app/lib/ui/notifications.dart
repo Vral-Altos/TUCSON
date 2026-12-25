@@ -17,7 +17,7 @@ const tucsonNotifyOptions = [
 void showTucsonSettings(BuildContext context) => showDialog<void>(
   context: context,
   builder: (context) => AlertDialog(
-    title: const Text('Settings'),
+    title: const Text('Reminders and push'),
     content: const SizedBox(
       width: 460,
       child: SingleChildScrollView(
@@ -39,6 +39,14 @@ void showTucsonSettings(BuildContext context) => showDialog<void>(
 /// node, `/?panel=processing` opens the Processing list (a closed app opens the URL itself: [linkedNodeProvider]).
 void openPushLink(WidgetRef ref, Uri url) {
   if (url.queryParameters['panel'] == 'processing') ref.read(processingLinkProvider.notifier).set(true);
-  final node = url.queryParameters['n'];
-  if (node != null && node.isNotEmpty) ref.read(selectionProvider.notifier).nodes([node]);
+  final node = linkedNode(url);
+  if (node != null) ref.read(selectionProvider.notifier).nodes([node]);
+}
+
+/// The node a link opens: `/?n=<node>` (a notification), or a reference
+/// `/?ref=tucson:<node>[.<field>]` (Vral Altos 2.0, References).
+String? linkedNode(Uri url) {
+  final ref = url.queryParameters['ref'] ?? '';
+  final n = ref.startsWith('tucson:') ? ref.substring(7).split('.').first : url.queryParameters['n'] ?? '';
+  return n.isEmpty ? null : n;
 }

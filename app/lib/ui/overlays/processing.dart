@@ -6,71 +6,13 @@ import '../../data/providers.dart';
 import '../actions.dart';
 import '../format.dart';
 import '../theme.dart';
-import 'floating.dart';
 
-/// The Processing list (Q): what waits for a time (scheduling's), then what is
-/// to be broken down or decided about, and what the audit finds. A row selects its node, drags onto the
-/// timescale to schedule it, and offers what TUCSON would do; a card dropped
-/// here comes off the schedule.
-class ProcessingPanel extends ConsumerWidget {
-  const ProcessingPanel({super.key, required this.onFocusNode, required this.onClose, this.width = 380, this.maxHeight = 600});
-  final void Function(String) onFocusNode;
-  final VoidCallback onClose;
-  final double width;
-  final double maxHeight;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final count = ref.watch(processingCountProvider);
-    final over = ref.watch(processingHoverProvider);
-    return Container(
-      key: const ValueKey('processing-panel'),
-      width: width,
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      decoration: vaOverlayDecoration(radius: 14),
-      foregroundDecoration: over ? BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: VaColors.accentText, width: 2)) : null,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            PanelDragArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(10, 8, 6, 4),
-                child: Row(children: [
-                  const PanelGripIcon(),
-                  Icon(Icons.inbox_outlined, size: 16, color: VaColors.accentText),
-                  const SizedBox(width: 8),
-                  Text('Processing', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: VaColors.text)),
-                  const SizedBox(width: 6),
-                  Text('$count', style: TextStyle(fontSize: 12, color: VaColors.muted)),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: 'Close (Q)',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(Icons.close_rounded, size: 17, color: VaColors.muted),
-                    onPressed: onClose,
-                  ),
-                ]),
-              ),
-            ),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
-                child: ProcessingList(onFocusNode: onFocusNode),
-              ),
-            ),
-          ]),
-        ),
-      ),
-    );
-  }
-}
-
-/// The rows (in the panel, and in a phone's sheet), under a line for each
-/// reason.
+/// Rows under a line for each reason: what T-Processing asks, or what waits
+/// for a time. A row selects its node and offers what TUCSON would do; what
+/// waits for a time can be dragged onto the timescale.
 class ProcessingList extends ConsumerWidget {
-  const ProcessingList({super.key, required this.onFocusNode, this.draggable = true});
+  const ProcessingList({super.key, required this.onFocusNode, required this.entries, this.draggable = true});
+  final List<ProcessingEntry> entries;
   final void Function(String) onFocusNode;
 
   /// Rows can be dragged onto the canvas.
@@ -78,11 +20,11 @@ class ProcessingList extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final all = [...ref.watch(waitingProvider), ...ref.watch(processingProvider)];
+    final all = entries;
     if (all.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(8),
-        child: Text('Nothing to process: everything adds up. Unscheduled work comes here, and anything you put here (Q).',
+        child: Text('No questions: everything adds up. What you put here (⇧Q) shows too.',
             style: TextStyle(fontSize: 12, color: VaColors.muted)),
       );
     }
@@ -198,7 +140,7 @@ class _Row extends ConsumerWidget {
         ]),
       ),
     );
-    if (!draggable || several) return row;
+    if (!draggable || several || entry.reason != ProcessingReason.unscheduled) return row;
     return Draggable<String>(
       data: n.id,
       dragAnchorStrategy: pointerDragAnchorStrategy,

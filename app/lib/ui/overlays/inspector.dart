@@ -534,6 +534,11 @@ class _Planning extends StatelessWidget {
             label: (v) => switch (v) { null => 'As above it', true => 'Software: Ironforge\'s', false => 'Mine' },
             onSelect: readOnly ? null : (v) => save(node.copyWith(software: v), 'Who does its Sessions'),
           )),
+        if (node.soc case final soc?)
+          _row('', Align(
+            alignment: Alignment.centerLeft,
+            child: InkWell(key: const ValueKey('soc-open'), onTap: () => openSoc(soc), child: Text('Open its text in SOC', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: VaColors.accentText))),
+          )),
         _row('SOC', _Field(
           key: const ValueKey('soc'),
           value: node.soc ?? '',

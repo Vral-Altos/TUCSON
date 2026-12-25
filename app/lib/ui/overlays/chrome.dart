@@ -4,7 +4,6 @@ import 'package:plan_core/plan_core.dart';
 
 import '../../data/providers.dart';
 import '../app.dart';
-import '../notifications.dart';
 import '../theme.dart';
 
 /// The canvas tabs, top left: just the open canvas until hovered, then all of
@@ -78,6 +77,9 @@ class _CanvasTabsState extends ConsumerState<CanvasTabs> {
                   ],
                   child: Padding(padding: const EdgeInsets.all(7), child: Icon(Icons.add_rounded, size: 18, color: VaColors.muted)),
                 ),
+              const RolloutInFocus(),
+              const CalendarLegend(),
+              const SaveState(),
             ],
           ),
         ),
@@ -177,125 +179,64 @@ class _TabState extends State<_Tab> {
   }
 }
 
-/// Bottom left: whether edits are saved, and what needs attention.
-class StatusBar extends ConsumerWidget {
-  const StatusBar({
-    super.key,
-    required this.onNext,
-    required this.onDecisions,
-    required this.onHelp,
-    required this.onTucson,
-    required this.onChat,
-    required this.onUso,
-    required this.onProcessing,
-    required this.onRollouts,
-    required this.onContexts,
-    this.chatOpen = false,
-    this.onSplit,
-    this.split = false,
-  });
-  final VoidCallback onNext, onDecisions, onHelp, onTucson, onChat, onUso, onProcessing, onRollouts, onContexts;
-  final bool chatOpen;
+/// The Rollout the canvas shows alone; a click shows all again. Nothing
+/// without one.
+class RolloutInFocus extends ConsumerWidget {
+  const RolloutInFocus({super.key, this.short = false});
 
-  /// ⌘\: two canvases side by side (or back to one).
-  final VoidCallback? onSplit;
-  final bool split;
+  /// A phone's: less room for the name.
+  final bool short;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final r = ref.watch(focusedRolloutProvider);
+    if (r == null) return const SizedBox.shrink();
+    final most = short ? 12 : 24;
+    return Tooltip(
+      message: 'The canvas shows this Rollout alone, with the Default. Click to show all.',
+      child: InkWell(
+        key: const ValueKey('rollout-unfocus'),
+        borderRadius: BorderRadius.circular(6),
+        onTap: () => ref.read(focusRolloutProvider.notifier).set(null),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Text('Rollout: ${r.name.length > most ? '${r.name.substring(0, most - 1)}…' : r.name}', style: TextStyle(fontSize: 12, color: VaColors.accentText)),
+            const SizedBox(width: 3),
+            Icon(Icons.close_rounded, size: 14, color: VaColors.muted),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Whether edits are saved: a dot by the canvases, in words when they are not.
+class SaveState extends ConsumerWidget {
+  const SaveState({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sync = ref.watch(syncStateProvider);
-    final a = ref.watch(analysisProvider);
-    final loaded = ref.watch(planStreamProvider).hasValue;
+    final loaded = ref.watch(planStreamProvider.select((s) => s.hasValue));
     final (Color dot, String text) = sync.error != null
         ? (VaColors.danger, 'Not connected')
         : !loaded
-            ? (VaColors.faint, 'Loading…')
-            : sync.pendingWrites
-                ? (VaColors.warning, 'Saving…')
-                : sync.fromCache
-                ? (VaColors.faint, 'Updating…')
-                : (VaColors.success, 'Saved');
-    final style = TextStyle(fontSize: 12, color: VaColors.muted);
-    Widget link(String label, Color color, VoidCallback onTap, {Key? key}) => InkWell(
-      key: key,
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(5),
-      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2), child: Text(label, style: style.copyWith(color: color, fontWeight: FontWeight.w600))),
-    );
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: vaOverlayDecoration(radius: 10),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Tooltip(
-          message: sync.error?.toString() ?? '',
-          child: Row(children: [
-            Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
-            const SizedBox(width: 6),
-            Text(text, style: style),
-          ]),
-        ),
-        ..._calendar(ref, style),
-        const CalendarLegend(),
-        if (_recentAgentChanges(ref) case final n when n > 0) ...[
-          const SizedBox(width: 8),
-          link('TUCSON: $n change${n == 1 ? '' : 's'}', VaColors.accentText, onTucson),
-        ],
-        if (a.overdue.isNotEmpty) ...[const SizedBox(width: 8), link('${a.overdue.length} overdue', VaColors.danger, onNext)],
-        if (a.openDecisions.isNotEmpty) ...[const SizedBox(width: 4), link('${a.openDecisions.length} open decision${a.openDecisions.length == 1 ? '' : 's'}', VaColors.warning, onDecisions)],
-        const SizedBox(width: 8),
-        Tooltip(message: 'Standing Order (O)', child: link('Order', VaColors.muted, onUso)),
-        const SizedBox(width: 4),
-        Tooltip(
-          message: 'Processing: to schedule, break down or decide (Q)',
-          child: KeyedSubtree(key: processingDropKeys[1], child: link(
-            key: const ValueKey('processing-button'),
-            switch (ref.watch(processingCountProvider)) { 0 => 'Processing', final n => 'Processing $n' },
-            ref.watch(processingHoverProvider) ? VaColors.success : ref.watch(processingCountProvider) == 0 ? VaColors.muted : VaColors.accentText,
-            onProcessing,
-          )),
-        ),
-        const SizedBox(width: 4),
-        Tooltip(
-          message: 'Rollouts: other ways the days could go, and what each depends on (W)',
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            link(
-              key: const ValueKey('rollouts-button'),
-              switch (ref.watch(focusedRolloutProvider)) { null => 'Rollouts', final r => 'Rollout: ${r.name.length > 24 ? '${r.name.substring(0, 23)}…' : r.name}' },
-              ref.watch(focusedRolloutProvider) == null ? VaColors.muted : VaColors.accentText,
-              onRollouts,
-            ),
-            if (ref.watch(focusedRolloutProvider) != null)
-              InkWell(
-                key: const ValueKey('rollout-unfocus'),
-                onTap: () => ref.read(focusRolloutProvider.notifier).set(null),
-                child: Icon(Icons.close_rounded, size: 14, color: VaColors.muted),
-              ),
-          ]),
-        ),
-        const SizedBox(width: 4),
-        Tooltip(
-          message: 'Contexts: what your time is good for, behind the timescale (E)',
-          child: link(key: const ValueKey('contexts-button'), 'Contexts', VaColors.muted, onContexts),
-        ),
-        if (onSplit != null) ...[
-          const SizedBox(width: 4),
-          Tooltip(message: split ? 'Back to one canvas (⌘\\)' : 'Two canvases side by side (⌘\\)', child: link(split ? 'Unsplit' : 'Split', split ? VaColors.accentText : VaColors.muted, onSplit!)),
-        ],
-        const SizedBox(width: 4),
-        _ChatButton(onTap: onChat, open: chatOpen),
-        const SizedBox(width: 4),
-        Tooltip(
-          message: 'Notifications',
-          child: InkWell(
-            key: const ValueKey('settings'),
-            onTap: () => showTucsonSettings(context),
-            borderRadius: BorderRadius.circular(5),
-            child: Padding(padding: const EdgeInsets.all(3), child: Icon(Icons.notifications_none_rounded, size: 15, color: VaColors.muted)),
-          ),
-        ),
-        const SizedBox(width: 2),
-        link('?', VaColors.muted, onHelp),
-      ]),
+        ? (VaColors.faint, 'Loading…')
+        : sync.pendingWrites
+        ? (VaColors.warning, 'Saving…')
+        : sync.fromCache
+        ? (VaColors.faint, 'Updating…')
+        : (VaColors.success, 'Saved');
+    return Tooltip(
+      message: sync.error?.toString() ?? text,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Container(key: const ValueKey('save-state'), width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+          if (sync.error != null) Padding(padding: const EdgeInsets.only(left: 6), child: Text(text, style: TextStyle(fontSize: 12, color: VaColors.danger))),
+        ]),
+      ),
     );
   }
 }
@@ -326,7 +267,7 @@ class CalendarLegend extends ConsumerWidget {
 
     final style = TextStyle(fontSize: 12, color: VaColors.muted, fontWeight: FontWeight.w600);
     return Padding(
-      padding: const EdgeInsets.only(left: 8),
+      padding: const EdgeInsets.only(left: 4),
       child: MenuAnchor(
         style: MenuStyle(backgroundColor: WidgetStatePropertyAll(VaColors.panel)),
         menuChildren: [
@@ -365,70 +306,6 @@ class CalendarLegend extends ConsumerWidget {
   }
 }
 
-/// Opens the chat; shows when TUCSON is working on a message.
-class _ChatButton extends ConsumerWidget {
-  const _ChatButton({required this.onTap, required this.open});
-  final VoidCallback onTap;
-  final bool open;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return Tooltip(
-      message: open ? 'Close the chat (Esc)' : 'Chat with TUCSON (C)',
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-          decoration: BoxDecoration(
-            color: open ? VaColors.accentText.withValues(alpha: 0.16) : null,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.forum_outlined, size: 13, color: VaColors.accentText),
-            const SizedBox(width: 5),
-            Text('Chat', style: TextStyle(fontSize: 12, color: VaColors.accentText, fontWeight: FontWeight.w600)),
-          ]),
-        ),
-      ),
-    );
-  }
-}
-
-/// TUCSON's edits in the last day that are still in place.
-int _recentAgentChanges(WidgetRef ref) {
-  final since = DateTime.now().subtract(const Duration(hours: 24));
-  return (ref.watch(agentChangesProvider).value ?? const <AgentChange>[])
-      .where((c) => c.revertedAt == null && c.at.isAfter(since))
-      .length;
-}
-
-/// How fresh the calendar mirror is ("Calendar 4m"), or that it failed.
-List<Widget> _calendar(WidgetRef ref, TextStyle style) {
-  final sync = ref.watch(calendarSyncProvider).value;
-  if (sync == null) return const [];
-  final at = sync['at'] is DateTime ? sync['at'] as DateTime : null;
-  final error = sync['error'] as String?;
-  final age = at == null ? null : DateTime.now().difference(at);
-  final label = error != null
-      ? 'Calendar not synced'
-      : age == null
-          ? 'Calendar'
-          : 'Calendar ${age.inMinutes < 1 ? 'now' : age.inHours < 1 ? '${age.inMinutes}m' : '${age.inHours}h'}';
-  final stale = age != null && age > const Duration(minutes: 30);
-  return [
-    const SizedBox(width: 10),
-    Tooltip(
-      message: error ?? 'Google Calendar mirrored ${sync['events'] ?? 0} events (every 10 minutes)',
-      child: Row(children: [
-        Icon(Icons.calendar_month_rounded, size: 13, color: error != null ? VaColors.danger : (stale ? VaColors.warning : VaColors.muted)),
-        const SizedBox(width: 4),
-        Text(label, style: style.copyWith(color: error != null ? VaColors.danger : (stale ? VaColors.warning : null))),
-      ]),
-    ),
-  ];
-}
-
 /// Every shortcut, on ?.
 class HelpSheet extends StatelessWidget {
   const HelpSheet({super.key, required this.onClose});
@@ -445,12 +322,27 @@ class HelpSheet extends StatelessWidget {
       ('⇧-drag (timescale)', 'Select what the box touches (adds to the selection)'),
       ('Right-click', 'Add a node of any kind'),
     ]),
-    ('Standing Order', [
-      ('O', 'Pinboard, projects in order with their next work, other work by area, recurring; drag a row to reorder'),
-      ('P', 'Pin the selection to the top of the Standing Order (again: unpin)'),
+    ('Control bar', [
+      ('O', 'USO: the threads of work side by side; drag an entry or a column'),
+      ('J', 'Today, in order of time; say how a Session ended'),
+      ('Q', 'T-Processing: how the work breaks down (from the selection, if any)'),
+      ('W', 'Rollouts: other ways the days could go; one in focus shows alone'),
+      ('E', 'Contexts: what your time is good for, behind the timescale'),
+      ('⌘\\', 'Split: two views side by side'),
+      ('C', 'Chat with TUCSON (it sees the canvas and your selection)'),
+      ('B', 'Notifications, and the reminders you set'),
+      ('P', 'Pin the selection to the Standing Order (again: unpin)'),
+    ]),
+    ('T-Processing', [
+      ('↑ ↓ ← →', 'Move, open and close'),
+      ('↵ · Tab', 'New one after it · beneath it; ↵ again for the next, Esc to stop'),
+      ('R', 'Reword'),
+      ('⌥↑ ⌥↓ · M', 'Move among its siblings · under another'),
+      ('A', 'Ask TUCSON for a breakdown: accept, change or reject it there'),
+      ('S · Space', 'On to scheduling · show it in the plan'),
     ]),
     ('Split view', [
-      ('⌘\\', 'Two canvases side by side (stacked in a narrow window); each pane picks its canvas and keeps its own view'),
+      ('⌘\\', 'Two panes side by side (stacked in a narrow window); each picks a canvas, or one of them the USO or Today'),
       ('Click a pane', 'It takes the focus (accent border): shortcuts, the tabs, the inspector and ⌘1…9 follow it'),
       ('Drag the divider', 'Resize the panes; × on a pane closes it'),
     ]),
@@ -459,7 +351,6 @@ class HelpSheet extends StatelessWidget {
       ('Double-click its grip', 'Back to its dock (⌘K → Dock all panels: every one)'),
     ]),
     ('TUCSON', [
-      ('C', 'Chat with TUCSON (it sees the canvas and your selection)'),
       ('⌘K → TUCSON', 'Its edits; ↵ reverts one'),
     ]),
     ('Google Calendar', [
@@ -482,10 +373,8 @@ class HelpSheet extends StatelessWidget {
       ('D · A · X', 'Done · active · drop'),
       ('0–3', 'Priority'),
       ('L', 'Link first selected → the others'),
-      ('U', 'Unschedule: off the schedule (and Google Calendar), into Processing'),
-      ('Q', 'The selection to Processing; nothing selected: the Processing list'),
-      ('W', 'Rollouts: other ways the days could go; one in focus shows alone'),
-      ('E', 'Contexts: what your time is good for, behind the timescale'),
+      ('U', 'Unschedule: off the schedule (and Google Calendar), to be scheduled anew'),
+      ('⇧Q', 'Put the selection on T-Processing\'s questions'),
       ('Y · K (link)', 'Take branch · cycle link kind'),
       ('⌘D · ⌫', 'Duplicate · delete'),
       ('Arrows', 'Nudge (timescale: by the snap step)'),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:plan_core/plan_core.dart';
 
+import '../data/platform/browser.dart' show openUrl;
 import '../data/providers.dart';
 import 'format.dart';
 import 'overlays/chat.dart' show tucsonFolder;
@@ -52,7 +53,7 @@ Future<Object?> unscheduleNodes(BuildContext context, WidgetRef ref, Set<String>
   });
   if (error != null) return error;
   final what = done.length == 1 ? '"${data.nodes[done.first]?.title}"' : '${done.length} items';
-  showUndo(messenger, container, ['Unscheduled $what: now in Processing.', ...kept].join(' '), seconds: kept.isEmpty ? 6 : 10);
+  showUndo(messenger, container, ['Unscheduled $what: it waits for a new time.', ...kept].join(' '), seconds: kept.isEmpty ? 6 : 10);
   return null;
 }
 
@@ -99,15 +100,19 @@ Future<void> convertNodes(BuildContext context, WidgetRef ref, Set<String> ids, 
 
 /// Starts a conversation with TUCSON and opens it. False when it could not
 /// be sent.
-Future<bool> askTucson(BuildContext context, WidgetRef ref, {required String title, required String text, String sent = 'Sent to TUCSON.'}) async {
+/// [open] false: the answer shows elsewhere than in the chat.
+Future<bool> askTucson(BuildContext context, WidgetRef ref, {required String title, required String text, String sent = 'Sent to TUCSON.', bool open = true}) async {
   final repo = ref.read(chatRepositoryProvider);
   if (repo == null) return false;
   final container = ProviderScope.containerOf(context, listen: false);
   final messenger = ScaffoldMessenger.maybeOf(context);
   try {
-    final thread = await repo.startThread(agent: 'tucson', folder: tucsonFolder, folderSet: true, title: title, text: text);
-    container.read(chatThreadProvider.notifier).open(thread);
-    container.read(chatOpenProvider.notifier).set(true);
+    final thread = await repo.startThread(agent: 'tucson', folder: tucsonFolder, folderSet: true, title: title, text: text,
+        model: container.read(chatModelProvider).model, effort: container.read(chatModelProvider).effort);
+    if (open) {
+      container.read(chatThreadProvider.notifier).open(thread);
+      container.read(chatOpenProvider.notifier).set(true);
+    }
     messenger?.showSnackBar(SnackBar(content: Text(sent)));
     return true;
   } catch (e) {
@@ -164,6 +169,9 @@ Future<void> acceptSuggestion(BuildContext context, WidgetRef ref, ProcessingEnt
     case 'schedule' when when('startAt') != null:
       final change = ref.read(eventEditsProvider).schedule(ids.first, when('startAt')!, when('endAt'), fallback: LastCalendar.of(ref.read(calendarsProvider)));
       error = await history.apply(change);
+    // What TUCSON proposed in full.
+    case 'breakdown' when ids.length == 1 && Breakdown.proposed(data, ids.first, DateTime.now()).isNotEmpty:
+      error = await history.apply(edits.acceptBreakdown(ids.first, Breakdown.proposed(data, ids.first, DateTime.now())));
     // Tasks without Sessions: made here, by their estimates.
     case 'breakdown' when ids.every((id) => data.nodes[id]?.kind == NodeKind.task && data.nodes[id]!.estMinutes != null):
       final made = Change.join('Sessions', [for (final id in ids) edits.addSessions(id)]);
@@ -186,3 +194,34 @@ void answerDifferent(WidgetRef ref, ProcessingEntry entry) {
     edits.settle(entry, answer: 'Different things'),
   ]));
 }
+
+/// Applies what [build] makes; a refusal ([CascadeError]) is said as one.
+Future<bool> applyEdit(BuildContext context, WidgetRef ref, Change Function(PlanEdits edits) build) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final Change change;
+  try {
+    change = build(ref.read(editsProvider));
+  } on CascadeError catch (e) {
+    messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+    return false;
+  }
+  return await ref.read(historyProvider.notifier).apply(change) == null;
+}
+
+/// Asks TUCSON how [id] could be broken down. It answers with a proposal on
+/// the Processing list, which T-Processing shows under the node to accept,
+/// change or reject; it changes nothing itself.
+Future<bool> askBreakdown(BuildContext context, WidgetRef ref, String id) {
+  final data = ref.read(planProvider), n = data.nodes[id]!;
+  final kids = ref.read(breakdownProvider).children(id);
+  final levels = Cascade.childrenOf(n.kind).map((k) => k.name).join(' or ');
+  return askTucson(context, ref, open: false, title: 'Break down: ${n.title}', sent: 'TUCSON is working out a breakdown. It shows here when it is ready.', text:
+      'Propose a breakdown of this ${n.label}: $id "${n.title}".\n'
+      '${kids.isEmpty ? 'Nothing is under it yet.' : 'Under it now:\n${[for (final k in kids) '- ${k.id}: ${k.kind.name} "${k.title}"${k.status.isClosed ? ' (closed)' : ''}'].join('\n')}\nPropose only what is missing.'}\n'
+      'Read what you need of the plan${n.soc == null ? '' : ' and its text, ${n.soc}'}. Change nothing in the plan and set no time. Give the proposal with processing_add: nodeIds ["$id"], reason "added", '
+      'suggestion {"action": "breakdown", "text": "<one line on the idea>", "params": {"children": [{"title": "…", "kind": "$levels", "estMinutes": <minutes, for a task or session>}]}}, '
+      'in the order of the work. Then say in one line that it is there.');
+}
+
+/// Opens the text in SOC a reference points to.
+void openSoc(String ref) => openUrl('https://soc.vraltos.dev/?ref=${Uri.encodeQueryComponent(ref)}');

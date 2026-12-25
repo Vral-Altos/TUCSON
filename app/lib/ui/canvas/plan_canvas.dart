@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -975,7 +976,7 @@ class PlanCanvasState extends ConsumerState<PlanCanvasView> {
       _setCursor(SystemMouseCursors.grabbing);
       return;
     }
-    final now = DateTime.now();
+    final now = clock.now();
     final isDouble = now.difference(_lastDown).inMilliseconds < 350 && (e.localPosition - _lastDownAt).distance < 6;
     _lastDown = isDouble ? DateTime(0) : now;
     _lastDownAt = e.localPosition;

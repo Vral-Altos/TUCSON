@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -261,7 +262,7 @@ class _BreakdownViewState extends ConsumerState<BreakdownView> {
       // Not `onDoubleTap`: every tap on the row, its menu too, would wait for
       // a second one.
       onTap: () {
-        final now = DateTime.now(), twice = _tapped?.$1 == n.id && now.difference(_tapped!.$2) < kDoubleTapTimeout;
+        final now = clock.now(), twice = _tapped?.$1 == n.id && now.difference(_tapped!.$2) < kDoubleTapTimeout;
         _tapped = twice ? null : (n.id, now);
         if (twice) return _reword(n);
         setState(() => _at = (l.parent, n.id));

@@ -19,8 +19,14 @@ class Uso {
   const Uso({required this.pinboard, required this.threads, required this.recurring});
 
   final List<UsoItem> pinboard;
+
+  /// Every thread in its order, the hidden ones too ([shown]).
   final List<UsoThread> threads;
   final List<UsoItem> recurring;
+
+  /// The threads the operator looks at.
+  Iterable<UsoThread> get shown => threads.where((t) => !t.hidden);
+  Iterable<UsoThread> get hidden => threads.where((t) => t.hidden);
 
   /// Kinds the Standing Order orders.
   static const kinds = {NodeKind.deliverable, NodeKind.task};
@@ -56,7 +62,18 @@ class Uso {
 
     bool open(PlanNode n) => !n.status.isClosed && !a.offPath.contains(n.id) && !a.possible.contains(n.id);
     bool soon(PlanNode n) => until == null || n.dueAt == null || n.dueAt!.isBefore(until);
-    UsoItem item(PlanNode n, [List<UsoItem> tasks = const []]) => UsoItem(n, tasks: tasks, blocked: a.isBlocked(n.id), after: [
+    // How much is done: of a Deliverable's Tasks (under its Stratagems too),
+    // of a Task's Sessions.
+    final share = <String, ({int done, int total})>{};
+    for (final n in data.nodes.values) {
+      final up = switch (n.kind) { NodeKind.task => NodeKind.deliverable, NodeKind.session => NodeKind.task, _ => null };
+      if (up == null || n.status == NodeStatus.dropped || a.offPath.contains(n.id) || a.possible.contains(n.id)) continue;
+      if (above(n.id, up) case final id?) {
+        final s = share[id] ?? (done: 0, total: 0);
+        share[id] = (done: s.done + (n.status == NodeStatus.done ? 1 : 0), total: s.total + 1);
+      }
+    }
+    UsoItem item(PlanNode n, [List<UsoItem> tasks = const []]) => UsoItem(n, tasks: tasks, blocked: a.isBlocked(n.id), share: share[n.id], after: [
       for (final d in deps[n.id] ?? const <String>[])
         if (data.nodes[d] case final x? when !x.status.isClosed) d,
     ]);
@@ -110,7 +127,7 @@ class Uso {
       for (final area in Areas.all) if (tops.containsKey(ThreadSettings.area(area))) ThreadSettings.area(area),
       ...tops.keys.toList()..sort(), // other areas; work under a project that is closed
     };
-    UsoThread thread(String name, List<String> of) {
+    UsoThread thread(String name, List<String> of, {bool hidden = false}) {
       final own = [
         for (final m in of)
           if (m.startsWith('project:')) ?data.nodes[m.substring(8)],
@@ -120,14 +137,16 @@ class Uso {
         name: name.isNotEmpty ? name : own.firstOrNull?.title ?? Areas.label(of.first.substring(5)),
         members: of,
         projects: own,
-        items: [for (final m in of) ...items(tops[m] ?? const [])],
+        hidden: hidden,
+        // Merged ones are one order.
+        items: items([for (final m in of) ...?tops[m]]),
       );
     }
 
     final threads = <UsoThread>[];
     for (final t in data.threads.threads) {
       final of = [for (final m in t.members) if (members.remove(m)) m];
-      if (of.isNotEmpty) threads.add(thread(t.name, of));
+      if (of.isNotEmpty) threads.add(thread(t.name, of, hidden: t.hidden));
     }
     for (final m in members) {
       threads.add(thread('', [m]));
@@ -187,7 +206,7 @@ class Uso {
 
 /// A thread of work: a project, an area, or several made one.
 class UsoThread {
-  const UsoThread({required this.id, required this.name, required this.members, this.projects = const [], this.items = const []});
+  const UsoThread({required this.id, required this.name, required this.members, this.projects = const [], this.items = const [], this.hidden = false});
 
   /// Its first member (`project:<id>`, `area:<area>`).
   final String id;
@@ -197,10 +216,12 @@ class UsoThread {
 
   /// Deliverables, and Tasks under none.
   final List<UsoItem> items;
+  final bool hidden;
 
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
+    if (hidden) 'hidden': true,
     if (members.length > 1) 'members': members,
     if (projects.isNotEmpty) 'priority': projects.first.priority,
     'items': [for (final i in items) i.toJson()],
@@ -208,7 +229,7 @@ class UsoThread {
 }
 
 class UsoItem {
-  const UsoItem(this.node, {this.tasks = const [], this.blocked = false, this.after = const []});
+  const UsoItem(this.node, {this.tasks = const [], this.blocked = false, this.after = const [], this.share});
   final PlanNode node;
 
   /// A Deliverable's open Tasks (those under its Stratagems too), in order.
@@ -217,6 +238,9 @@ class UsoItem {
 
   /// Open nodes it waits for (dependency links).
   final List<String> after;
+
+  /// Done and all, of a Deliverable's Tasks or a Task's Sessions (null: none).
+  final ({int done, int total})? share;
 
   Map<String, Object?> toJson() => {
     'id': node.id,
@@ -227,6 +251,7 @@ class UsoItem {
     if (node.sequence != null) 'sequence': node.sequence,
     if (blocked) 'blocked': true,
     if (after.isNotEmpty) 'after': after,
+    if (share case final s?) ...{'done': s.done, 'total': s.total},
     if (node.estMinutes != null) 'estMinutes': node.estMinutes,
     if (node.recurrence != null) 'recurrence': node.recurrence,
     if (node.area != null) 'area': node.area,

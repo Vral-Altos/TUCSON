@@ -14,11 +14,14 @@ abstract class ThreadSetting with _$ThreadSetting {
 
     /// `project:<node id>` and `area:<area>`; several: merged.
     required List<String> members,
+
+    /// Not shown among the columns; its work still counts for scheduling.
+    @Default(false) bool hidden,
   }) = _ThreadSetting;
 
   static final _member = RegExp(r'^(project|area):\S.{0,199}$');
 
-  Map<String, Object?> toFields() => {'name': name, 'members': members};
+  Map<String, Object?> toFields() => {'name': name, 'members': members, if (hidden) 'hidden': true};
 }
 
 /// The stored setting (`tucson_plan_settings/threads`): these threads first,
@@ -54,6 +57,6 @@ abstract class ThreadSettings with _$ThreadSettings {
   static ThreadSettings fromFields(Map<String, Object?> f) => ThreadSettings(threads: [
     for (final t in f['threads'] is List ? f['threads'] as List : const [])
       if (t is Map && t['members'] is List)
-        ThreadSetting(name: t['name'] is String ? t['name'] as String : '', members: [for (final m in t['members'] as List) if (m is String) m]),
+        ThreadSetting(name: t['name'] is String ? t['name'] as String : '', members: [for (final m in t['members'] as List) if (m is String) m], hidden: t['hidden'] == true),
   ]);
 }

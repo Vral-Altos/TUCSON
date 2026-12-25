@@ -49,10 +49,10 @@ blocks:
         run: python3 -c "import ast,sys; [ast.parse(open(f, 'rb').read(), f) for f in sys.argv[1:]]" {files}
         select: files
 protected: ["masonry.yaml", "release.yaml"]
-# Opus for the workers too while Vral Altos 2.0 is being built (operator, 25/12/26).
+# Workers on Sonnet 5.6 (operator, 25/12/26); Secoms and Verifiers on Opus.
 models:
   secom: { model: claude-opus-5-6, effort: medium }
-  worker: { model: claude-opus-5-6, effort: medium }
+  worker: { model: claude-sonnet-5-6, effort: medium }
   verifier: { model: claude-opus-5-6, effort: medium }
 compactAt: 150000
 runner: [forge, run]

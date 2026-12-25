@@ -54,8 +54,8 @@ in `state/profile.md`). This repo holds:
   ask `PlanRules`; the database's rules say it again. `soc` refers to the SOC
   block with a node's text for people.
 - **The Standing Order** (`plan_core` `Uso`): Deliverables and Tasks, never
-  Sessions, in threads of work (one a project, one an area; merged, named and
-  ordered in `tucson_plan_settings/threads`), with the pinboard and recurring
+  Sessions, in threads of work (one a project, one an area; merged, named,
+  ordered and hidden in `tucson_plan_settings/threads`; drags are `OrderEdits`), with the pinboard and recurring
   work: `uso_get`, `uso_threads`, `uso_pin`, `uso_unpin`, `uso_reorder`.
 - **Breaking down**: `plan_frontload` (Sessions, objectives and context for
   Tasks as one change), `plan_add_sessions` (by a Task's estimate). Neither
@@ -96,8 +96,8 @@ in `state/profile.md`). This repo holds:
   what was taken or rejected in the app.
 - **Processing** (`plan_core` `PlanAudit`, `PlanProcessing`): what is to be
   broken down or does not add up, level by level, with a suggestion
-  (`processing_list`, `processing_add`, `processing_answer`). It never sets a
-  time.
+  (`processing_list`, `processing_add`, `processing_answer`); `Breakdown`
+  is the cascade the app's T-Processing works through. It never sets a time.
 - **Reconciler** (`plan_core` `Reconciler`, `server/lib/src/reconcile.dart`;
   `calendar_reconcile`, `tucson_mcp reconcile [--apply] [--all]`): finds the
   same thing twice (by id, then by name, time and project), makes it one, and

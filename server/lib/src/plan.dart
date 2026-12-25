@@ -405,7 +405,7 @@ class PlanStore {
       }
     }
     final id = await apply(_edits(data).saveThreads(next), on: data, summary: 'Threads of the Standing Order', reason: reason);
-    return {'changeId': id, 'threads': [for (final t in Uso.of(data.after(_edits(data).saveThreads(next)), now: _clock()).threads) {'id': t.id, 'name': t.name, 'members': t.members}]};
+    return {'changeId': id, 'threads': [for (final t in Uso.of(data.after(_edits(data).saveThreads(next)), now: _clock()).threads) {'id': t.id, 'name': t.name, 'members': t.members, if (t.hidden) 'hidden': true}]};
   }
 
   /// Sessions without a time for [taskIds]: one each, or several smaller ones

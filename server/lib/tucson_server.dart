@@ -264,12 +264,13 @@ base class TucsonServer extends MCPServer with ToolsSupport {
           'and recurring work. Order only: no times, and never Sessions (schedule_queue has those without a time).',
           {'horizonDays': Schema.int(description: 'Default 21.')}, readOnly: true): (a) => plan.uso(horizonDays: _int(a, 'horizonDays', 21, 120)),
       _tool('uso_threads',
-          'Merges, names and orders the threads of the Standing Order: these come first, in this order; every other project and area is a '
+          'Merges, names, orders and hides the threads of the Standing Order: these come first, in this order; every other project and area is a '
           'thread of its own after them. Replaces the setting ([]: none).',
           {
             'threads': Schema.list(items: Schema.object(properties: {
               'name': Schema.string(description: "Empty: its first member's name."),
               'members': Schema.list(items: Schema.string(), description: 'project:<node id> | area:<area>; several: one thread.'),
+              'hidden': Schema.bool(description: 'He put the column away: keep it so.'),
             })),
             'reason': Schema.string(),
           }, required: ['threads']): (a) => plan.usoThreads(a['threads'] is List ? a['threads'] as List : const [], reason: '${a['reason'] ?? ''}'),
@@ -456,7 +457,8 @@ base class TucsonServer extends MCPServer with ToolsSupport {
             'suggestion': Schema.object(description: 'One tap accepts it.', properties: {
               'action': Schema.string(description: 'parent | convert | merge | drop | breakdown | unlink | done'),
               'text': Schema.string(description: 'What he reads: "Put under Milestone …".'),
-              'params': Schema.object(description: 'parent: parentId. convert: kind, parentId. merge: keepId, dropId.'),
+              'params': Schema.object(description: 'parent: parentId. convert: kind, parentId. merge: keepId, dropId. '
+                  'breakdown: children [{title, kind, estMinutes}], what you would put beneath it: he changes, accepts or rejects each.'),
             }),
             'why': Schema.string(),
           }, required: ['nodeIds']): (a) => plan.addProcessing(_ids(a, 'nodeIds'), a),

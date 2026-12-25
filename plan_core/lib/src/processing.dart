@@ -6,16 +6,17 @@ part 'processing.freezed.dart';
 
 /// Why a node is on the Processing list.
 enum ProcessingReason {
-  /// Taken off the schedule: it needs a new time.
+  /// Taken off the schedule: it needs a new time. Scheduling's to deal with,
+  /// not processing's ([SchedulingQueue]).
   unscheduled,
 
-  /// Put there by hand (or by TUCSON): break it down or schedule it.
+  /// Put there by hand (or by TUCSON): break it down.
   added,
 
   /// Work that hangs from nothing: it needs a parent.
   noParent,
 
-  /// A goal, project or milestone with nothing under it.
+  /// Not broken down: nothing of the next level under it.
   noChildren,
 
   /// Its parent is at the wrong level.
@@ -24,7 +25,8 @@ enum ProcessingReason {
   /// An Event that reads like work.
   looksLikeWork,
 
-  /// A milestone whose work does not fit before its date, or has no estimates.
+  /// Its work does not fit before its date, or has no estimates; a deadline
+  /// without a date.
   doesNotAddUp,
 
   /// Two objects that may be the same thing.
@@ -34,7 +36,7 @@ enum ProcessingReason {
     unscheduled => 'Needs a time',
     added => 'To process',
     noParent => 'No parent',
-    noChildren => 'Nothing under it',
+    noChildren => 'Not broken down',
     wrongLevel => 'Wrong level',
     looksLikeWork => 'Event or work?',
     doesNotAddUp => 'Doesn\'t add up',
@@ -51,7 +53,8 @@ abstract class ProcessingSuggestion with _$ProcessingSuggestion {
   const ProcessingSuggestion._();
 
   const factory ProcessingSuggestion({
-    /// `schedule`, `parent`, `convert`, `merge`, `drop` or `breakdown`.
+    /// `parent`, `convert`, `merge`, `drop`, `done`, `unlink` or `breakdown`
+    /// (`schedule`: [SchedulingQueue]).
     required String action,
 
     /// For the operator: "Put it under *Thesis draft*".
@@ -131,18 +134,15 @@ abstract class ProcessingItem with _$ProcessingItem {
     DateTime? doneAt,
     String? answer,
 
-    /// When TUCSON last asked about it.
-    DateTime? askedAt,
   }) = _ProcessingItem;
 
   bool isSnoozed(DateTime now) => snoozedUntil != null && snoozedUntil!.isAfter(now);
 
-  /// Still to be dealt with. Agent work is its director's, not his. An unscheduled node that has a time again is
+  /// Still to be dealt with. An unscheduled node that has a time again is
   /// done, however it got it.
   bool isOpen(PlanNode? node, DateTime now) =>
       node != null &&
       !node.status.isClosed &&
-      !node.isAgentWork &&
       doneAt == null &&
       !isSnoozed(now) &&
       !(reason == ProcessingReason.unscheduled && node.isTimed);
@@ -157,7 +157,6 @@ abstract class ProcessingItem with _$ProcessingItem {
     'snoozedUntil': snoozedUntil,
     'doneAt': doneAt,
     'answer': ?answer,
-    'askedAt': ?askedAt,
   };
 
   static ProcessingItem fromFields(String nodeId, Map<String, Object?> f) {
@@ -174,7 +173,6 @@ abstract class ProcessingItem with _$ProcessingItem {
       snoozedUntil: time(f['snoozedUntil']),
       doneAt: time(f['doneAt']),
       answer: f['answer'] as String?,
-      askedAt: time(f['askedAt']),
     );
   }
 }

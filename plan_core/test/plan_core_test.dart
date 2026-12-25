@@ -184,7 +184,7 @@ void main() {
     });
 
     test('pending branches make their scenarios contingent and the decision open', () {
-      final data = plan([n('d', NodeKind.decision), n('a', NodeKind.task), n('b', NodeKind.task), n('c', NodeKind.subtask)], [
+      final data = plan([n('d', NodeKind.decision), n('a', NodeKind.task), n('b', NodeKind.task), n('c', NodeKind.session)], [
         l('b1', 'd', 'a', LinkKind.branch),
         l('b2', 'd', 'b', LinkKind.branch),
         l('k', 'a', 'c', LinkKind.breakdown),
@@ -256,9 +256,9 @@ void main() {
 
     test('inferLinkKind', () {
       expect(inferLinkKind(NodeKind.goal, NodeKind.project), LinkKind.breakdown);
-      expect(inferLinkKind(NodeKind.task, NodeKind.subtask), LinkKind.breakdown);
+      expect(inferLinkKind(NodeKind.task, NodeKind.session), LinkKind.breakdown);
       expect(inferLinkKind(NodeKind.task, NodeKind.task), LinkKind.dependency);
-      expect(inferLinkKind(NodeKind.subtask, NodeKind.task), LinkKind.dependency);
+      expect(inferLinkKind(NodeKind.session, NodeKind.task), LinkKind.dependency);
       expect(inferLinkKind(NodeKind.decision, NodeKind.task), LinkKind.branch);
       expect(inferLinkKind(NodeKind.event, NodeKind.task), LinkKind.dependency);
     });
@@ -295,7 +295,9 @@ void main() {
       expect(q.priority, 2);
       expect(q.dueAt, DateTime(2026, 11, 20, 23, 59));
       expect(p('x #proj').kind, NodeKind.project);
-      expect(p('x #sub').kind, NodeKind.subtask);
+      expect(p('x #sub').kind, NodeKind.subgoal);
+      expect((p('x #st').kind, p('x #strategy').kind, p('x #del').kind), (NodeKind.stratagem, NodeKind.strategy, NodeKind.deliverable));
+      expect((p('x #feature').kind, p('x #feature').form, p('x #deadline').form), (NodeKind.deliverable, DeliverableForm.feature, DeliverableForm.deadline));
       expect(p('x #dec').kind, NodeKind.decision);
       expect(p('x !3').priority, 3);
     });
@@ -394,6 +396,8 @@ void main() {
         n('a', NodeKind.task, seq: 2),
         n('b', NodeKind.task, seq: 1),
         n('c', NodeKind.session),
+        n('dl', NodeKind.deliverable, seq: 3),
+        n('dt', NodeKind.task),
         n('later', NodeKind.task, due: now.add(const Duration(days: 60))),
         n('done', NodeKind.task, status: NodeStatus.done),
         n('x', NodeKind.task),
@@ -404,21 +408,51 @@ void main() {
         n('urgent', NodeKind.task, pin: 1, area: 'admin'),
       ]) x.id: x,
     }, links: {
-      for (final l in [bd('top', 'ms'), bd('ms', 'a'), bd('ms', 'b'), bd('top', 'c'), bd('top', 'later'), bd('top', 'done'), bd('low', 'x'), dep('a', 'b')]) l.id: l,
+      for (final l in [bd('top', 'ms'), bd('ms', 'a'), bd('ms', 'b'), bd('a', 'c'), bd('ms', 'dl'), bd('dl', 'dt'), bd('top', 'later'), bd('top', 'done'), bd('low', 'x'), dep('a', 'b')]) l.id: l,
     });
 
-    test('pinboard, projects by priority with their work in sequence (dependencies first), areas, recurring', () {
+    test('pinboard, threads by priority with their work in sequence (dependencies first), areas, recurring; never a Session', () {
       final u = Uso.of(data, now: now);
       expect(u.pinboard.map((i) => i.node.id), ['urgent', 'idea']);
-      expect(u.projects.map((p) => p.project.id), ['top', 'low']);
-      // b has sequence 1 but waits for a: a goes first. The session follows; far-off and done work is left out.
-      expect(u.projects.first.tasks.map((i) => i.node.id), ['a', 'b', 'c']);
-      expect(u.projects.first.tasks[1].after, ['a']);
-      expect(u.areas.keys, ['admin', 'other']);
-      expect(u.areas['admin']!.map((i) => i.node.id), ['inbox', 'urgent']);
+      expect(u.threads.map((t) => t.id), ['project:top', 'project:low', 'area:admin', 'area:other']);
+      // b has sequence 1 but waits for a: a goes first. Far-off and done work is left out.
+      expect(u.threads.first.items.map((i) => i.node.id), ['a', 'b', 'dl']);
+      expect(u.threads.first.items[1].after, ['a']);
+      expect(u.threads.first.items.last.tasks.map((i) => i.node.id), ['dt']);
+      expect(u.threads[2].items.map((i) => i.node.id), ['inbox', 'urgent']);
       expect(u.recurring.map((i) => i.node.id), ['gym']);
+      expect(u.tasks.map((t) => t.$1.id), ['a', 'b', 'dt', 'x', 'inbox', 'urgent', 'loose']);
       final json = u.toJson();
-      expect((json['projects'] as List).first['tasks'][1]['after'], ['a']);
+      expect((json['threads'] as List).first['items'][1]['after'], ['a']);
+      expect('$json', isNot(contains('kind: session')));
+      // A pinned Session is not shown, and cannot be pinned.
+      final e = PlanEdits(data, (_) => 'z');
+      expect(e.pin(['c']).isEmpty, isTrue);
+      expect(Uso.of(data.after(e.updateNodes([data.nodes['c']!.copyWith(pin: 0)])), now: now).pinboard.map((i) => i.node.id), ['urgent', 'idea']);
+    });
+
+    test('a Deliverable waits for what its Tasks wait for; under a Stratagem a Task is still the Deliverable\'s', () {
+      final d = PlanData(nodes: {
+        for (final x in [n('p', NodeKind.project), n('m', NodeKind.milestone), n('d1', NodeKind.deliverable, seq: 1), n('d2', NodeKind.deliverable, seq: 2),
+          n('s', NodeKind.stratagem), n('t1', NodeKind.task), n('t2', NodeKind.task)]) x.id: x,
+      }, links: {
+        for (final l in [bd('p', 'm'), bd('m', 'd1'), bd('m', 'd2'), bd('d1', 's'), bd('s', 't1'), bd('d2', 't2'), dep('t2', 't1')]) l.id: l,
+      });
+      final t = Uso.of(d, now: now).threads.single;
+      expect([for (final i in t.items) (i.node.id, i.tasks.single.node.id)], [('d2', 't2'), ('d1', 't1')]);
+    });
+
+    test('threads merged, named and ordered by the setting; the rest follow; a setting for what is gone does nothing', () {
+      const set = ThreadSettings(threads: [
+        ThreadSetting(name: 'House', members: ['area:admin', 'project:low']), ThreadSetting(members: ['project:gone']), ThreadSetting(members: ['project:top']),
+      ]);
+      expect(set.problem, isNull);
+      final d = data.after(PlanEdits(data, (_) => 'z').saveThreads(set));
+      expect(d.threads, set);
+      final u = Uso.of(d, now: now);
+      expect([for (final t in u.threads) (t.name, t.items.map((i) => i.node.id).join())], [('House', 'inboxurgentx'), ('top', 'abdl'), ('Other', 'loose')]);
+      expect(const ThreadSettings(threads: [ThreadSetting(members: ['area:admin']), ThreadSetting(members: ['area:admin'])]).problem, contains('two threads'));
+      expect(const ThreadSettings(threads: [ThreadSetting(members: ['x'])]).problem, isNotNull);
     });
 
     test('reorder writes sequence 1..n; pin appends; unpin clears; fields round-trip', () {

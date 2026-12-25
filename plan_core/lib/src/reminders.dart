@@ -253,13 +253,6 @@ enum ReminderSource {
   /// Set on the node in TUCSON.
   own('TUCSON'),
 
-  /// The event's own reminders in Google Calendar.
-  google('Google Calendar'),
-
-  /// Its calendar's default reminders in Google Calendar (only when the
-  /// operator turned them on for that calendar).
-  googleDefault('Google default'),
-
   /// TUCSON's default for its calendar.
   calendarDefault('Calendar default'),
   sessionDefault('Session default'),
@@ -267,8 +260,6 @@ enum ReminderSource {
 
   const ReminderSource(this.label);
   final String label;
-
-  bool get isGoogle => this == google || this == googleDefault;
 }
 
 /// One reminder of a node at its time.
@@ -303,17 +294,16 @@ class ReminderFire {
   String toString() => '${at.toIso8601String()} ${reminder.short} (${source.name})';
 }
 
-/// The operator's reminder settings (`users/{uid}/notifyPrefs/tucson`) and
-/// the calendars' Google defaults (the mirror's `calendarList`): which
+/// The operator's reminder settings (`users/{uid}/notifyPrefs/tucson`): which
 /// reminders each node has, and when the next is due ([remindAt], kept on
 /// each node as `remindAt` so the sender queries only what is due).
 ///
 /// A node's TUCSON list is its own [PlanNode.reminders] when set (an empty
 /// list: none), else the defaults that apply: its calendar's (an Event), the
 /// Session default (an unplaced Session) and the deadline default (anything
-/// with a due time). Google's reminders (the event's own popups, and its
-/// calendar's defaults when turned on here) are added; the union is deduped
-/// by time. Done or dropped nodes have none.
+/// with a due time). Only what he set in TUCSON counts (Vral Altos 2.0):
+/// Google Calendar's own popups are Google's to send. Done or dropped nodes
+/// have none, nor have Ironforge Sessions.
 @freezed
 abstract class ReminderSettings with _$ReminderSettings {
   const ReminderSettings._();
@@ -322,17 +312,13 @@ abstract class ReminderSettings with _$ReminderSettings {
     /// TUCSON's default reminders per calendar id.
     @Default(<String, List<Reminder>>{}) Map<String, List<Reminder>> calendars,
 
-    /// Calendars whose Google default reminders count.
-    @Default(<String>{}) Set<String> googleDefaults,
-
-    /// Each calendar's default popup reminders in Google (minutes before).
-    @Default(<String, List<int>>{}) Map<String, List<int>> googleCalendarDefaults,
     @Default(<Reminder>[]) List<Reminder> sessions,
-    @Default(ReminderSettings.defaultDeadlines) List<Reminder> deadlines,
+    @Default(<Reminder>[]) List<Reminder> deadlines,
     @Default(<ReminderPreset>[]) List<ReminderPreset> presets,
   }) = _ReminderSettings;
 
-  /// 09:00 the day before and on the day.
+  /// 09:00 the day before and on the day: what turning deadlines on means
+  /// (`deadlines` in his preferences) until he sets others.
   static const defaultDeadlines = [
     Reminder(anchor: ReminderAnchor.due, days: 1, clock: 9 * 60),
     Reminder(anchor: ReminderAnchor.due, days: 0, clock: 9 * 60),
@@ -340,13 +326,12 @@ abstract class ReminderSettings with _$ReminderSettings {
 
   /// The preference document's fields.
   static const calendarsKey = 'calendarReminders',
-      googleDefaultsKey = 'googleDefaultReminders',
       sessionsKey = 'sessionReminders',
       deadlinesKey = 'deadlineReminders',
       presetsKey = 'reminderPresets';
 
-  /// From the preference document and the mirror's status document.
-  factory ReminderSettings.from(Map<String, Object?>? prefs, Map<String, Object?>? calendarStatus) {
+  /// From the preference document.
+  factory ReminderSettings.from(Map<String, Object?>? prefs) {
     final p = prefs ?? const {};
     final cals = p[calendarsKey];
     return ReminderSettings(
@@ -355,14 +340,8 @@ abstract class ReminderSettings with _$ReminderSettings {
           for (final e in cals.entries)
             if (e.value is List) '${e.key}': Reminder.listOf(e.value),
       },
-      googleDefaults: {for (final c in (p[googleDefaultsKey] is List ? p[googleDefaultsKey] as List : const [])) if (c is String) c},
-      googleCalendarDefaults: {
-        for (final c in (calendarStatus?['calendarList'] is List ? calendarStatus!['calendarList'] as List : const []))
-          if (c is Map && c['id'] is String && c['defaultReminders'] is List)
-            c['id'] as String: [for (final m in c['defaultReminders'] as List) if (m is num) m.toInt()],
-      },
       sessions: Reminder.listOf(p[sessionsKey]),
-      deadlines: p[deadlinesKey] is List ? Reminder.listOf(p[deadlinesKey]) : defaultDeadlines,
+      deadlines: p[deadlinesKey] is List ? Reminder.listOf(p[deadlinesKey]) : p['deadlines'] == true ? defaultDeadlines : const [],
       presets: [for (final x in (p[presetsKey] is List ? p[presetsKey] as List : const [])) ?ReminderPreset.fromFields(x)],
     );
   }
@@ -370,7 +349,6 @@ abstract class ReminderSettings with _$ReminderSettings {
   /// The preference fields (merge them into the document).
   Map<String, Object?> toPrefs() => {
     calendarsKey: {for (final e in calendars.entries) e.key: Reminder.fieldsOf(e.value)},
-    googleDefaultsKey: googleDefaults.toList()..sort(),
     sessionsKey: Reminder.fieldsOf(sessions),
     deadlinesKey: Reminder.fieldsOf(deadlines),
     presetsKey: [for (final p in presets) p.toFields()],
@@ -381,9 +359,8 @@ abstract class ReminderSettings with _$ReminderSettings {
   String get signature {
     String list(List<Reminder> l) => l.map((r) => r.short).join(',');
     final cals = calendars.keys.toList()..sort();
-    final g = googleDefaults.toList()..sort();
-    final gd = [for (final c in g) '$c=${googleCalendarDefaults[c] ?? const []}'];
-    return jsonEncode([for (final c in cals) '$c=${list(calendars[c]!)}', gd, list(sessions), list(deadlines)]);
+    // `v2`: Google's own popups no longer count.
+    return jsonEncode(['v2', for (final c in cals) '$c=${list(calendars[c]!)}', list(sessions), list(deadlines)]);
   }
 
   /// An Event, or work with a Google event: the calendar's defaults apply.
@@ -403,20 +380,11 @@ abstract class ReminderSettings with _$ReminderSettings {
   List<(Reminder, ReminderSource)> tucsonFor(PlanNode n) =>
       n.reminders != null ? [for (final r in n.reminders!) (r, ReminderSource.own)] : defaultsFor(n);
 
-  /// Google's reminders of [n] (a mirrored event).
-  List<(Reminder, ReminderSource)> googleFor(PlanNode n) => [
-    if (_onCalendar(n))
-      for (final m in n.googleReminders ?? const <int>[]) (Reminder(minutes: m), ReminderSource.google),
-    if (_onCalendar(n) && n.googleDefault && n.calendarId != null && googleDefaults.contains(n.calendarId))
-      for (final m in googleCalendarDefaults[n.calendarId] ?? const <int>[]) (Reminder(minutes: m), ReminderSource.googleDefault),
-  ];
-
-  /// Every reminder of [n] at its time, earliest first, one per time
-  /// (TUCSON's first, so its message wins).
+  /// Every reminder of [n] at its time, earliest first, one per time.
   List<ReminderFire> fires(PlanNode n) {
     if (n.status.isClosed || n.isAgentWork) return const [];
     final byTime = <int, ReminderFire>{};
-    for (final (r, src) in [...tucsonFor(n), ...googleFor(n)]) {
+    for (final (r, src) in tucsonFor(n)) {
       final at = r.fireAt(n);
       if (at != null) byTime.putIfAbsent(at.millisecondsSinceEpoch, () => ReminderFire(at, r, src));
     }

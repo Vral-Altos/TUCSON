@@ -189,7 +189,7 @@ class PlanAnalysis {
   /// included (callers say so); what is only in a possible Rollout is not.
   List<PlanNode> nextActions(PlanData data) {
     const actionable = {
-      NodeKind.milestone, NodeKind.feature, NodeKind.task, NodeKind.subtask, NodeKind.session, NodeKind.decision,
+      NodeKind.milestone, NodeKind.deliverable, NodeKind.stratagem, NodeKind.task, NodeKind.session, NodeKind.decision,
     };
     final list = data.nodes.values.where((n) =>
         actionable.contains(n.kind) &&
@@ -220,7 +220,7 @@ class PlanAnalysis {
 
 /// The link kind a new connector gets from its ends: a branch out of a
 /// decision; a breakdown from a broader kind to a narrower one (goal →
-/// project, task → subtask); otherwise a dependency.
+/// sub-goal, task → Session); otherwise a dependency.
 LinkKind inferLinkKind(NodeKind from, NodeKind to) {
   if (from == NodeKind.decision) return LinkKind.branch;
   final a = from.rank, b = to.rank;

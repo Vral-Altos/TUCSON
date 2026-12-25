@@ -46,19 +46,9 @@ void main() {
       expect(s.remindAt(event(), now), isNull);
     });
 
-    test('Google overrides fire before the start', () {
-      final f = s.fires(event(google: [10, 30]));
-      expect(f.map((x) => x.at), [now.add(const Duration(hours: 2, minutes: 30)), now.add(const Duration(hours: 2, minutes: 50))]);
-      expect(f.every((x) => x.source == ReminderSource.google), isTrue);
-    });
-
-    test('Google defaults count only when turned on for the calendar', () {
-      final gd = {'work': [15]};
-      final e = event(googleDefault: true);
-      expect(ReminderSettings(googleCalendarDefaults: gd).fires(e), isEmpty);
-      final on = ReminderSettings(googleCalendarDefaults: gd, googleDefaults: {'work'});
-      expect(on.fires(e).single.at, now.add(const Duration(hours: 2, minutes: 45)));
-      expect(on.fires(event()), isEmpty, reason: 'an event with its own overrides does not use the default');
+    test("Google's own popups are Google's to send", () {
+      expect(s.fires(event(google: [10, 30])), isEmpty);
+      expect(s.fires(event(googleDefault: true)), isEmpty);
     });
 
     test('union of TUCSON and Google, deduped by time', () {
@@ -94,7 +84,8 @@ void main() {
       expect(d.fires(sess.copyWith(source: NodeSources.calendar, calendarId: 'home', eventId: 'e')), isEmpty);
     });
 
-    test('deadlines keep 09:00 the day before and on the day; a node can turn them off', () {
+    test('deadlines he turned on: 09:00 the day before and on the day; a node can turn them off', () {
+      final s = ReminderSettings.from(const {'deadlines': true});
       final task = PlanNode(id: 't', kind: NodeKind.task, title: 'Report', dueAt: DateTime.utc(2026, 12, 13, 15, 59)); // 23:59 SGT 13 Dec
       final f = s.fires(task);
       expect(f.map((x) => x.at), [DateTime.utc(2026, 12, 12, 1), DateTime.utc(2026, 12, 13, 1)]);
@@ -138,20 +129,17 @@ void main() {
     test('prefs round-trip; signature ignores presets', () {
       final x = ReminderSettings(
         calendars: {'work': [Reminder.parse('15m')]},
-        googleDefaults: {'work'},
         sessions: [Reminder.parse('5m')],
         deadlines: [Reminder.parse('1d@18:00 due')],
         presets: [ReminderPreset(name: 'Meeting', reminders: [Reminder.parse('1d'), Reminder.parse('15m')])],
       );
-      final back = ReminderSettings.from(x.toPrefs(), null);
+      final back = ReminderSettings.from(x.toPrefs());
       expect(back, x);
-      expect(ReminderSettings.from(const {}, null).deadlines, ReminderSettings.defaultDeadlines);
+      // Deadlines are reminded of only once he turned them on.
+      expect(ReminderSettings.from(const {}).deadlines, isEmpty);
+      expect(ReminderSettings.from(const {'deadlines': true}).deadlines, ReminderSettings.defaultDeadlines);
       expect(x.copyWith(presets: []).signature, x.signature);
       expect(x.copyWith(sessions: []).signature, isNot(x.signature));
-      final withList = ReminderSettings.from(null, {
-        'calendarList': [{'id': 'work', 'defaultReminders': [10, 30]}],
-      });
-      expect(withList.googleCalendarDefaults, {'work': [10, 30]});
     });
   });
 }

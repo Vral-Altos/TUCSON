@@ -42,6 +42,9 @@ abstract class Rollout with _$Rollout {
     @Default(<String>[]) List<String> omits,
     @Default('') String notes,
 
+    /// The SOC contingency it comes from (`soc:<block id>`).
+    String? contingency,
+
     /// `operator` or `tucson`.
     @Default('operator') String by,
     DateTime? createdAt,
@@ -60,6 +63,7 @@ abstract class Rollout with _$Rollout {
     'branchId': ?branchId,
     if (omits.isNotEmpty) 'omits': omits,
     'notes': notes,
+    'contingency': ?contingency,
     'by': by,
     'createdAt': createdAt,
     'updatedAt': updatedAt,
@@ -77,6 +81,7 @@ abstract class Rollout with _$Rollout {
       branchId: f['branchId'] as String?,
       omits: strings(f['omits']),
       notes: f['notes'] is String ? f['notes'] as String : '',
+      contingency: f['contingency'] as String?,
       by: f['by'] is String ? f['by'] as String : 'operator',
       createdAt: f['createdAt'] is DateTime ? f['createdAt'] as DateTime : null,
       updatedAt: f['updatedAt'] is DateTime ? f['updatedAt'] as DateTime : null,
@@ -153,7 +158,7 @@ class Rollouts {
   List<(PlanNode, PlanNode)> overlaps(String rolloutId, {DateTime? from}) {
     final list = [
       for (final n in data.nodes.values)
-        if (n.isTimed && n.endAt != null && n.kind.canHoldEvent && !n.status.isClosed && n.duration! < const Duration(hours: 20) &&
+        if (n.takesTime && n.endAt != null && !n.status.isClosed && n.duration! < const Duration(hours: 20) &&
             (from == null || n.endAt!.isAfter(from)) && happensIn(n, rolloutId)) n,
     ]..sort((a, b) => a.startAt!.compareTo(b.startAt!));
     final out = <(PlanNode, PlanNode)>[];

@@ -3,6 +3,7 @@ import 'cascade.dart';
 import 'models.dart';
 import 'processing.dart';
 import 'reconcile.dart';
+import 'scheduling.dart';
 
 /// Something in the plan that does not add up, about one node or several
 /// alike ("6 Tasks hang straight from *Thesis*").
@@ -63,8 +64,7 @@ abstract final class PlanAudit {
 class _Audit {
   _Audit(this.data, this.now, this.a) {
     for (final n in data.nodes.values) {
-      // Agent work is planned by its project's director; he is not asked.
-      if (_open(n) && !n.isAgentWork) (byKind[n.kind] ??= []).add(n);
+      if (_open(n)) (byKind[n.kind] ??= []).add(n);
     }
   }
 
@@ -129,7 +129,7 @@ class _Audit {
     for (final l in data.liveLinks) {
       if (l.kind != LinkKind.breakdown) continue;
       final p = data.nodes[l.from]!, c = data.nodes[l.to]!;
-      if (!_open(p) || !_open(c) || c.isAgentWork || Cascade.fits(p.kind, c.kind)) continue;
+      if (!_open(p) || !_open(c) || Cascade.fits(p.kind, c.kind)) continue;
       if (_parents(c.id).any((x) => Cascade.fits(x.kind, c.kind))) continue; // it also hangs where it should
       (wrong[(p.id, c.kind)] ??= []).add(c);
     }
@@ -176,7 +176,7 @@ class _Audit {
   void _orphans() {
     // What a decision leads to belongs to it.
     final branched = {for (final l in data.liveLinks) if (l.kind == LinkKind.branch) l.to};
-    for (final n in _all(const [NodeKind.project, NodeKind.milestone, NodeKind.feature, NodeKind.task, NodeKind.subtask, NodeKind.session])) {
+    for (final n in _all([for (final k in NodeKind.values) if (Cascade.parentsOf(k).isNotEmpty) k])) {
       if (!Cascade.needsParent(n) || _parents(n.id).any((p) => p.status != NodeStatus.dropped) || branched.contains(n.id)) continue;
       final wanted = Cascade.parentsOf(n.kind);
       if (!data.answers.containsKey(PlanProcessing.fineKey(ProcessingReason.noParent, n.id))) orphans.add(n.id);
@@ -189,13 +189,22 @@ class _Audit {
     }
   }
 
+  /// How far ahead a Task gets its Sessions.
+  static const _sessionsAhead = Duration(days: 28);
+
+  /// What is not broken down into the next level. Tasks and Deliverables only
+  /// when their turn has come: nothing open stands before them.
   void _empty() {
-    for (final n in _all(const [NodeKind.goal, NodeKind.project, NodeKind.milestone])) {
+    for (final n in _all(const [
+      NodeKind.goal, NodeKind.subgoal, NodeKind.strategy, NodeKind.project, NodeKind.milestone, NodeKind.deliverable, NodeKind.stratagem,
+    ])) {
       // One question at a time: where it belongs comes first.
-      if (_kids(n.id).isNotEmpty || orphans.contains(n.id)) continue;
+      if (_kids(n.id).isNotEmpty || orphans.contains(n.id) || n.form == DeliverableForm.deadline) continue;
+      final work = n.kind == NodeKind.deliverable || n.kind == NodeKind.stratagem;
+      if (work && (a.isBlocked(n.id) || a.possible.contains(n.id))) continue;
       final next = Cascade.childrenOf(n.kind).first.label;
       final date = n.dueAt ?? n.startAt;
-      final over = n.kind == NodeKind.milestone && date != null && date.isBefore(now);
+      final over = n.kind.canHoldEvent && date != null && date.isBefore(now);
       out.add(PlanFinding(
         ProcessingReason.noChildren, [n.id], over ? 'its date has passed, with no ${next}s under it' : 'no ${next}s under it',
         at: date,
@@ -204,9 +213,25 @@ class _Audit {
             : ProcessingSuggestion(action: 'breakdown', text: 'TUCSON breaks it down into ${next}s'),
       ));
     }
+    // Tasks without Sessions, one finding for those of one parent.
+    final bare = <String, List<PlanNode>>{};
+    for (final t in _all(const [NodeKind.task])) {
+      if (t.recurrence != null || orphans.contains(t.id) || a.isBlocked(t.id) || a.possible.contains(t.id)) continue;
+      if (t.dueAt != null && t.dueAt!.isAfter(now.add(_sessionsAhead)) || _kids(t.id).isNotEmpty) continue;
+      (bare[_parents(t.id).firstOrNull?.id ?? t.id] ??= []).add(t);
+    }
+    for (final MapEntry(key: pid, value: tasks) in bare.entries) {
+      final one = tasks.length == 1;
+      out.add(PlanFinding(
+        ProcessingReason.noChildren, [for (final t in tasks) t.id],
+        one ? 'no Sessions under it' : '${tasks.length} Tasks of ${_q(data.nodes[pid]!)} have no Sessions',
+        at: _soonest(tasks),
+        suggestion: ProcessingSuggestion(action: 'breakdown', text: 'TUCSON breaks ${one ? 'it' : 'them'} down into Sessions'),
+      ));
+    }
   }
 
-  static const _work = {NodeKind.task, NodeKind.subtask, NodeKind.session};
+  static const _work = {NodeKind.task, NodeKind.session};
 
   int? _minutes(PlanNode n) => n.estMinutes ?? (n.kind == NodeKind.session ? n.duration?.inMinutes : null);
 
@@ -214,6 +239,8 @@ class _Audit {
   ({int minutes, int unknown, int count}) _left(PlanNode n, Set<String> seen) {
     if (!_open(n) || n.isAgentWork || a.possible.contains(n.id) || !seen.add(n.id)) return (minutes: 0, unknown: 0, count: 0);
     final kids = [for (final k in _kids(n.id)) if (k.kind != NodeKind.event) k];
+    // Ironforge's Sessions take none of his time.
+    if (kids.isNotEmpty && kids.every((k) => k.isAgentWork)) return (minutes: 0, unknown: 0, count: 0);
     if (_work.contains(n.kind) && (_minutes(n) != null || kids.isEmpty)) {
       final m = _minutes(n);
       return (minutes: m ?? 0, unknown: m == null ? 1 : 0, count: 1);
@@ -231,7 +258,12 @@ class _Audit {
   static String _h(int minutes) => minutes % 60 == 0 ? '${minutes ~/ 60} h' : '${(minutes / 60).toStringAsFixed(1)} h';
 
   void _sums() {
-    for (final m in _all(const [NodeKind.milestone])) {
+    for (final d in _all(const [NodeKind.deliverable])) {
+      if (d.form == DeliverableForm.deadline && d.dueAt == null && d.startAt == null) {
+        out.add(PlanFinding(ProcessingReason.doesNotAddUp, [d.id], 'a deadline without a date'));
+      }
+    }
+    for (final m in _all(const [NodeKind.milestone, NodeKind.deliverable])) {
       final kids = _kids(m.id);
       if (kids.isEmpty) continue;
       if (kids.every((k) => k.status == NodeStatus.done)) {
@@ -258,7 +290,7 @@ class _Audit {
         suggestion: ProcessingSuggestion(action: 'breakdown',
           text: late.isEmpty && left.minutes <= room ? 'TUCSON estimates its Tasks' : 'TUCSON re-plans it to fit')));
     }
-    for (final t in _all(const [NodeKind.task, NodeKind.subtask])) {
+    for (final t in _all(const [NodeKind.task])) {
       final est = t.estMinutes;
       final sessions = [for (final k in _kids(t.id)) if (k.kind == NodeKind.session && !a.possible.contains(k.id)) k];
       if (est == null || sessions.isEmpty) continue;
@@ -294,7 +326,7 @@ class _Audit {
       if (data.answers.containsKey(key) || data.answers.containsKey('event:${PlanAudit._key(e.title).core}')) continue;
       (groups[key] ??= []).add(e);
     }
-    final targets = _all(const [NodeKind.task, NodeKind.subtask, NodeKind.feature, NodeKind.milestone, NodeKind.project]).toList();
+    final targets = _all(const [NodeKind.task, NodeKind.stratagem, NodeKind.deliverable, NodeKind.milestone, NodeKind.project]).toList();
     for (final MapEntry(:key, value: events) in groups.entries) {
       events.sort((x, y) => x.startAt!.compareTo(y.startAt!));
       final e = events.first, k = PlanAudit._key(e.title);
@@ -303,8 +335,8 @@ class _Audit {
       final (to, alike) = _belongs(e.title, k, targets);
       if (to == null && !verb) continue;
       final (kind, parent) = switch (to?.kind) {
-        NodeKind.task || NodeKind.subtask => (NodeKind.session, to),
-        NodeKind.milestone || NodeKind.feature => (NodeKind.task, to),
+        NodeKind.task => (NodeKind.session, to),
+        NodeKind.stratagem || NodeKind.deliverable || NodeKind.milestone => (NodeKind.task, to),
         NodeKind.project => (NodeKind.task, _best(e.title, _kids(to!.id).where((x) => _open(x) && x.kind == NodeKind.milestone), any: true)),
         _ => (NodeKind.task, null),
       };
@@ -354,11 +386,13 @@ class ProcessingEntry {
   String get id => '${reason.name}-${nodeIds.first}';
 
   /// TUCSON (or the audit) wants to know, rather than he put it here.
-  bool get isQuestion => item == null || item!.by != 'operator' && reason != ProcessingReason.unscheduled;
+  bool get isQuestion => item == null || item!.by != 'operator';
 }
 
-/// The Processing list: what he or TUCSON put on it, then what the audit
-/// finds, without what he answered or snoozed.
+/// The Processing list: breaking the plan down, level by level. What he or
+/// TUCSON put on it, then what the audit finds, without what he answered or
+/// snoozed. It never sets a time: what only needs one is in the
+/// [SchedulingQueue].
 abstract final class PlanProcessing {
   static const _structural = {
     ProcessingReason.noParent, ProcessingReason.noChildren, ProcessingReason.wrongLevel, ProcessingReason.doesNotAddUp, ProcessingReason.looksLikeWork,
@@ -377,6 +411,7 @@ abstract final class PlanProcessing {
     for (final i in data.openProcessing(now)) {
       final about = byNode[i.nodeId] ?? const <PlanFinding>[];
       final same = about.where((f) => f.reason == i.reason).firstOrNull;
+      if (SchedulingQueue.isScheduling(i)) continue;
       if (i.by == 'audit') continue; // the finding speaks for itself, while it holds
       if (_structural.contains(i.reason) && i.by != 'operator' && same == null) continue; // settled since
       if (i.reason == ProcessingReason.duplicate && i.suggestion?.params['otherId'] is String && !data.nodes.containsKey(i.suggestion!.params['otherId'])) continue;

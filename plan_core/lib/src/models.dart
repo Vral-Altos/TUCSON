@@ -4,6 +4,7 @@ import 'contexts.dart';
 import 'processing.dart';
 import 'reminders.dart';
 import 'rollouts.dart';
+import 'threads.dart';
 
 part 'models.freezed.dart';
 
@@ -27,6 +28,10 @@ abstract final class PlanCollections {
 
   /// Contexts ([LetrContext]; the document `settings`: [ContextSettings]).
   static const contexts = 'tucson_contexts';
+
+  /// Small settings of the plan; the document [ThreadSettings.docId]: the
+  /// Standing Order's threads.
+  static const settings = 'tucson_plan_settings';
 
   /// TUCSON's own edits, kept for review and revert ([AgentChange]).
   static const changes = 'tucson_plan_changes';
@@ -66,60 +71,113 @@ int _mul32(int a, int b) {
   return (lo + (hi << 16)) & 0xFFFFFFFF;
 }
 
-/// What a node is. Order is the breakdown order: a goal breaks down into
-/// projects, a project into milestones, and so on.
+/// What a node is, in the order of the breakdown (Vral Altos 2.0: a goal
+/// breaks down into sub-goals, those into strategies, and so on down to the
+/// Sessions of a Task), then what stands beside it.
 enum NodeKind {
-  goal,
-  project,
-  milestone,
-  feature,
-  task,
-  subtask,
-  session,
-  event,
-  decision,
-  note;
+  goal('Goal'),
+  subgoal('Sub-Goal'),
+  strategy('Strategy'),
+  project('Project'),
+  milestone('Milestone'),
+  deliverable('Deliverable'),
+  stratagem('Stratagem'),
+  task('Task'),
+  session('Session'),
+  event('Event'),
+  decision('Decision'),
+  note('Note');
 
-  /// Depth in the goal → subtask breakdown; null for kinds outside it.
-  int? get rank => switch (this) {
-    goal => 0,
-    project => 1,
-    milestone => 2,
-    feature => 3,
-    task => 4,
-    subtask => 5,
-    session => 6,
-    _ => null,
-  };
+  const NodeKind(this.label);
+  final String label;
+
+  /// Depth in the goal → session breakdown; null for kinds outside it.
+  int? get rank => index <= session.index ? index : null;
 
   /// A point in time (one instant on the timescale), not a span.
   bool get isPoint => this == milestone;
 
-  String get label => switch (this) {
-    goal => 'Goal',
-    project => 'Project',
-    milestone => 'Milestone',
-    feature => 'Feature',
-    task => 'Task',
-    subtask => 'Subtask',
-    session => 'Session',
-    event => 'Event',
-    decision => 'Decision',
-    note => 'Note',
-  };
-
-  /// Can hold a Google Calendar event: an Event, or work placed on the
-  /// schedule (one node, whatever its kind).
+  /// May have a time, and a Google Calendar event: Milestones, Deliverables,
+  /// Sessions and Events. Never a Task: it has a due date, and its Sessions
+  /// have the time ([PlanRules]).
   bool get canHoldEvent => switch (this) {
-    event || task || subtask || session => true,
+    milestone || deliverable || session || event => true,
     _ => false,
   };
 
-  /// Work an agent can be given ([PlanNode.isAgentWork]).
-  bool get canBeAgentWork => this == task || this == subtask || this == session;
+  /// Work Ironforge can be given ([PlanNode.isAgentWork]).
+  bool get canBeAgentWork => this == session;
 
-  static NodeKind parse(Object? v) =>
-      NodeKind.values.firstWhere((k) => k.name == v, orElse: () => NodeKind.task);
+  /// A Feature of before 25/12/26 reads as a Deliverable and a Subtask as a
+  /// Task: only backups and the change log still have them.
+  static NodeKind parse(Object? v) => switch (v) {
+    'feature' => deliverable,
+    _ => NodeKind.values.firstWhere((k) => k.name == v, orElse: () => NodeKind.task),
+  };
+}
+
+/// What a Deliverable is: something handed over, a feature of a product, or a
+/// date something must be done by.
+enum DeliverableForm {
+  deliverable('Deliverable'),
+  feature('Feature'),
+  deadline('Deadline');
+
+  const DeliverableForm(this.label);
+  final String label;
+
+  static DeliverableForm? parse(Object? v) => DeliverableForm.values.where((f) => f.name == v).firstOrNull;
+}
+
+/// How a Session ended.
+enum OutcomeResult {
+  done('Done'),
+  partly('Partly'),
+  failed('Failed'),
+  blocked('Blocked');
+
+  const OutcomeResult(this.label);
+  final String label;
+
+  static OutcomeResult? parse(Object? v) => OutcomeResult.values.where((r) => r.name == v).firstOrNull;
+}
+
+/// What came of a Session, written by the operator, or by Ironforge for its
+/// own. TUCSON's agent gets one turn about each ([asked]) and chooses: close,
+/// another Session, or more processing.
+@freezed
+abstract class SessionOutcome with _$SessionOutcome {
+  const SessionOutcome._();
+
+  const factory SessionOutcome({
+    required OutcomeResult result,
+    @Default('') String text,
+
+    /// What it is about or left behind (`soc:…`, `forge:…`, a URL).
+    @Default(<String>[]) List<String> refs,
+
+    /// `operator`, `ironforge` or `tucson`.
+    @Default('operator') String by,
+    DateTime? at,
+
+    /// TUCSON's agent was given its turn about it.
+    @Default(false) bool asked,
+  }) = _SessionOutcome;
+
+  static const maxText = 4000, maxRefs = 50;
+
+  Map<String, Object?> toFields() => {'result': result.name, 'text': text, 'refs': refs, 'by': by, 'at': at, 'asked': asked};
+
+  static SessionOutcome? parse(Object? v) => v is Map && OutcomeResult.parse(v['result']) != null
+      ? SessionOutcome(
+          result: OutcomeResult.parse(v['result'])!,
+          text: _str(v['text']),
+          refs: [for (final r in v['refs'] is List ? v['refs'] as List : const []) if (r is String) r],
+          by: _str(v['by'], 'operator'),
+          at: _time(v['at']),
+          asked: v['asked'] == true,
+        )
+      : null;
 }
 
 enum NodeStatus {
@@ -134,7 +192,7 @@ enum NodeStatus {
       NodeStatus.values.firstWhere((k) => k.name == v, orElse: () => NodeStatus.planned);
 }
 
-/// breakdown: parent → child (a goal into projects, a task into subtasks).
+/// breakdown: parent → child (a goal into sub-goals, a task into Sessions).
 /// dependency: `from` must finish before `to` can start.
 /// branch: `to` is the scenario that follows `from` when [PlanLink.condition]
 /// holds; its [PlanLink.outcome] says whether it did.
@@ -260,21 +318,51 @@ abstract class PlanNode with _$PlanNode {
     /// all of them.
     @Default(<String>[]) List<String> rollouts,
 
-    /// Who does it ([Executors]); null: the operator. See [isAgentWork].
+    /// Who does it ([Executors]; a Session only); null: the operator. See
+    /// [isAgentWork].
     String? executor,
+
+    /// A Deliverable's form (null: [DeliverableForm.deliverable]).
+    DeliverableForm? form,
+
+    /// The SOC block with its text for people: reasoning, specification,
+    /// notes (`soc:<block id>`, see [Refs]).
+    String? soc,
+
+    /// It is software work: Sessions made under it are Ironforge's unless the
+    /// operator says otherwise. The nearest answer above a node counts
+    /// ([PlanEdits.isSoftware]).
+    bool? software,
+
+    /// What came of a Session.
+    SessionOutcome? outcome,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _PlanNode;
 
   bool get isTimed => startAt != null;
 
-  /// Agents do it (a Task, Subtask or Session with an [executor]). It keeps its
-  /// order, dependencies, due date and state, and never has a start, an end or
-  /// a Google event: it takes none of the operator's time.
+  /// An Ironforge Session (IFS): agents do it. It has a planned start and
+  /// length in a lane of its own, no Google event, and takes none of the
+  /// operator's time.
   bool get isAgentWork => executor != null && kind.canBeAgentWork;
 
-  /// May be given a time in the operator's calendar.
-  bool get canSchedule => kind.canHoldEvent && !isAgentWork;
+  /// May be given a time.
+  bool get canSchedule => kind.canHoldEvent;
+
+  /// May have an event in the operator's Google Calendar.
+  bool get canHaveEvent => kind.canHoldEvent && !isAgentWork;
+
+  /// Fills the operator's time while it lasts: an Event, or a Session that is
+  /// his. Milestones and Deliverables mark a date.
+  bool get takesTime => isTimed && (kind == NodeKind.event || kind == NodeKind.session) && !isAgentWork;
+
+  /// "Task", "Feature" (a Deliverable's form), "Ironforge Session".
+  String get label => switch (kind) {
+    NodeKind.deliverable => (form ?? DeliverableForm.deliverable).label,
+    NodeKind.session when isAgentWork => 'Ironforge Session',
+    _ => kind.label,
+  };
 
   /// Has a Google Calendar event ([calendarId]/[eventId]), whatever its kind:
   /// its title and times change there too.
@@ -295,7 +383,9 @@ abstract class PlanNode with _$PlanNode {
   /// 3: Tasks and Sessions hold their own Google event.
   /// 4: nodes belong to Rollouts.
   /// 5: agent work ([executor]).
-  static const model = 5;
+  /// 6: the levels of Vral Altos 2.0; only Milestones, Deliverables, Sessions
+  /// and Events have a time; [form], [soc], [software], [outcome].
+  static const model = 6;
 
   /// Plain fields as stored (timestamps as [DateTime]); `id` is the document id.
   Map<String, Object?> toFields() => {
@@ -305,8 +395,8 @@ abstract class PlanNode with _$PlanNode {
     'notes': notes,
     'status': status.name,
     'priority': priority,
-    'startAt': isAgentWork ? null : startAt,
-    'endAt': isAgentWork ? null : endAt,
+    'startAt': startAt,
+    'endAt': endAt,
     'dueAt': dueAt,
     'source': ?source,
     'calendarId': ?calendarId,
@@ -327,6 +417,10 @@ abstract class PlanNode with _$PlanNode {
     'seriesId': ?seriesId,
     if (rollouts.isNotEmpty) 'rollouts': rollouts,
     'executor': ?executor,
+    if (kind == NodeKind.deliverable) 'form': (form ?? DeliverableForm.deliverable).name,
+    'soc': ?soc,
+    'software': ?software,
+    if (kind == NodeKind.session && outcome != null) 'outcome': outcome!.toFields(),
     'createdAt': createdAt,
     'updatedAt': updatedAt,
   };
@@ -360,6 +454,10 @@ abstract class PlanNode with _$PlanNode {
     seriesId: f['seriesId'] as String?,
     rollouts: [for (final r in (f['rollouts'] is List ? f['rollouts'] as List : const [])) if (r is String) r],
     executor: Executors.all.contains(f['executor']) ? f['executor'] as String : null,
+    form: DeliverableForm.parse(f['form'] ?? (f['kind'] == 'feature' ? 'feature' : null)),
+    soc: f['soc'] as String?,
+    software: f['software'] as bool?,
+    outcome: SessionOutcome.parse(f['outcome']),
     createdAt: _time(f['createdAt']),
     updatedAt: _time(f['updatedAt']),
   );
@@ -381,8 +479,27 @@ abstract final class Recurrence {
 }
 
 abstract final class Areas {
-  static const project = 'project', admin = 'admin', personal = 'personal', recreational = 'recreational';
-  static const all = [project, admin, personal, recreational];
+  static const project = 'project', school = 'school', ns = 'ns', admin = 'admin', home = 'home',
+      personal = 'personal', recreational = 'recreational';
+
+  /// In the order the Standing Order shows them.
+  static const all = [project, school, ns, admin, home, personal, recreational];
+
+  static String label(String area) => switch (area) {
+    ns => 'NS',
+    '' => 'Other',
+    _ => '${area[0].toUpperCase()}${area.substring(1)}',
+  };
+}
+
+/// References between the domains of Vral Altos: `<domain>:<id>[.<field>]`.
+abstract final class Refs {
+  static final _soc = RegExp(r'^soc:([a-z][a-z0-9]{11}|[A-Za-z0-9_-]+/[^\s#]+(#\S.*)?)$');
+
+  /// `soc:<block id>`, or the older `soc:<project>/<path>#<section>`.
+  static bool isSoc(String v) => v.length <= 500 && _soc.hasMatch(v);
+
+  static String node(String id) => 'tucson:$id';
 }
 
 /// What a piece of work needs to get done (LETR: Location, Energy, Time,
@@ -577,6 +694,7 @@ class PlanData {
     Map<String, Rollout>? rollouts,
     Map<String, LetrContext>? contexts,
     this.contextSettings = const ContextSettings(),
+    this.threads = const ThreadSettings(),
   }) : nodes = nodes ?? const {},
        links = links ?? const {},
        canvases = canvases ?? const {},
@@ -605,6 +723,9 @@ class PlanData {
   /// What stretches of time are good for, by id, and what they share.
   final Map<String, LetrContext> contexts;
   final ContextSettings contextSettings;
+
+  /// How the Standing Order's threads are merged, named and ordered.
+  final ThreadSettings threads;
 
   /// The open items, oldest first.
   List<ProcessingItem> openProcessing(DateTime now) =>

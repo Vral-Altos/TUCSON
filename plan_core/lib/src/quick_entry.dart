@@ -15,6 +15,7 @@ class QuickEntry {
   const QuickEntry({
     required this.title,
     this.kind,
+    this.form,
     this.priority,
     this.startAt,
     this.endAt,
@@ -26,6 +27,9 @@ class QuickEntry {
 
   final String title;
   final NodeKind? kind;
+
+  /// A Deliverable typed as `#feature` or `#deadline`.
+  final DeliverableForm? form;
   final int? priority;
   final DateTime? startAt;
   final DateTime? endAt;
@@ -57,6 +61,7 @@ class QuickEntry {
   }) {
     final words = <String>[];
     NodeKind? kind;
+    DeliverableForm? form;
     int? priority;
     DateTime? date;
     ({int start, int? end})? minutes; // minutes after midnight
@@ -68,9 +73,9 @@ class QuickEntry {
     for (final token in input.trim().split(RegExp(r'\s+'))) {
       if (token.isEmpty) continue;
       if (token.length > 1 && token.startsWith('#')) {
-        final k = _kind(token.substring(1).toLowerCase());
+        final (k, f) = _kind(token.substring(1).toLowerCase());
         if (k != null) {
-          kind = k;
+          (kind, form) = (k, f);
           continue;
         }
       }
@@ -142,6 +147,7 @@ class QuickEntry {
     return QuickEntry(
       title: words.join(' '),
       kind: kind,
+      form: form,
       priority: priority,
       startAt: start,
       endAt: end,
@@ -158,10 +164,10 @@ class QuickEntry {
     'proj': NodeKind.project,
     'm': NodeKind.milestone,
     'ms': NodeKind.milestone,
-    'f': NodeKind.feature,
+    'sg': NodeKind.subgoal,
+    'del': NodeKind.deliverable,
+    'st': NodeKind.stratagem,
     't': NodeKind.task,
-    'st': NodeKind.subtask,
-    'sub': NodeKind.subtask,
     's': NodeKind.session,
     'e': NodeKind.event,
     'ev': NodeKind.event,
@@ -170,13 +176,15 @@ class QuickEntry {
     'n': NodeKind.note,
   };
 
-  static NodeKind? _kind(String s) {
+  static (NodeKind?, DeliverableForm?) _kind(String s) {
+    if (s == 'f' || s.length > 1 && 'feature'.startsWith(s)) return (NodeKind.deliverable, DeliverableForm.feature);
+    if (s == 'dl' || s.length > 2 && 'deadline'.startsWith(s)) return (NodeKind.deliverable, DeliverableForm.deadline);
     final alias = _aliases[s];
-    if (alias != null) return alias;
+    if (alias != null) return (alias, null);
     for (final k in NodeKind.values) {
-      if (k.name.startsWith(s)) return k;
+      if (k.name.startsWith(s)) return (k, null);
     }
-    return null;
+    return (null, null);
   }
 
   static const _weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];

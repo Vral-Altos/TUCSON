@@ -31,27 +31,49 @@ List<ProcessingEntry> list(PlanData d, [DateTime? at]) => PlanProcessing.of(d, n
 
 void main() {
   group('cascade', () {
-    test('allows the levels in order, a Feature and a Subtask between, and nothing else', () {
-      for (final (p, c) in const [
-        (NodeKind.goal, NodeKind.project), (NodeKind.project, NodeKind.milestone), (NodeKind.milestone, NodeKind.task), (NodeKind.milestone, NodeKind.feature),
-        (NodeKind.feature, NodeKind.task), (NodeKind.task, NodeKind.subtask), (NodeKind.task, NodeKind.session), (NodeKind.subtask, NodeKind.session),
-      ]) {
-        expect(Cascade.refuse(p, c), isNull, reason: '$p > $c');
+    test('each level hangs from what the contract says, and from nothing else', () {
+      const K = NodeKind.values;
+      const allowed = {
+        NodeKind.goal: <NodeKind>{},
+        NodeKind.subgoal: {NodeKind.goal},
+        NodeKind.strategy: {NodeKind.subgoal, NodeKind.goal},
+        NodeKind.project: {NodeKind.strategy, NodeKind.subgoal, NodeKind.goal},
+        NodeKind.milestone: {NodeKind.project},
+        NodeKind.deliverable: {NodeKind.milestone, NodeKind.project},
+        NodeKind.stratagem: {NodeKind.deliverable, NodeKind.milestone},
+        NodeKind.task: {NodeKind.stratagem, NodeKind.deliverable, NodeKind.milestone},
+        NodeKind.session: {NodeKind.task},
+        NodeKind.event: <NodeKind>{}, NodeKind.decision: <NodeKind>{}, NodeKind.note: <NodeKind>{},
+      };
+      expect(allowed.keys, K);
+      for (final c in K) {
+        for (final p in K) {
+          expect(Cascade.refuse(p, c) == null, allowed[c]!.contains(p), reason: '$p > $c');
+        }
       }
-      expect(Cascade.refuse(NodeKind.project, NodeKind.task), 'A Task goes under a Milestone or a Feature, not under a Project.');
-      expect(Cascade.refuse(NodeKind.goal, NodeKind.session), 'A Session goes under a Task or a Subtask, not under a Goal.');
-      expect(Cascade.refuse(NodeKind.task, NodeKind.event), 'An Event stands alone: it is not part of a breakdown, not under a Task.');
+      expect(Cascade.refuse(NodeKind.project, NodeKind.task), 'A Task goes under a Stratagem, a Deliverable or a Milestone, not under a Project.');
+      expect(Cascade.refuse(NodeKind.goal, NodeKind.session), 'A Session goes under a Task, not under a Goal.');
       expect(Cascade.refuse(NodeKind.event, NodeKind.session), 'An Event stands alone: it is not part of a breakdown.');
+    });
+
+    test('a span outside the usual one is a hint, never a refusal', () {
+      final m = node('m', NodeKind.milestone, due: now.add(const Duration(days: 900)));
+      expect(Cascade.spanHint(m), 'Longer than a Milestone usually takes (4–12 months)');
+      expect(PlanRules.node(m), isNull);
+      expect(Cascade.spanHint(node('m', NodeKind.milestone, due: now.add(const Duration(days: 200)))), isNull);
+      // Made today and due soon says nothing; a span that is given does.
+      expect(Cascade.spanHint(node('d', NodeKind.deliverable, due: now.add(const Duration(days: 3)))), isNull);
+      expect(Cascade.spanHint(node('d', NodeKind.deliverable, at: now, due: now.add(const Duration(days: 3)))), contains('Shorter'));
     });
 
     test('refuses only what a change makes wrong', () {
       final d = plan([node('p', NodeKind.project), node('t', NodeKind.task), node('t2', NodeKind.task), node('m', NodeKind.milestone)], [('p', 't')]);
       final (bad, _) = edits(d).createLink('p', 't2');
-      expect(Cascade.refusal(d, bad), contains('Milestone or a Feature'));
+      expect(Cascade.refusal(d, bad), contains('a Deliverable or a Milestone'));
       final (good, _) = edits(d).createLink('m', 't2');
       expect(Cascade.refusal(d, good), isNull);
       // Already wrong: editing the task (even its kind) is not refused for it.
-      expect(Cascade.refusal(d, edits(d).updateNodes([d.nodes['t']!.copyWith(title: 'x', kind: NodeKind.subtask)])), isNull);
+      expect(Cascade.refusal(d, edits(d).updateNodes([d.nodes['t']!.copyWith(title: 'x', kind: NodeKind.stratagem)])), isNull);
       // A dependency may join anything.
       final (dep, _) = edits(d).createLink('p', 't2', kind: LinkKind.dependency);
       expect(Cascade.refusal(d, dep), isNull);
@@ -69,7 +91,7 @@ void main() {
       final d = whole();
       final x = plan([...d.nodes.values, node('s2', NodeKind.session, title: 'Landing page: write copy'), node('o', NodeKind.task, title: 'Taxes', area: 'admin')],
         [for (final l in d.links.values) (l.from, l.to)]);
-      final f = audit(x).single;
+      final f = audit(x).singleWhere((f) => f.reason == ProcessingReason.noParent);
       expect((f.reason, f.nodeIds.single, f.suggestion!.params['parentId']), (ProcessingReason.noParent, 's2', 't'));
     });
 
@@ -79,10 +101,12 @@ void main() {
         node('m', NodeKind.milestone), node('t', NodeKind.task), node('e', NodeKind.event, title: 'Lunch', at: now),
       ], [('g', 'p'), ('p', 'a'), ('p', 'b'), ('p', 'm'), ('m', 't'), ('t', 'e')]);
       final f = audit(d);
-      expect(f.map((x) => (x.reason, x.nodeIds.length, x.suggestion!.action)), [
+      expect(f.where((x) => x.reason == ProcessingReason.wrongLevel).map((x) => (x.reason, x.nodeIds.length, x.suggestion!.action)), [
         (ProcessingReason.wrongLevel, 1, 'convert'), (ProcessingReason.wrongLevel, 2, 'parent'),
       ]);
-      expect(f.last.suggestion!.params['parentId'], 'm');
+      expect(f.lastWhere((x) => x.reason == ProcessingReason.wrongLevel).suggestion!.params['parentId'], 'm');
+      // Tasks of one parent without Sessions are one finding.
+      expect(f.last.nodeIds, ['a', 'b']);
     });
 
     test('empty projects; milestones that are done, late or too full', () {
@@ -93,7 +117,7 @@ void main() {
         node('late', NodeKind.milestone, due: now.add(const Duration(days: 9))), node('l1', NodeKind.task, est: 60, due: now.add(const Duration(days: 12))),
         node('none', NodeKind.milestone, due: now.add(const Duration(days: 9))), node('n1', NodeKind.task),
       ], [('g', 'p'), ('g', 'p2'), for (final m in ['done', 'full', 'late', 'none']) ('p', m), ('done', 'd1'), ('full', 'f1'), ('late', 'l1'), ('none', 'n1')]);
-      expect({for (final f in audit(d)) f.nodeIds.single: f.detail}, {
+      expect({for (final f in audit(d)) if (f.nodeIds.first.length > 2 || f.nodeIds.first == 'p2') f.nodeIds.single: f.detail}, {
         'done': 'everything under it is done', 'full': '10 h of work left, room for 8 h', 'late': '"l1" is planned after its date',
         'none': 'no estimates under it', 'p2': 'no Milestones under it',
       });
@@ -122,6 +146,8 @@ void main() {
   group('Processing list', () {
     test('what he put there comes first, with the audit\'s suggestion; done and snoozed ones go', () {
       final d = plan([node('g', NodeKind.goal), node('p', NodeKind.project), node('a', NodeKind.task, title: 'A'), node('b', NodeKind.task, title: 'B')], [('g', 'p'), ('p', 'a'), ('p', 'b')]);
+      List<ProcessingEntry> list(PlanData d, [DateTime? at]) =>
+          [for (final e in PlanProcessing.of(d, now: at ?? now)) if (e.reason != ProcessingReason.noChildren) e];
       expect(list(d).single.nodeIds, ['a', 'b']);
       final put = d.after(edits(d).process({'b'}));
       final l = list(put);
@@ -147,7 +173,7 @@ void main() {
       final asked = d.after(edits(d).process({'t'}, reason: ProcessingReason.noParent, by: 'tucson'));
       expect(list(asked).where((e) => e.nodeIds.contains('t')).single.item, isNotNull);
       final done = asked.after(edits(asked).setParent({'t'}, 'm'));
-      expect(list(done).where((e) => e.nodeIds.contains('t')), isEmpty);
+      expect(list(done).where((e) => e.nodeIds.contains('t') && e.reason == ProcessingReason.noParent), isEmpty);
     });
   });
 
@@ -179,43 +205,173 @@ void main() {
     });
   });
 
-  group('agent work', () {
-    PlanData given([bool timed = true]) {
-      final d = plan(
-        [...whole().nodes.values, if (timed) node('x', NodeKind.session, at: now.add(const Duration(days: 1)))],
-        [('g', 'p'), ('p', 'm'), ('m', 't'), ('t', 's'), if (timed) ('t', 'x')],
-      );
-      return d.after(edits(d).assign({'t', 's', if (timed) 'x'}, Executors.ironforge));
+  group('processing apart from scheduling', () {
+    test('processing breaks down level by level and never sets a time; what only needs a time is scheduling\'s', () {
+      final d = plan([
+        node('g', NodeKind.goal), node('p', NodeKind.project), node('m', NodeKind.milestone), node('d', NodeKind.deliverable),
+        node('dl', NodeKind.deliverable, due: now.add(const Duration(days: 5))).copyWith(form: DeliverableForm.deadline),
+        node('d2', NodeKind.deliverable), node('st', NodeKind.stratagem), node('d3', NodeKind.deliverable), node('t', NodeKind.task, est: 60), node('s', NodeKind.session, est: 60),
+        node('far', NodeKind.task, est: 60, due: now.add(const Duration(days: 90))),
+        node('new', NodeKind.goal), node('sg', NodeKind.subgoal), node('sy', NodeKind.strategy),
+      ], [('g', 'p'), ('p', 'm'), ('m', 'd'), ('m', 'dl'), ('m', 'd2'), ('d2', 'st'), ('m', 'd3'), ('d3', 't'), ('t', 's'), ('d3', 'far'), ('new', 'sg'), ('sg', 'sy')]);
+      expect({for (final f in audit(d)) if (f.reason == ProcessingReason.noChildren) f.nodeIds.single: f.detail},
+          {'d': 'no Tasks under it', 'st': 'no Tasks under it', 'sy': 'no Projects under it'});
+      expect(audit(d).every((f) => f.suggestion?.action != 'schedule'), isTrue);
+      expect(SchedulingQueue.of(d, now: now).map((q) => q.node.id), ['s']);
+      final off = d.after(edits(d).process({'s'}, reason: ProcessingReason.unscheduled, detail: 'overlaps'));
+      expect(list(off).where((e) => e.nodeIds.contains('s')), isEmpty);
+      expect(SchedulingQueue.of(off, now: now).single.detail, 'overlaps');
+    });
+
+    test('a simple Task gets one Session, a complex one several smaller ones; never twice', () {
+      expect(SchedulingQueue.split(45), [45]);
+      expect(SchedulingQueue.split(120), [120]);
+      expect(SchedulingQueue.split(300), [100, 100, 100]);
+      expect(SchedulingQueue.split(250), [85, 85, 80]);
+      for (var m = 5; m < 1000; m += 7) {
+        final s = SchedulingQueue.split(m);
+        expect(s.fold(0, (a, b) => a + b), m);
+        expect(s.every((x) => x <= 125), isTrue, reason: '$m: $s');
+      }
+      final d = plan([node('m', NodeKind.milestone), node('t', NodeKind.task, est: 300)], [('m', 't')]);
+      final a = d.after(edits(d).addSessions('t'));
+      final made = [for (final n in a.nodes.values) if (n.kind == NodeKind.session) n];
+      expect(made.map((s) => (s.estMinutes, s.isTimed, s.title)), [(100, false, 't (1/3)'), (100, false, 't (2/3)'), (100, false, 't (3/3)')]);
+      expect(edits(a).addSessions('t').isEmpty, isTrue);
+      expect(PlanRules.refusal(d, edits(d).addSessions('t')), isNull);
+    });
+
+    test('Sessions choose their time in the Standing Order\'s order, each with the earliest date above it', () {
+      final d = plan([
+        node('g', NodeKind.goal), node('lo', NodeKind.project), node('hi', NodeKind.project).copyWith(priority: 3), node('ml', NodeKind.milestone, due: now.add(const Duration(days: 5))),
+        node('mh', NodeKind.milestone), node('tl', NodeKind.task, due: now.add(const Duration(days: 9))), node('th', NodeKind.task), node('sl', NodeKind.session), node('s2', NodeKind.session).copyWith(sequence: 2), node('s1', NodeKind.session).copyWith(sequence: 1),
+      ], [('g', 'lo'), ('g', 'hi'), ('lo', 'ml'), ('hi', 'mh'), ('ml', 'tl'), ('mh', 'th'), ('tl', 'sl'), ('th', 's2'), ('th', 's1')]);
+      final q = SchedulingQueue.sessions(d, now: now);
+      expect(q.map((x) => (x.session.id, x.thread.id)), [('s1', 'project:hi'), ('s2', 'project:hi'), ('sl', 'project:lo')]);
+      expect(q.last.due, now.add(const Duration(days: 5)));
+    });
+  });
+
+  group('what may have a time', () {
+    final h = now.add(const Duration(days: 1));
+    test('only a Milestone, a Deliverable, a Session and an Event', () {
+      for (final k in NodeKind.values) {
+        final ok = const {NodeKind.milestone, NodeKind.deliverable, NodeKind.session, NodeKind.event}.contains(k);
+        expect(PlanRules.node(node('x', k, at: h)) == null, ok, reason: '$k with a time');
+        expect(PlanRules.node(node('x', k).copyWith(source: NodeSources.calendar, eventId: 'e')) == null, ok, reason: '$k with an event');
+        expect(PlanRules.node(node('x', k, due: h)), isNull, reason: '$k with a due date');
+      }
+    });
+
+    test('no edit gives a Task a time: an edit, a move, a new node, a new kind, a merge, a copy, an undo', () {
+      final d = whole();
+      final t = d.nodes['t']!;
+      String? no(Change c) => PlanRules.refusal(d, c);
+      expect(no(edits(d).updateNodes([t.copyWith(startAt: h, endAt: h.add(const Duration(hours: 1)))])), contains('A Task takes no time'));
+      expect(no(edits(d).move(nodes: [t.copyWith(startAt: h)])), contains('A Task takes no time'));
+      expect(no(edits(d).createNode(kind: NodeKind.task, title: 'x', canvasId: 'c', x: 0, y: 0, startAt: h, linkFrom: 'm').$1), contains('A Task takes no time'));
+      expect(no(edits(d).updateNodes([t.copyWith(source: NodeSources.calendar, calendarId: 'c', eventId: 'e')])), contains('A Task takes no time'));
+      // Undo of something from before: a Task with a time, or a kind that is gone.
+      final old = {...t.toFields(), 'startAt': h, 'model': 5};
+      expect(no(Change('Undo', [DocWrite(PlanCollections.nodes, 't', before: t.toFields(), after: old)])), contains('A Task takes no time'));
+      for (final k in ['feature', 'subtask']) {
+        expect(no(Change('Undo', [DocWrite(PlanCollections.nodes, 't', before: t.toFields(), after: {...t.toFields(), 'kind': k})])), contains('is gone'));
+      }
+      // An Event that is work: its time goes to a Session of a new Task.
+      final e = node('e', NodeKind.event, title: 'Pricing', at: h).copyWith(source: NodeSources.calendar, calendarId: 'c', eventId: 'ev');
+      final x = plan([...d.nodes.values, e], [for (final l in d.links.values) (l.from, l.to)]);
+      for (final kind in [NodeKind.task, NodeKind.session]) {
+        final c = edits(x).convert({'e'}, kind, parentId: 'm');
+        expect(PlanRules.refusal(x, c), isNull);
+        final a = x.after(c), s = a.nodes['e']!;
+        expect((s.kind, s.startAt, s.eventId), (NodeKind.session, h, 'ev'));
+        final task = a.nodes[a.links.values.singleWhere((l) => l.to == 'e').from]!;
+        expect((task.kind, task.title, task.isTimed), (NodeKind.task, 'Pricing', false));
+        expect(a.links.values.singleWhere((l) => l.to == task.id).from, 'm');
+      }
+      expect(() => edits(x).convert({'e'}, NodeKind.goal), throwsA(isA<CascadeError>()));
+      // The same thing as an open Task is not merged into it.
+      final same = plan([...d.nodes.values, e.copyWith(title: 'Landing page copy')], [for (final l in d.links.values) (l.from, l.to)]);
+      expect(Reconciler.matches(same), isEmpty);
+      expect(audit(same).single.suggestion!.params, {'kind': 'session', 'parentId': 't'});
+    });
+  });
+
+  group('Ironforge Sessions', () {
+    final at = now.add(const Duration(days: 1));
+    PlanData given() {
+      final d = plan([...whole().nodes.values, node('x', NodeKind.session, at: at).copyWith(source: NodeSources.calendar, calendarId: 'c', eventId: 'ev')],
+        [('g', 'p'), ('p', 'm'), ('m', 't'), ('t', 's'), ('t', 'x')]);
+      return d.after(edits(d).assign({'t', 's', 'x'}, Executors.ironforge));
     }
 
-    test('leaves the schedule, and keeps its order and due date', () {
+    test('only Sessions; a planned start stays, the Google event goes; it takes none of his time', () {
       final d = given();
-      expect(d.nodes['x']!.isAgentWork, isTrue);
-      expect(d.nodes['x']!.startAt, isNull);
-      expect(d.nodes['x']!.canSchedule, isFalse);
-      expect(Uso.of(d, now: now).projects.single.tasks.map((i) => i.node.id), containsAll(['t', 's', 'x']));
-      // However a time gets on it, it is not stored; and it survives storage.
-      final f = d.nodes['s']!.copyWith(startAt: now).toFields();
-      expect(f['startAt'], isNull);
-      expect(PlanNode.fromFields('s', f).isAgentWork, isTrue);
+      expect((d.nodes['t']!.executor, d.nodes['s']!.isAgentWork, d.nodes['x']!.isAgentWork), (null, true, true));
+      expect((d.nodes['x']!.startAt, d.nodes['x']!.eventId, d.nodes['x']!.takesTime), (at, null, false));
+      expect(PlanNode.fromFields('x', d.nodes['x']!.toFields()).startAt, at);
+      expect(PlanRules.node(d.nodes['x']!), isNull);
+      expect(PlanRules.node(d.nodes['x']!.copyWith(source: NodeSources.calendar, eventId: 'e')), contains('no event'));
+      expect(PlanRules.node(d.nodes['t']!.copyWith(executor: Executors.ironforge)), contains('Only a Session'));
     });
 
-    test('is never asked about, counted or reminded of', () {
-      final d = given(false);
-      // Without a parent, and with more hours than its milestone has room for.
-      final loose = PlanData(nodes: {...d.nodes, 'o': node('o', NodeKind.task, est: 9000).copyWith(executor: Executors.ironforge)}, links: d.links);
+    test('back to him it needs a time of his own', () {
+      final d = given(), a = d.after(edits(d).assign({'x'}, null));
+      expect((a.nodes['x']!.isAgentWork, a.nodes['x']!.startAt), (false, null));
+      expect(SchedulingQueue.of(a, now: now).map((q) => q.node.id), containsAll(['x']));
+    });
+
+    test('is not counted against his hours, nor reminded of', () {
+      final d = given();
+      expect(audit(d), isEmpty);
+      final loose = d.after(edits(d).updateNodes([d.nodes['s']!.copyWith(estMinutes: 90000)]));
       expect(audit(loose), isEmpty);
-      const s = ReminderSettings();
-      expect(s.fires(d.nodes['s']!.copyWith(dueAt: now.add(const Duration(days: 2)), reminders: [const Reminder(minutes: 15)])), isEmpty);
-      final asked = ProcessingItem(nodeId: 's', reason: ProcessingReason.added, createdAt: now);
-      expect(asked.isOpen(d.nodes['s'], now), isFalse);
+      expect(const ReminderSettings().fires(d.nodes['x']!.copyWith(reminders: [const Reminder(minutes: 15)])), isEmpty);
     });
 
-    test('what is made under it is agent work too; it can be his again', () {
-      final d = given(false);
-      final (c, id) = edits(d).createNode(kind: NodeKind.session, title: 'more', canvasId: 'c', x: 0, y: 0, linkFrom: 't', place: false);
-      expect(d.after(c).nodes[id]!.isAgentWork, isTrue);
-      expect(d.after(edits(d).assign({'t'}, null)).nodes['t']!.isAgentWork, isFalse);
+    test('is the default under software work, by the nearest answer above; he can say otherwise', () {
+      final w = whole();
+      final d = w.after(edits(w).updateNodes([w.nodes['p']!.copyWith(software: true)]));
+      PlanNode made(PlanData d, {DateTime? start}) {
+        final (c, id) = edits(d).createNode(kind: NodeKind.session, title: 'more', canvasId: 'c', x: 0, y: 0, linkFrom: 't', place: false, startAt: start);
+        return d.after(c).nodes[id]!;
+      }
+
+      expect(made(w).isAgentWork, isFalse);
+      expect(made(d).isAgentWork, isTrue);
+      expect(made(d, start: at).isAgentWork, isFalse, reason: 'he drew it in his own time');
+      final not = d.after(edits(d).updateNodes([d.nodes['t']!.copyWith(software: false)]));
+      expect(made(not).isAgentWork, isFalse);
+    });
+  });
+
+  group('outcome', () {
+    test('round-trips; done closes the Session; each new one is a new turn for TUCSON', () {
+      final d = whole();
+      final a = d.after(edits(d).setOutcome('s', const SessionOutcome(result: OutcomeResult.done, text: 'Shipped', refs: ['forge:x.y'], asked: true)));
+      final s = a.nodes['s']!;
+      expect((s.status, s.outcome!.asked, s.outcome!.at, s.outcome!.refs.single), (NodeStatus.done, false, now, 'forge:x.y'));
+      expect(PlanNode.fromFields('s', s.toFields()), s);
+      final b = d.after(edits(d).setOutcome('s', const SessionOutcome(result: OutcomeResult.blocked, by: 'ironforge')));
+      expect((b.nodes['s']!.status, b.nodes['s']!.outcome!.by), (NodeStatus.planned, 'ironforge'));
+      expect(edits(d).setOutcome('t', const SessionOutcome(result: OutcomeResult.done)).isEmpty, isTrue, reason: 'a Task has none');
+      expect(PlanRules.node(d.nodes['t']!.copyWith(outcome: const SessionOutcome(result: OutcomeResult.done))), contains('Only a Session'));
+      expect(SessionOutcome.parse({'result': 'maybe'}), isNull);
+    });
+  });
+
+  group('references', () {
+    test('soc: a block, or the older path; nothing else', () {
+      for (final ok in ['soc:k3fabc012xyz', 'soc:vral-altos/specs/x.md', 'soc:vral-altos/specs/x.md#Planning levels']) {
+        expect(Refs.isSoc(ok), isTrue, reason: ok);
+      }
+      for (final bad in ['k3fabc012xyz', 'soc:', 'soc:short', 'soc:3abcabcabcab', 'tucson:k3fabc012xyz', 'https://x.y']) {
+        expect(Refs.isSoc(bad), isFalse, reason: bad);
+      }
+      expect(PlanRules.node(node('p', NodeKind.project).copyWith(soc: 'x')), contains('soc'));
+      final d = node('d', NodeKind.deliverable).copyWith(form: DeliverableForm.feature, soc: 'soc:k3fabc012xyz', software: true);
+      expect(PlanNode.fromFields('d', d.toFields()), d);
+      expect((d.label, PlanNode.fromFields('o', const {'kind': 'feature'}).form), ('Feature', DeliverableForm.feature));
     });
   });
 }

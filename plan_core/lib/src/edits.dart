@@ -7,6 +7,8 @@ import 'models.dart';
 import 'processing.dart';
 import 'reconcile.dart';
 import 'rollouts.dart';
+import 'scheduling.dart';
+import 'threads.dart';
 
 /// Builds [Change]s against the plan as it is now ([data]). Pure: nothing is
 /// written until the change is applied (by the app, or by TUCSON's server).
@@ -62,6 +64,7 @@ class PlanEdits {
     required double x,
     required double y,
     int priority = 0,
+    DeliverableForm? form,
     DateTime? startAt,
     DateTime? endAt,
     DateTime? dueAt,
@@ -100,9 +103,10 @@ class PlanEdits {
       eventId: eventId,
       color: eventId == null ? null : color,
       rollouts: rollouts,
-      // What agent work breaks down into is agent work too, unless it gets a time.
-      executor: startAt == null && kind.canBeAgentWork && const {null, LinkKind.breakdown}.contains(linkKind)
-          ? data.nodes[linkFrom]?.executor
+      form: kind == NodeKind.deliverable ? form : null,
+      // Software work is Ironforge's, unless he gives it a time himself.
+      executor: startAt == null && kind == NodeKind.session && linkFrom != null && const {null, LinkKind.breakdown}.contains(linkKind)
+          ? executorUnder(linkFrom)
           : null,
     );
     final writes = [
@@ -123,6 +127,26 @@ class PlanEdits {
     }
     return (Change('Add ${kind.label.toLowerCase()}', writes), node.id);
   }
+
+  /// Whether [id] is software work: what it says itself, else the nearest
+  /// node above it that says.
+  bool isSoftware(String id) {
+    final up = <String, List<String>>{};
+    for (final l in data.links.values) {
+      if (l.kind == LinkKind.breakdown) (up[l.to] ??= []).add(l.from);
+    }
+    final seen = {id};
+    var level = [id];
+    while (level.isNotEmpty) {
+      final said = [for (final x in level) ?data.nodes[x]?.software];
+      if (said.isNotEmpty) return said.contains(true);
+      level = [for (final x in level) for (final p in up[x] ?? const <String>[]) if (seen.add(p)) p];
+    }
+    return false;
+  }
+
+  /// Who does a new Session under [taskId] unless he says otherwise.
+  String? executorUnder(String taskId) => isSoftware(taskId) ? Executors.ironforge : null;
 
   Change updateNodes(Iterable<PlanNode> nodes, {String label = 'Edit'}) => Change(label, [
     for (final n in nodes)
@@ -148,10 +172,7 @@ class PlanEdits {
     final now = _clock();
     return Change(timed.length == 1 ? 'Unschedule' : 'Unschedule ${timed.length}', [
       for (final n in timed)
-        _node(n, n.copyWith(
-          startAt: null, endAt: null, source: null, eventId: null, link: null, color: null, scheduledEventId: null,
-          googleReminders: null, googleDefault: false, seriesId: null,
-        )),
+        _node(n, _untimed(n)),
       // Off every timescale; its place on a Flow canvas stays.
       for (final n in timed)
         for (final p in data.placements.values)
@@ -163,29 +184,40 @@ class PlanEdits {
     ]);
   }
 
-  /// Gives the work in [ids] to [executor] (null: the operator again). Given
-  /// away it leaves the schedule and the Processing list; its Google events go
-  /// too, so the caller deletes those in the same change ([scheduledEvents]).
+  /// Gives the Sessions in [ids] to [executor] (null: the operator again).
+  /// Ironforge's keep their planned start and length, in a lane of their own;
+  /// their Google events go, so the caller deletes those in the same change
+  /// ([scheduledEvents]). One that comes back to him needs a time of his.
   Change assign(Set<String> ids, String? executor) {
-    final now = _clock();
     final nodes = [for (final id in ids) if (data.nodes[id] case final n? when n.kind.canBeAgentWork && n.executor != executor) n];
-    return Change(executor == null ? 'Back to me' : 'Agent work', [
-      for (final n in nodes)
-        _node(n, executor == null
-            ? n.copyWith(executor: null)
-            : n.copyWith(
-                executor: executor,
-                startAt: null, endAt: null, source: null, eventId: null, link: null, color: null, scheduledEventId: null,
-                googleReminders: null, googleDefault: false, seriesId: null,
-              )),
-      if (executor != null)
-        for (final n in nodes) ...[
-          for (final p in data.placements.values)
-            if (p.nodeId == n.id && data.canvases[p.canvasId]?.kind == CanvasKind.timescale) _placement(p, null),
-          if (data.processing[n.id] case final i? when i.doneAt == null) _processing(i, i.copyWith(doneAt: now, updatedAt: now)),
-        ],
-    ]);
+    if (executor == null) {
+      return Change.join('Back to me', [
+        updateNodes([for (final n in nodes) _untimed(n).copyWith(executor: null)]),
+        Change('', [
+          for (final n in nodes)
+            if (n.isTimed) _processing(data.processing[n.id], ProcessingItem(nodeId: n.id, reason: ProcessingReason.unscheduled, createdAt: _clock())),
+        ]),
+      ]);
+    }
+    return updateNodes([for (final n in nodes) _noEvent(n).copyWith(executor: executor)], label: 'To Ironforge');
   }
+
+  /// [n] without its Google event.
+  static PlanNode _noEvent(PlanNode n) => n.copyWith(
+    source: null, eventId: null, link: null, color: null, scheduledEventId: null, googleReminders: null, googleDefault: false, seriesId: null,
+  );
+
+  static PlanNode _untimed(PlanNode n) => _noEvent(n).copyWith(startAt: null, endAt: null);
+
+  /// What came of the Session [id] (null: nothing said). Done closes it; the
+  /// rest is TUCSON's to weigh ([SessionOutcome.asked]).
+  Change setOutcome(String id, SessionOutcome? outcome) => updateNodes([
+    if (data.nodes[id] case final n? when n.kind == NodeKind.session)
+      n.copyWith(
+        outcome: outcome?.copyWith(at: _clock(), asked: false),
+        status: outcome?.result == OutcomeResult.done ? NodeStatus.done : n.status,
+      ),
+  ], label: 'Outcome');
 
   /// The nodes whose Google events [unschedule] of [ids] takes away.
   List<PlanNode> scheduledEvents(Set<String> ids) => {
@@ -299,16 +331,38 @@ class PlanEdits {
     return out;
   }
 
-  /// Makes [ids] a [kind] (an Event a Task or Session, keeping its time and
-  /// Google event), under [parentId] when given. Breakdown links the new kind
-  /// may not have go.
+  /// Makes [ids] a [kind], under [parentId] when given. Breakdown links the
+  /// new kind may not have go. A Task takes no time: what has one becomes a
+  /// Session (it keeps the time and the Google event) of a new Task there, and
+  /// so does a Session put under something above a Task. [CascadeError] when
+  /// a time would be lost.
   Change convert(Set<String> ids, NodeKind kind, {String? parentId}) {
     final label = 'Make it a ${kind.label}';
     final nodes = [for (final id in ids) if (data.nodes[id] case final n? when id != parentId) n];
+    final timed = nodes.any((n) => n.isTimed || n.isFromCalendar);
+    if (timed && !kind.canHoldEvent && kind != NodeKind.task) {
+      throw CascadeError('It has a time, and a ${kind.label} has none: take it off the schedule first.');
+    }
+    final parent = data.nodes[parentId];
+    if (nodes.isNotEmpty && (timed && kind == NodeKind.task || kind == NodeKind.session && parent != null && parent.kind != NodeKind.task)) {
+      final first = nodes.first;
+      final task = PlanNode(
+        id: newId(PlanCollections.nodes), kind: NodeKind.task, title: first.title, priority: first.priority, area: first.area, createdAt: _clock(),
+        dueAt: first.dueAt,
+      );
+      final made = Change(label, [
+        _node(null, task),
+        if (parent != null) _newLink(parent.id, task.id, LinkKind.breakdown),
+        for (final p in data.placements.values)
+          if (parent != null && p.nodeId == parent.id && data.canvases[p.canvasId]?.kind == CanvasKind.flow)
+            if (autoPosition(data, p.canvasId, parentId: parent.id) case final at) _placement(null, Placement(canvasId: p.canvasId, nodeId: task.id, x: at.x, y: at.y)),
+      ]);
+      return Change.join(label, [made, PlanEdits(data.after(made), newId, clock: _clock).convert(ids, NodeKind.session, parentId: task.id)]);
+    }
     return Change.join(label, [
       Change(label, [
         for (final n in nodes)
-          if (n.kind != kind) _node(n, n.copyWith(kind: kind, endAt: kind.isPoint ? null : n.endAt)),
+          if (n.kind != kind) _node(n, _as(n, kind)),
         for (final n in nodes)
           for (final l in data.links.values)
             if (l.kind == LinkKind.breakdown && (l.from == n.id || l.to == n.id))
@@ -319,6 +373,15 @@ class PlanEdits {
       _settled(ids, 'Made a ${kind.label}'),
     ]);
   }
+
+  /// [n] as a [kind], without what only its old kind has.
+  static PlanNode _as(PlanNode n, NodeKind kind) => n.copyWith(
+    kind: kind,
+    endAt: kind.isPoint && !n.isFromCalendar ? null : n.endAt,
+    executor: kind == NodeKind.session ? n.executor : null,
+    outcome: kind == NodeKind.session ? n.outcome : null,
+    form: kind == NodeKind.deliverable ? n.form : null,
+  );
 
   bool _fits(PlanLink l, Set<String> ids, NodeKind kind) {
     final from = ids.contains(l.from) ? kind : data.nodes[l.from]?.kind, to = ids.contains(l.to) ? kind : data.nodes[l.to]?.kind;
@@ -348,9 +411,6 @@ class PlanEdits {
 
   /// Off the Processing list until [until].
   Change snooze(ProcessingEntry entry, DateTime until) => _mark(entry, 'Snooze', (i) => i.copyWith(snoozedUntil: until));
-
-  /// TUCSON asked about [entry] now.
-  Change asked(ProcessingEntry entry) => _mark(entry, 'Asked', (i) => i.copyWith(askedAt: _clock()));
 
   Change _mark(ProcessingEntry entry, String label, ProcessingItem Function(ProcessingItem) f) => Change(label, [
     for (final id in entry.nodeIds)
@@ -396,6 +456,33 @@ class PlanEdits {
     DocWrite(PlanCollections.contexts, ContextSettings.docId, before: data.contextSettings.toFields(), after: s.toFields()),
   ]);
 
+  Change saveThreads(ThreadSettings t) => Change('Threads', [
+    if (t != data.threads) DocWrite(PlanCollections.settings, ThreadSettings.docId, before: data.threads.toFields(), after: t.toFields()),
+  ]);
+
+  // ── Breaking work down ──
+
+  /// Sessions for [taskId], without a time: one of its estimate, or several
+  /// smaller ones ([SchedulingQueue.split]). None when it has Sessions.
+  Change addSessions(String taskId, {int? minutes}) {
+    final t = data.nodes[taskId];
+    if (t == null || t.kind != NodeKind.task) return const Change('Sessions', []);
+    if (data.liveLinks.any((l) => l.from == taskId && l.kind == LinkKind.breakdown && data.nodes[l.to]!.kind == NodeKind.session)) {
+      return const Change('Sessions', []);
+    }
+    final parts = SchedulingQueue.split(minutes ?? t.estMinutes ?? 60), now = _clock();
+    return Change(parts.length == 1 ? 'Add session' : 'Add ${parts.length} sessions', [
+      for (final (i, m) in parts.indexed) ...() {
+        final s = PlanNode(
+          id: newId(PlanCollections.nodes), kind: NodeKind.session, title: parts.length == 1 ? t.title : '${t.title} (${i + 1}/${parts.length})',
+          estMinutes: m, sequence: i + 1.0, context: t.context, area: t.area, objectives: parts.length == 1 ? t.objectives : null,
+          executor: executorUnder(taskId), createdAt: now,
+        );
+        return [_node(null, s), _newLink(taskId, s.id, LinkKind.breakdown)];
+      }(),
+    ]);
+  }
+
   // ── Rollouts ──
 
   DocWrite _rollout(Rollout? before, Rollout? after) => DocWrite(
@@ -407,7 +494,7 @@ class PlanEdits {
 
   /// A new Rollout after the others. With [alternativeTo], it and that one
   /// exclude each other; [copy] also gives it copies of what is in that one.
-  (Change, String) createRollout(String name, {List<String> conditions = const [], String? alternativeTo, bool copy = false, String? branchId, String notes = '', String by = 'operator'}) {
+  (Change, String) createRollout(String name, {List<String> conditions = const [], String? alternativeTo, bool copy = false, String? branchId, String notes = '', String? contingency, String by = 'operator'}) {
     final now = _clock();
     final id = newId(PlanCollections.rollouts);
     final other = data.rollouts[alternativeTo];
@@ -418,17 +505,15 @@ class PlanEdits {
     return (Change('New Rollout', [
       if (other != null && other.set == null) _rollout(other, other.copyWith(set: set)),
       _rollout(null, Rollout(id: id, name: name, conditions: conditions, order: last + 1, set: set, branchId: branchId,
-          omits: copy ? other?.omits ?? const [] : const [], notes: notes, by: by, createdAt: now)),
+          omits: copy ? other?.omits ?? const [] : const [], notes: notes, contingency: contingency, by: by, createdAt: now)),
       for (final n in own) _node(null, _copyInto(n, map[n.id]!, id)),
       ..._copyLinks(map),
     ]), id);
   }
 
   /// A plan-only copy of [n], in [rolloutId] alone.
-  PlanNode _copyInto(PlanNode n, String id, String rolloutId) => n.copyWith(
-    id: id, rollouts: [rolloutId], source: null, eventId: null, link: null, color: null, scheduledEventId: null,
-    googleReminders: null, googleDefault: false, seriesId: null, createdAt: _clock(),
-  );
+  PlanNode _copyInto(PlanNode n, String id, String rolloutId) =>
+      _noEvent(n).copyWith(id: id, rollouts: [rolloutId], outcome: null, createdAt: _clock());
 
   /// Links for copies (original → copy): among them, and to what the
   /// originals hang from.
@@ -502,7 +587,7 @@ class PlanEdits {
   /// (the caller deletes those); the calendar is remembered.
   Change releaseEvents(Iterable<PlanNode> nodes) => updateNodes([
     for (final n in nodes)
-      n.copyWith(source: null, eventId: null, link: null, color: null, googleReminders: null, googleDefault: false, seriesId: null),
+      _noEvent(n),
   ], label: 'Out of Google Calendar');
 
   /// Puts [ids] on the Processing list (again).
@@ -541,7 +626,7 @@ class PlanEdits {
     return _delete(ids);
   }
 
-  /// The USO order: [ids] get sequence 1, 2, 3… (only those that change
+  /// The Standing Order: [ids] get sequence 1, 2, 3… (only those that change
   /// are written).
   Change reorder(List<String> ids, {String label = 'Reorder'}) => updateNodes([
     for (var i = 0; i < ids.length; i++)
@@ -553,7 +638,8 @@ class PlanEdits {
     var top = data.nodes.values.fold<double>(0, (m, n) => n.pin != null && n.pin! > m ? n.pin! : m);
     return updateNodes([
       for (final id in ids)
-        if (data.nodes[id] case final n? when n.pin == null) n.copyWith(pin: ++top),
+        // The Standing Order shows no Sessions, its Pinboard neither.
+        if (data.nodes[id] case final n? when n.pin == null && n.kind != NodeKind.session) n.copyWith(pin: ++top),
     ], label: 'Pin');
   }
 
@@ -630,10 +716,8 @@ class PlanEdits {
       final n = data.nodes[id];
       if (n == null) continue;
       // A copy of a calendar event is the operator's own event, not the calendar's.
-      final copy = n.copyWith(
-        id: newId(PlanCollections.nodes), createdAt: now, status: NodeStatus.planned,
-        source: null, calendarId: null, eventId: null, link: null, color: null, scheduledEventId: null,
-        googleReminders: null, googleDefault: false, seriesId: null,
+      final copy = _noEvent(n).copyWith(
+        id: newId(PlanCollections.nodes), createdAt: now, status: NodeStatus.planned, outcome: null, calendarId: null,
       );
       map[id] = copy.id;
       writes.add(_node(null, copy));

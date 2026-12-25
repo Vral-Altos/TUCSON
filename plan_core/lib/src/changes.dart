@@ -2,6 +2,7 @@ import 'contexts.dart';
 import 'models.dart';
 import 'processing.dart';
 import 'rollouts.dart';
+import 'threads.dart';
 
 /// One document's state before and after an edit (null = absent). Fields are
 /// plain Dart values (timestamps as [DateTime]).
@@ -163,7 +164,8 @@ const double minCardWidth = 140, maxCardWidth = 720, minCardHeight = 44, maxCard
 ({double width, double height}) cardFootprint(NodeKind k) => switch (k) {
   NodeKind.goal => (width: 288, height: 64),
   NodeKind.project => (width: 264, height: 62),
-  NodeKind.subtask => (width: 208, height: 50),
+  NodeKind.subgoal || NodeKind.strategy => (width: 276, height: 62),
+  NodeKind.session => (width: 208, height: 50),
   NodeKind.note => (width: 240, height: 54),
   _ => (width: 228, height: 54),
 };
@@ -173,6 +175,7 @@ extension AppliedChange on PlanData {
   PlanData after(Change change) {
     final n = {...nodes}, l = {...links}, c = {...canvases}, p = {...placements}, i = {...processing}, a = {...answers}, r = {...rollouts}, x = {...contexts};
     var settings = contextSettings;
+    var threads = this.threads;
     void put<T>(Map<String, T> into, DocWrite w, T Function(Map<String, Object?> f) parse, [String Function(T)? key]) {
       if (w.after == null) {
         into.removeWhere((k, v) => (key?.call(v) ?? k) == w.id);
@@ -200,10 +203,12 @@ extension AppliedChange on PlanData {
           put(r, w, (f) => Rollout.fromFields(w.id, f));
         case PlanCollections.contexts when w.id == ContextSettings.docId:
           settings = ContextSettings.fromFields(w.after ?? const {});
+        case PlanCollections.settings when w.id == ThreadSettings.docId:
+          threads = ThreadSettings.fromFields(w.after ?? const {});
         case PlanCollections.contexts:
           put(x, w, (f) => LetrContext.fromFields(w.id, f));
       }
     }
-    return PlanData(nodes: n, links: l, canvases: c, placements: p, processing: i, answers: a, rollouts: r, contexts: x, contextSettings: settings);
+    return PlanData(nodes: n, links: l, canvases: c, placements: p, processing: i, answers: a, rollouts: r, contexts: x, contextSettings: settings, threads: threads);
   }
 }

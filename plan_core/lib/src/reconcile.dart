@@ -4,7 +4,7 @@ import 'processing.dart';
 
 /// How sure a [DuplicateMatch] is.
 enum MatchConfidence {
-  /// Tied by an id: the Event a Task or Session was scheduled with.
+  /// Tied by an id: the Event a Session was scheduled with.
   explicit,
 
   /// The same thing at the same time under (nearly) the same name.
@@ -66,13 +66,15 @@ class TitleKey {
       words.isEmpty || o.words.isEmpty ? 0 : 2 * words.intersection(o.words).length / (words.length + o.words.length);
 }
 
-/// Finds the same thing twice in the plan: an Event that is a Task's or
-/// Session's own calendar event, or two Events for one. Pure; the merge is
+/// Finds the same thing twice in the plan: an Event that is a Session's own
+/// calendar event, or two Events for one. Pure; the merge is
 /// [PlanEdits.merge]. Never matched: instances of a repeating event, two
 /// numbered parts ("(1)" and "(2)"), and pairs he said are different
 /// ([PlanAnswer.different]).
 abstract final class Reconciler {
-  static const _work = {NodeKind.task, NodeKind.subtask, NodeKind.session};
+  /// What takes over an Event's time. A Task has none: an Event for one
+  /// becomes a Session of it ([PlanAudit]).
+  static const _work = {NodeKind.session};
 
   /// Matches among nodes that end after [from] (null: all), surest first,
   /// each Event in at most one and each kept node taking at most one.
@@ -97,10 +99,10 @@ abstract final class Reconciler {
       out.add(m);
     }
 
-    // 1. By id: the Event node beside a scheduled Task or Session (how it
+    // 1. By id: the Event node beside a scheduled Session (how it
     // was kept before one object was one node).
     for (final n in data.nodes.values) {
-      if (n.scheduledEventId == null || n.isFromCalendar || !live(n)) continue;
+      if (n.scheduledEventId == null || !_work.contains(n.kind) || n.isAgentWork || n.isFromCalendar || !live(n)) continue;
       final e = byEventId[n.scheduledEventId] ?? data.nodes[n.scheduledEventId];
       if (e != null && e.kind == NodeKind.event && e.id != n.id) {
         add(DuplicateMatch(n.id, e.id, MatchConfidence.explicit, 'the event this ${n.kind.label} was scheduled with'));
@@ -112,7 +114,7 @@ abstract final class Reconciler {
       (linked[l.to] ??= {}).add(l.from);
       if (l.id != 'gcal_link_${l.to}') continue;
       final n = data.nodes[l.from]!, e = data.nodes[l.to]!;
-      if (e.kind != NodeKind.event || !live(e) || e.seriesId != null || !n.kind.canHoldEvent || n.isFromCalendar || !live(n)) continue;
+      if (e.kind != NodeKind.event || !live(e) || e.seriesId != null || !(_work.contains(n.kind) || n.kind == NodeKind.event) || n.isAgentWork || n.isFromCalendar || !live(n)) continue;
       if (_work.contains(n.kind) && n.isTimed) continue; // its own time: compared below
       if (key(n).similarity(key(e)) >= 0.5 && key(n).part == key(e).part) {
         add(DuplicateMatch(n.id, e.id, MatchConfidence.explicit, 'the event made for this ${n.kind.label}'));
@@ -126,7 +128,7 @@ abstract final class Reconciler {
     final timed = [
       ...events.where(recent),
       for (final n in data.nodes.values)
-        if (_work.contains(n.kind) && n.isTimed && n.endAt != null && live(n) && recent(n)) n,
+        if (_work.contains(n.kind) && n.takesTime && n.endAt != null && live(n) && recent(n)) n,
     ]..sort((a, b) => a.startAt!.compareTo(b.startAt!));
     final sure = <DuplicateMatch>[], maybe = <DuplicateMatch>[];
     for (var i = 0; i < timed.length; i++) {
@@ -161,14 +163,14 @@ abstract final class Reconciler {
     }
     sure.forEach(add);
 
-    // 3. An open Task or Session without a time, and one Event of that name.
+    // 3. An open Session without a time, and one Event of that name.
     final names = <String, int>{};
     for (final e in events) {
       names.update(key(e).core, (n) => n + 1, ifAbsent: () => 1);
     }
     final hasChildren = {for (final l in data.liveLinks) if (l.kind == LinkKind.breakdown) l.from};
     for (final n in data.nodes.values) {
-      if (!_work.contains(n.kind) || !live(n) || n.isTimed || n.status.isClosed || hasChildren.contains(n.id)) continue;
+      if (!_work.contains(n.kind) || n.isAgentWork || !live(n) || n.isTimed || n.status.isClosed || hasChildren.contains(n.id)) continue;
       PlanNode? best;
       var score = 0.0;
       for (final e in events) {
@@ -185,18 +187,6 @@ abstract final class Reconciler {
     maybe.forEach(add);
     return out;
   }
-
-  /// Tasks with a time of their own that only repeats their Session's: the
-  /// Session holds it, so the Task is on the schedule twice.
-  static List<PlanNode> doubled(PlanData data) => [
-    for (final t in data.nodes.values)
-      if ((t.kind == NodeKind.task || t.kind == NodeKind.subtask) && t.isTimed && t.endAt != null && !t.isFromCalendar && !t.status.isClosed)
-        if (data.liveLinks.any((l) {
-          final s = l.from == t.id && l.kind == LinkKind.breakdown ? data.nodes[l.to] : null;
-          return s != null && s.kind == NodeKind.session && s.isTimed && s.endAt != null && s.status != NodeStatus.dropped &&
-              _overlap(t, s) >= 0.6 && TitleKey.of(t.title).similarity(TitleKey.of(s.title)) >= 0.75;
-        })) t,
-  ];
 
   /// Shared time over covered time (1: the same span).
   static double _overlap(PlanNode a, PlanNode b) {

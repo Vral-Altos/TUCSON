@@ -35,23 +35,23 @@ void main() {
   });
 
   group('matches', () {
-    test('a Session and the Event it was scheduled with, by id; a Task and the event made for it', () {
+    test('a Session and the Event it was scheduled with, by id; one and the event made for it', () {
       final d = plan([
         node('s', NodeKind.session, 'Deep work').copyWith(scheduledEventId: 'g_e'),
         node('e', NodeKind.event, 'Deep work', s: at(9), e: at(10), cal: 'c'),
-        node('t', NodeKind.task, 'Plan the trip'),
+        node('t', NodeKind.session, 'Plan the trip'),
         node('r', NodeKind.event, 'Reminder: plan trip', s: at(12), e: at(13), cal: 'c'),
       ], links: [down('gcal_link_e', 's', 'e'), down('gcal_link_r', 't', 'r')]);
       expect(found(d), [('s', 'e', MatchConfidence.explicit), ('t', 'r', MatchConfidence.explicit)]);
     });
 
-    test('the same name at the same time is sure; a Task and an Event nearly so; a looser fit is a question', () {
+    test('the same name at the same time is sure; a Session and an Event nearly so; a looser fit is a question', () {
       expect(found(plan([
         node('gcal_a', NodeKind.event, 'Standup', s: at(9), e: at(10), cal: 'c'),
         node('b', NodeKind.event, 'standup', s: at(9), e: at(10)),
       ])), [('b', 'gcal_a', MatchConfidence.high)]);
       expect(found(plan([
-        node('t', NodeKind.task, 'Finish market research: schools and design', s: at(9, 30), e: at(10, 30)),
+        node('t', NodeKind.session, 'Finish market research: schools and design', s: at(9, 30), e: at(10, 30)),
         node('gcal_e', NodeKind.event, 'ACME market research: schools + design', s: at(9, 30), e: at(10, 15), cal: 'c'),
       ])), [('t', 'gcal_e', MatchConfidence.high)]);
       expect(found(plan([
@@ -67,15 +67,6 @@ void main() {
       expect(found(plan([g, mine.copyWith(startAt: at(14, 30), endAt: at(18, 30))])).single.$3, MatchConfidence.medium);
       expect(found(plan([g, mine.copyWith(startAt: at(14, 30), endAt: at(18, 30))], links: [down('gcal_link_gcal_g', 'm', 'gcal_g')])).single.$3,
           MatchConfidence.explicit);
-    });
-
-    test('a Task whose time only repeats its Session\'s is on the schedule twice', () {
-      final t = node('t', NodeKind.task, 'Market research: schools', s: at(9, 30), e: at(10, 30));
-      final s = node('s', NodeKind.session, 'ACME market research: schools', s: at(9, 30), e: at(10, 15), cal: 'c');
-      List<String> twice(PlanData d) => [for (final n in Reconciler.doubled(d)) n.id];
-      expect(twice(plan([t, s], links: [down('l', 't', 's')])), ['t']);
-      expect(twice(plan([t, s])), isEmpty);
-      expect(twice(plan([t, s.copyWith(startAt: at(15), endAt: at(16))], links: [down('l', 't', 's')])), isEmpty);
     });
 
     test('never: numbered parts, a repeating event, different names, back to back, other days, what he said differs', () {
@@ -94,12 +85,12 @@ void main() {
       expect(found(two('Draft', 'Draft'), from: at(12)), isEmpty);
     });
 
-    test('an open Task without a time and one Event of its name is a question; a routine, a finished or a broken-down Task is not', () {
-      final t = node('t', NodeKind.task, 'Buy a workbench');
+    test('an open Session without a time and one Event of its name is a question; a routine, a finished one or a Task is not', () {
+      final t = node('t', NodeKind.session, 'Buy a workbench');
       final e = node('e', NodeKind.event, 'Buy workbench', s: at(9), e: at(10), cal: 'c');
       expect(found(plan([t, e])), [('t', 'e', MatchConfidence.medium)]);
       expect(found(plan([t.copyWith(status: NodeStatus.done), e])), isEmpty);
-      expect(found(plan([t, node('s', NodeKind.session, 'First look'), e], links: [down('l', 't', 's')])), isEmpty);
+      expect(found(plan([t.copyWith(kind: NodeKind.task), e])), isEmpty);
       expect(found(plan([t, for (var i = 0; i < 3; i++) node('e$i', NodeKind.event, 'Buy workbench', s: at(9 + 24 * i), e: at(10 + 24 * i), cal: 'c')])), isEmpty);
     });
   });
@@ -135,7 +126,7 @@ void main() {
 
     test('the plan\'s name and time win: the Google event is changed to them', () {
       final d = plan([
-        node('t', NodeKind.task, 'Research', s: at(9), e: at(11)),
+        node('t', NodeKind.session, 'Research', s: at(9), e: at(11)),
         node('e', NodeKind.event, 'ACME research', s: at(9), e: at(10), cal: 'c'),
       ]);
       final m = edits(d).merge('t', 'e');

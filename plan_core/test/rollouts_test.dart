@@ -39,7 +39,7 @@ void main() {
     expect(a.contingent, containsAll(['t', 's']));
     expect(a.isBlocked('u'), isFalse); // a possibility does not hold up the plan
     expect([for (final n in a.nextActions(d)) n.id], ['u']);
-    expect([for (final i in Uso.of(d, now: now).projects.single.tasks) i.node.id], ['u']);
+    expect([for (final t in Uso.of(d, now: now).tasks) t.$1.id], ['u']);
     expect(Rollouts(d).conditionOf(d.nodes['t']!), 'it rains');
   });
 

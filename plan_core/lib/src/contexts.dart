@@ -381,7 +381,7 @@ class ContextResolver {
     bool happens(PlanNode n) => rolloutId != null ? rollouts.happensIn(n, rolloutId) : rollouts.stateOf(n) == RolloutState.on;
     for (final old in data.nodes.values) {
       final n = nodes[old.id] ?? old;
-      if (n.startAt == null || n.status == NodeStatus.dropped || n.kind == NodeKind.milestone || n.kind == NodeKind.note || !happens(n)) continue;
+      if (!n.takesTime || n.status == NodeStatus.dropped || !happens(n)) continue;
       _events.add(n);
       if (isShift(n)) _shiftDays.addAll(_daysOf(n));
     }

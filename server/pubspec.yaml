@@ -14,7 +14,7 @@ dependencies:
   service_mesh:
     git:
       url: https://github.com/Vral-Altos/VA-Meshes.git
-      ref: 40ff2cd4ad801bfcb8c2ae6fd74e67ff0785fef9
+      ref: 2a5c1e31212c63ae3432e6ef413bd8174373c928
       path: service_mesh
 
 dev_dependencies:

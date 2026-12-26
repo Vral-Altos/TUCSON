@@ -366,14 +366,23 @@ abstract class Selection with _$Selection {
 final selectionProvider = NotifierProvider<SelectionNotifier, Selection>(SelectionNotifier.new);
 
 /// The node a notification opened TUCSON on (`/?n=<id>`), selected first.
-final linkedNodeProvider = Provider<String?>((ref) => null);
+/// A link waiting to be shown: a reference (`tucson:<node>[.<field>]`), from
+/// the address or a notification. The workspace takes it once the plan is here.
+final linkProvider = NotifierProvider<LinkNotifier, String?>(LinkNotifier.new);
+
+class LinkNotifier extends Notifier<String?> {
+  LinkNotifier([this.initial]);
+  final String? initial;
+
+  @override
+  String? build() => initial;
+
+  void set(String? reference) => state = reference;
+}
 
 class SelectionNotifier extends Notifier<Selection> {
   @override
-  Selection build() {
-    final linked = ref.read(linkedNodeProvider);
-    return linked == null ? const Selection() : Selection(nodes: {linked});
-  }
+  Selection build() => const Selection();
 
   void set(Selection s) => state = s;
   void clear() => state = const Selection();

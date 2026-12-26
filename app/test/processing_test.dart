@@ -252,4 +252,23 @@ void main() {
     expect(HardwareKeyboard.instance.logicalKeysPressed, isEmpty);
     await unmount(tester);
   });
+
+  for (final size in const [Size(1400, 900), Size(390, 844)]) {
+    testWidgets('a link opens its node, with a field or without; an unknown one says so (${size.width})', (tester) async {
+      await pumpWorkspace(tester, size: size, seed: plan);
+      final c = ProviderScope.containerOf(tester.element(find.byType(TucsonApp)));
+      c.read(linkProvider.notifier).set('tucson:t.dueAt');
+      await settle(tester);
+      expect(c.read(selectionProvider).nodes, {'t'});
+      expect(c.read(linkProvider), isNull);
+      expect(find.textContaining('Atlas landing page'), findsWidgets, reason: 'it is opened, not only selected');
+      for (final (link, says) in [('tucson:nope', 'There is no tucson:nope'), ('soc:abc', 'cannot be opened here')]) {
+        ScaffoldMessenger.of(tester.element(find.byType(Workspace))).removeCurrentSnackBar();
+        c.read(linkProvider.notifier).set(link);
+        await settle(tester);
+        expect(find.textContaining(says), findsOneWidget);
+      }
+      await unmount(tester);
+    });
+  }
 }

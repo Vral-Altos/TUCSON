@@ -41,6 +41,27 @@ class Workspace extends ConsumerStatefulWidget {
   ConsumerState<Workspace> createState() => _WorkspaceState();
 }
 
+/// A link waiting to be shown ([linkProvider]): once the plan is here its node
+/// is opened with [open]; one that cannot be opened is said.
+void _followLink(BuildContext context, WidgetRef ref, void Function(String id) open) {
+  final link = ref.watch(linkProvider);
+  if (link == null || !ref.watch(planStreamProvider).hasValue) return;
+  final id = linkedNodeId(link);
+  // The cache may not have it yet: only the server's plan says it is not there.
+  if (id != null && !ref.watch(planProvider).nodes.containsKey(id) && ref.watch(syncStateProvider).fromCache) return;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!context.mounted || ref.read(linkProvider) != link) return;
+    ref.read(linkProvider.notifier).set(null);
+    if (id != null && ref.read(planProvider).nodes.containsKey(id)) return open(id);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: const Duration(seconds: 8),
+      content: Text(id == null
+          ? '$link cannot be opened here: TUCSON opens tucson: references.'
+          : 'There is no $link in the plan. It does not exist, or this account may not read it.'),
+    ));
+  });
+}
+
 class _WorkspaceState extends ConsumerState<Workspace> {
   /// Per pane and canvas: "pane/canvasId".
   final _canvasKeys = <String, GlobalKey<PlanCanvasState>>{};
@@ -340,6 +361,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         bootDone();
       });
     }
+    if (MediaQuery.sizeOf(context).width >= phoneBreakpoint) _followLink(context, ref, _openNode);
     var activeId = ref.watch(activeCanvasProvider);
     if (activeId == null || !data.canvases.containsKey(activeId)) {
       activeId = data.orderedCanvases.first.id;
@@ -898,6 +920,7 @@ class _PhoneWorkspaceState extends ConsumerState<PhoneWorkspace> {
         _processing(context);
       });
     }
+    _followLink(context, ref, _show);
     return Scaffold(
       body: SafeArea(
         bottom: false,

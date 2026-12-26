@@ -31,7 +31,7 @@ Future<void> main() async {
           return PushClient(app: 'tucson', db: firebase.db, uid: uid, firebaseConfig: firebase.webConfig, vapidKey: vapidKey);
         }),
         openSettingsProvider.overrideWithValue(showTucsonSettings),
-        if (_linkedNode() case final n?) linkedNodeProvider.overrideWithValue(n),
+        if (_link() case final l?) linkProvider.overrideWith(() => LinkNotifier(l)),
         if (kIsWeb && Uri.base.queryParameters['panel'] == 'processing') processingLinkProvider.overrideWith(() => FlagNotifier(true)),
       ],
       child: const TucsonApp(),
@@ -39,4 +39,4 @@ Future<void> main() async {
   );
 }
 
-String? _linkedNode() => kIsWeb ? linkedNode(Uri.base) : null;
+String? _link() => kIsWeb ? linkedReference(Uri.base) : null;

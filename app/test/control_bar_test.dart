@@ -304,8 +304,9 @@ void main() {
   });
 
   test('a reference opens its node; the eight shortcuts differ and are in the help', () {
-    expect(linkedNode(Uri.parse('/?ref=tucson:abc.dueAt')), 'abc');
-    expect((linkedNode(Uri.parse('/?n=x')), linkedNode(Uri.parse('/?ref=soc:abc')), linkedNode(Uri.parse('/'))), ('x', null, null));
+    String? node(String url) => switch (linkedReference(Uri.parse(url))) { final r? => linkedNodeId(r), null => null };
+    expect(node('/?ref=tucson:abc.dueAt'), 'abc');
+    expect((node('/?n=x'), node('/?ref=soc:abc'), node('/')), ('x', null, null));
     expect({for (final e in BarEntry.values) e.shortcut}.length, 8);
     final help = {for (final (k, _) in HelpSheet.groups.singleWhere((g) => g.$1 == 'Control bar').$2) k};
     for (final e in BarEntry.values) {

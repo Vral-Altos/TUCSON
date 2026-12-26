@@ -35,18 +35,26 @@ void showTucsonSettings(BuildContext context) => showDialog<void>(
   ),
 );
 
-/// A notification tapped while TUCSON is open: `/?n=<node>` selects that
-/// node, `/?panel=processing` opens the Processing list (a closed app opens the URL itself: [linkedNodeProvider]).
+/// A notification tapped while TUCSON is open: `/?n=<node>` opens that node,
+/// `/?panel=processing` the Processing list (a closed app opens the URL itself).
 void openPushLink(WidgetRef ref, Uri url) {
   if (url.queryParameters['panel'] == 'processing') ref.read(processingLinkProvider.notifier).set(true);
-  final node = linkedNode(url);
-  if (node != null) ref.read(selectionProvider.notifier).nodes([node]);
+  final link = linkedReference(url);
+  if (link != null) ref.read(linkProvider.notifier).set(link);
 }
 
-/// The node a link opens: `/?n=<node>` (a notification), or a reference
-/// `/?ref=tucson:<node>[.<field>]` (Vral Altos 2.0, References).
-String? linkedNode(Uri url) {
-  final ref = url.queryParameters['ref'] ?? '';
-  final n = ref.startsWith('tucson:') ? ref.substring(7).split('.').first : url.queryParameters['n'] ?? '';
-  return n.isEmpty ? null : n;
+/// What a link names: `/?ref=<reference>` (Vral Altos 2.0, References), or a
+/// notification's `/?n=<node>`.
+String? linkedReference(Uri url) {
+  final reference = url.queryParameters['ref'] ?? '', node = url.queryParameters['n'] ?? '';
+  if (reference.isNotEmpty) return reference;
+  return node.isEmpty ? null : 'tucson:$node';
+}
+
+/// The node a reference names, with or without a field; null if it is not a
+/// `tucson:` reference.
+String? linkedNodeId(String reference) {
+  if (!reference.startsWith('tucson:')) return null;
+  final id = reference.substring(7).split('.').first;
+  return id.isEmpty ? null : id;
 }

@@ -33,12 +33,6 @@ class _Js implements PushJs {
 }
 
 void main() {
-  test('a notification link selects its node, at start and while open', () {
-    final c = ProviderContainer(overrides: [linkedNodeProvider.overrideWithValue('n1')]);
-    expect(c.read(selectionProvider).nodes, {'n1'});
-    c.dispose();
-  });
-
   testWidgets('settings: what notifies, the reminder defaults, and a test button', (tester) async {
     final db = FakeFirebaseFirestore();
     writePref('va-push-token-tucson', null);
@@ -53,7 +47,7 @@ void main() {
       })),
     ));
     openPushLink(widgetRef, Uri.parse('/?n=abc'));
-    expect(widgetRef.read(selectionProvider).nodes, {'abc'});
+    expect(widgetRef.read(linkProvider), 'tucson:abc');
 
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();

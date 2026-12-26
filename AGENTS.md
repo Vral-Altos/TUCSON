@@ -1,5 +1,7 @@
 # TUCSON: working rules
 
+Open work of this repository is in `CURRENT_TASK.md`, the technical decisions that hold in `DECISIONS.md`: read both, keep both current.
+
 The operator's plan and calendar: `plan_core/` (models and their meaning), `server/` (`tucson_mcp`), `app/` (Flutter web, tucson.vraltos.dev). Ironforge builds from `plan_core` at a pinned commit.
 
 - **Plan and calendar change together or not at all;** every change is a version and can be rolled back.

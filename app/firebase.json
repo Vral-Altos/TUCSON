@@ -3,7 +3,7 @@
     "site": "va-tucson",
     "public": "build/web",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
-    "predeploy": "python3 tool/version_build.py",
+    "predeploy": ["bash ../../../apps/console/tool/rules.sh live", "python3 tool/version_build.py"],
     "headers": [
       {
         "//": "Asked for on every visit (ETags): index.html names the current version (tool/version_build.py).",

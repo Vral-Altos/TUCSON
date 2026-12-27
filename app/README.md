@@ -403,13 +403,14 @@ flutter build web --release --dart-define-from-file=.env   # .env: Firebase web 
 npx firebase-tools deploy --only hosting --project vral-altos
 ```
 
-The deploy first runs `tool/version_build.py` (firebase.json `predeploy`): code
+The deploy refuses while the live Firestore rules are not those of apps/console's
+`main` (its `tool/rules.sh live`), then runs `tool/version_build.py` (firebase.json `predeploy`): code
 and assets move under `v/<content hash>/`, cached for good; index.html is
 asked for on every visit and names the current version, so a deploy shows at
 the next load.
 
 Rules for the plan collections deploy from `apps/console`
-(`npx firebase-tools deploy --only firestore --project vral-altos`).
+(`npx firebase-tools deploy --only firestore:platform --project vral-altos`).
 Hosting site, web app and `tucson.vraltos.dev` are Terraform (`infra/`,
 `var.apps`, `domains.tf`); DNS is at Porkbun (CNAME `tucson` →
 `va-tucson.web.app`). Icons: `python3 tool/make_icons.py`.

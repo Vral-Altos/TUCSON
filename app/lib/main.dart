@@ -1,4 +1,4 @@
-import 'package:chat_mesh/chat_mesh.dart' show PushClient, openSettingsProvider, pushClientProvider;
+import 'package:chat_mesh/chat_mesh.dart' show PushClient, openSettingsProvider, operatorSignedIn, pushClientProvider;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,6 +19,10 @@ Future<void> main() async {
     installTabGuard();
   }
   final firebase = await initializeFirebase();
+  operatorSignedIn = () {
+    final user = firebase?.auth.currentUser;
+    return user != null && ownerEmails.contains(user.email) && user.emailVerified;
+  };
   runApp(
     ProviderScope(
       overrides: [

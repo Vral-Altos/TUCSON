@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:plan_core/plan_core.dart';
 import 'package:service_mesh/service_mesh.dart' hide Placement;
 
+import 'pages.dart';
 import 'plan.dart';
 import 'updates.dart';
 
@@ -18,10 +19,50 @@ class AccountWeek {
 
   static const week = Duration(days: 7);
 
+  /// When its present window began (null: not known).
+  DateTime? get since => resetsAt?.subtract(week);
+
   bool isCurrent(DateTime now) => resetsAt != null && now.isBefore(resetsAt!);
 
   /// Used now: nothing once the window was reset.
   double? usedAt(DateTime now) => used == null || resetsAt == null ? null : isCurrent(now) ? used! : 0;
+}
+
+/// What one reply or one Ironforge session cost (US$), when, and on which
+/// account (null: not said).
+typedef Spent = ({String? account, DateTime at, double usd});
+
+/// What an account's week holds, told from its present window: what was spent
+/// on it since the window began, over the share of it used.
+class WeekEstimate {
+  const WeekEstimate(this.account, {required this.costUsd, this.capUsd, this.why});
+
+  factory WeekEstimate.of(AccountWeek a, Iterable<Spent> spent, DateTime now) {
+    final since = a.since;
+    if (a.used == null || since == null) return WeekEstimate(a, costUsd: 0, why: 'its use is not known');
+    if (!a.isCurrent(now)) return WeekEstimate(a, costUsd: 0, why: 'nothing reported since its window was reset');
+    final cost = spent.where((s) => s.account == a.id && !s.at.isBefore(since)).fold(0.0, (sum, s) => sum + s.usd);
+    final cap = a.used! > 0 ? cost / a.used! : 0.0;
+    final why = now.difference(since) < leastAge
+        ? 'its window began less than ${leastAge.inDays} days ago'
+        : a.used! < leastUsed
+            ? 'less than ${(leastUsed * 100).round()}% of its window is used'
+            : cap < ClaudeRoom.leastCap
+                ? 'what is known to have been spent does not explain its use'
+                : null;
+    return WeekEstimate(a, costUsd: cost, capUsd: why == null ? cap : null, why: why);
+  }
+
+  /// A window younger, or used less, than this tells nothing yet.
+  static const leastAge = Duration(days: 2);
+  static const leastUsed = 0.2;
+
+  final AccountWeek account;
+  final double costUsd;
+
+  /// Null when its window does not tell, and then [why].
+  final double? capUsd;
+  final String? why;
 }
 
 /// How much Claude use Ironforge Sessions may be planned for, day by day, in
@@ -32,11 +73,14 @@ class AccountWeek {
 /// a last resort is no room, nor is an account whose use is not known. What
 /// everything else uses on an average day ([otherPerDay]) comes off.
 class ClaudeRoom {
-  ClaudeRoom({required this.accounts, required this.capUsd, required this.otherPerDay});
+  ClaudeRoom({required this.accounts, required this.capUsd, required this.otherPerDay, this.estimates = const []});
 
   final List<AccountWeek> accounts;
   final double? capUsd;
   final double otherPerDay;
+
+  /// Where [capUsd] came from, per account.
+  final List<WeekEstimate> estimates;
 
   static const limit = 0.85;
 
@@ -67,25 +111,41 @@ class ClaudeRoom {
     return (sum - otherPerDay * days(to.difference(from))).clamp(0.0, double.infinity);
   }
 
-  /// What an account's week holds, from what was used: the cost of the whole
-  /// days ([costs]: `yyyy-mm-dd` → US$) since the newest of the windows began,
-  /// over the share of the windows that took. On the low side on purpose.
-  /// Null when that cannot be told now; then [last] (told before) holds, and
-  /// it is never raised by more than a quarter at once.
-  static double? capacity(List<AccountWeek> accounts, Map<String, double> costs, DateTime now, {double? last}) {
-    final known = [for (final a in accounts) if (a.used != null && a.resetsAt != null) a];
-    if (known.isEmpty || known.any((a) => !a.isCurrent(now))) return last;
-    final used = known.fold(0.0, (s, a) => s + a.used!);
-    final since = known.map((a) => a.resetsAt!.subtract(AccountWeek.week)).reduce((a, b) => a.isAfter(b) ? a : b);
-    final today = dayOf(now), first = dayOf(since);
-    final cost = costs.entries.where((e) => e.key.compareTo(first) > 0 && e.key.compareTo(today) < 0).fold(0.0, (s, e) => s + e.value);
-    if (used < 0.1 || cost <= 0) return last;
-    final cap = cost / used;
-    return last != null && cap > last * 1.25 ? last * 1.25 : cap;
+  /// Less than this (US$) is no account's week, but a sign that the figures
+  /// behind it were wrong: it counts as not known.
+  static const leastCap = 20.0;
+
+  /// The most it changes at once, up or down.
+  static const step = 0.25;
+
+  /// What an account's week holds: the median of what the accounts'
+  /// [estimates] say, within a [step] of [last] (told before). When none says
+  /// anything, [last] holds. Null: not known.
+  static double? capacity(Iterable<WeekEstimate> estimates, {double? last}) {
+    final known = last != null && last >= leastCap ? last : null;
+    final caps = [for (final e in estimates) ?e.capUsd]..sort();
+    if (caps.isEmpty) return known;
+    final half = caps.length ~/ 2;
+    final median = caps.length.isOdd ? caps[half] : (caps[half - 1] + caps[half]) / 2;
+    return known == null ? median : median.clamp(known * (1 - step), known * (1 + step));
   }
 
-  /// The operator's day (UTC+8), as `usage_days` has it.
-  static String dayOf(DateTime t) => t.toUtc().add(operatorUtcOffset).toIso8601String().substring(0, 10);
+  /// Whole days behind [otherPerDay].
+  static const history = 7;
+
+  /// When the operator's day [now] is in began.
+  static DateTime today(DateTime now) {
+    final wall = now.toUtc().add(operatorUtcOffset);
+    return DateTime.utc(wall.year, wall.month, wall.day).subtract(operatorUtcOffset);
+  }
+
+  /// The average day of the last [history] whole ones, of what was [spent] on
+  /// accounts that are not a last resort, or on one that is not said.
+  static double averageDay(List<AccountWeek> accounts, Iterable<Spent> spent, DateTime now) {
+    final spare = {for (final a in accounts) if (a.lastResort) a.id};
+    final to = today(now), from = to.subtract(const Duration(days: history));
+    return spent.where((s) => !s.at.isBefore(from) && s.at.isBefore(to) && !spare.contains(s.account)).fold(0.0, (sum, s) => sum + s.usd) / history;
+  }
 }
 
 /// What an Ironforge Session will use, from finished ones.
@@ -307,21 +367,44 @@ class IfsScheduler {
   /// The last run: the room per week, what is planned, and what is not and why.
   static const statusPath = 'tucson_plan_sync/ifs';
 
-  /// Days of history behind [ClaudeRoom.otherPerDay].
-  static const history = 14;
-
-  Future<ClaudeRoom> room(DateTime now) async {
-    final (state, policy, status) = await (db.get('agent_mesh/state'), db.get('agent_mesh/account_policy'), db.get(statusPath)).wait;
-    final days = [for (var i = 0; i <= history; i++) ClaudeRoom.dayOf(now.subtract(Duration(days: i)))];
-    final docs = await Future.wait([for (final d in days) db.get('usage_days/$d')]);
-    final costs = {for (final (i, d) in docs.indexed) days[i]: (d?.data['costUsd'] as num? ?? 0).toDouble()};
+  /// From the accounts' windows, the replies in `messages` and Ironforge's own
+  /// [sessions]. Throws when the replies cannot be read in full: what is
+  /// missing is not nothing.
+  Future<ClaudeRoom> room(DateTime now, List<Doc> sessions) async {
+    // Also before every present window: none began more than 7 days ago.
+    final from = ClaudeRoom.today(now).subtract(const Duration(days: ClaudeRoom.history));
+    final (state, policy, status, messages) = await (
+      db.get('agent_mesh/state'),
+      db.get('agent_mesh/account_policy'),
+      db.get(statusPath),
+      db.readAll('messages', fields: ['costUsd', 'accountId'], since: ('createdAt', from)),
+    ).wait;
+    // A turn's cost is on its reply, or on the message when it had none.
+    final replies = [for (final d in messages) ?_spent(d, account: 'accountId', at: 'createdAt')];
+    final own = [for (final d in sessions) ?_spent(d, account: 'account', at: 'updatedAt')];
     final accounts = accountsFrom(state?.data['json'], policy?.data['lastResort']);
-    final last = (status?.data['capUsd'] as num?)?.toDouble();
+    final estimates = [for (final a in accounts) WeekEstimate.of(a, replies.followedBy(own), now)];
     return ClaudeRoom(
       accounts: accounts,
-      capUsd: ClaudeRoom.capacity(accounts, costs, now, last: last),
-      otherPerDay: days.skip(1).fold(0.0, (s, d) => s + costs[d]!) / history,
+      capUsd: ClaudeRoom.capacity(estimates, last: (status?.data['capUsd'] as num?)?.toDouble()),
+      otherPerDay: ClaudeRoom.averageDay(accounts, replies, now),
+      estimates: estimates,
     );
+  }
+
+  /// Null when it cost nothing. A cost without a time is an error: it cannot
+  /// be left out without a word.
+  static Spent? _spent(Doc d, {required String account, required String at}) {
+    final usd = (d.data['costUsd'] as num? ?? 0).toDouble();
+    if (usd == 0) return null;
+    // `messages` has timestamps, `forge_sessions` ISO 8601 texts.
+    final t = switch (d.data[at]) {
+      final DateTime t => t,
+      final String s => DateTime.tryParse(s),
+      _ => null,
+    };
+    if (t == null) throw StateError('${d.path} has a cost but no time ($at)');
+    return (account: d.data[account] as String?, at: t.toUtc(), usd: usd);
   }
 
   /// The registered accounts in `agent_mesh/state` ([json]). An entry without
@@ -356,7 +439,11 @@ class IfsScheduler {
   Future<Map<String, Object?>> run({bool dryRun = false}) async {
     final data = await plan.load();
     final now = _clock().toUtc();
-    final (r, sessions, projects) = await (room(now), db.list('forge_sessions', max: 5000), db.list('forge_projects', max: 500)).wait;
+    final (sessions, projects) = await (
+      db.readAll('forge_sessions', fields: ['state', 'project', 'minutes', 'costUsd', 'account', 'updatedAt']),
+      db.list('forge_projects', max: 500),
+    ).wait;
+    final r = await room(now, sessions);
     final a = PlanAnalysis.of(data, now: now);
     final forge = {for (final p in projects) if (p.data['tucson'] is String) (p.data['tucson'] as String).replaceFirst('tucson:', ''): p.id};
     String? projectOf(PlanNode s) {
@@ -405,6 +492,10 @@ class IfsScheduler {
     }
     await db.set(statusPath, {
       'at': now, 'capUsd': r.capUsd, 'otherPerDayUsd': _round(r.otherPerDay), 'room': out['room'], 'weeks': out['weeks'],
+      'accounts': {
+        for (final e in r.estimates)
+          e.account.id: {'costUsd': _round(e.costUsd), 'used': e.account.used, 'since': e.account.since, 'capUsd': e.capUsd == null ? null : _round(e.capUsd!), 'why': ?e.why},
+      },
       'sessions': {for (final x in p.planned) x.session.id: {'estUsd': _round(x.usd), 'guess': x.guess}},
       'unplaced': p.unplaced,
     });

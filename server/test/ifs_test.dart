@@ -7,6 +7,7 @@ import 'package:plan_core/plan_core.dart';
 import 'package:service_mesh/service_mesh.dart' hide Placement;
 import 'package:service_mesh/testing.dart';
 import 'package:test/test.dart';
+import 'package:tucson_server/src/pages.dart';
 import 'package:tucson_server/tucson_server.dart' hide Change;
 
 /// Ironforge Sessions, planned by the room in the Claude accounts.
@@ -108,13 +109,84 @@ void main() {
     expect(ten.of(minutes: 60, project: 'other').guess, isTrue);
   });
 
-  test("what an account's week holds, from what was used: on the low side, never raised much at once", () {
-    final a = [account('a', 0.5, resetsInDays: 4)];
-    final costs = {'2026-12-12': 20.0, '2026-12-13': 20.0, '2026-12-14': 99.0, '2026-12-01': 500.0};
-    expect(ClaudeRoom.capacity(a, costs, now), 80); // whole days of this window only
-    expect(ClaudeRoom.capacity(a, costs, now, last: 40), 50);
-    expect(ClaudeRoom.capacity([account('a', 0.01)], costs, now, last: 40), 40);
-    expect(ClaudeRoom.capacity([], costs, now), isNull);
+  group("what an account's week holds", () {
+    Spent spent(String? account, DateTime at, double usd) => (account: account, at: at, usd: usd);
+    List<WeekEstimate> estimates(List<AccountWeek> accounts, List<Spent> costs, [DateTime? at]) => [for (final a in accounts) WeekEstimate.of(a, costs, at ?? now)];
+    double? capacity(List<AccountWeek> accounts, List<Spent> costs, {double? last, DateTime? at}) => ClaudeRoom.capacity(estimates(accounts, costs, at), last: last);
+
+    test('its own cost since the very moment its window began, over the share used; the median, last resorts too', () {
+      // Began 3, 4 and 5 days ago.
+      final accounts = [account('a', 0.5, resetsInDays: 4), account('b', 0.25, resetsInDays: 3), account('c', 0.8, resetsInDays: 2, lastResort: true)];
+      final began = now.subtract(const Duration(days: 3));
+      final costs = [
+        spent('a', began, 40), spent('a', now, 10), spent('a', began.subtract(const Duration(seconds: 1)), 500), // 100
+        spent('b', began.subtract(const Duration(hours: 1)), 75), // 300
+        spent('c', now, 160), // 200
+        spent(null, now, 900), spent('gone', now, 900),
+      ];
+      expect([for (final e in estimates(accounts, costs)) e.capUsd], [100, 300, 200]);
+      expect(capacity(accounts, costs), 200);
+      expect(capacity(accounts.take(2).toList(), costs), 200, reason: 'of two, the middle between them');
+    });
+
+    test('too young, too little used, reset or not known: no estimate, and why; then the stored one holds', () {
+      final costs = [spent('a', now.subtract(const Duration(hours: 1)), 100)];
+      final young = AccountWeek('a', used: 0.5, resetsAt: now.add(const Duration(days: 5, minutes: 1)));
+      final thin = [young, account('a', 0.19, resetsInDays: 1), account('a', 0.5, resetsInDays: 0), account('a', null), const AccountWeek('a')];
+      for (final e in estimates(thin, costs)) {
+        expect([e.capUsd, e.why], [isNull, isNotNull]);
+      }
+      expect([capacity(thin, costs, last: 300), capacity(thin, costs), capacity([], costs, last: 300)], [300, null, 300]);
+      expect(capacity([AccountWeek('a', used: 0.2, resetsAt: now.add(const Duration(days: 5)))], costs), 500, reason: 'just enough');
+    });
+
+    test('at most a quarter at once, up or down; under US\$20 stored is not known', () {
+      final a = [account('a', 0.5, resetsInDays: 4)];
+      List<Spent> of(double usd) => [spent('a', now, usd)];
+      expect([for (final last in [100.0, 390.0, 1000.0]) capacity(a, of(200), last: last)], [125, 400, 750]);
+      expect([capacity(a, of(200), last: 0.0026), capacity(a, of(200), last: 19.99)], [400, 400]);
+      expect(capacity([], [], last: 0.0026), isNull);
+      // A cost that does not explain the use is no estimate either.
+      expect(capacity(a, of(0.003), last: 390), 390);
+    });
+
+    test('the failure of 31 December: the newest window all but unused by us, the older ones hold hundreds', () {
+      final at = DateTime.utc(2026, 12, 31, 2);
+      final accounts = [
+        AccountWeek('old', used: 0.73, resetsAt: DateTime.utc(2027, 1, 1, 6)),
+        AccountWeek('older', used: 0.98, resetsAt: DateTime.utc(2026, 12, 31, 20), lastResort: true),
+        AccountWeek('new', used: 0.34, resetsAt: DateTime.utc(2027, 1, 4, 1)), // began 28 December
+      ];
+      final costs = [
+        spent('old', DateTime.utc(2026, 12, 26, 5), 285), spent('older', DateTime.utc(2026, 12, 26, 9), 343),
+        spent('new', DateTime.utc(2026, 12, 29, 5), 0.003), spent('new', DateTime.utc(2026, 12, 30, 5), 11),
+      ];
+      for (final last in [null, 0.0026, 390.0]) {
+        expect(capacity(accounts, costs, last: last, at: at), inInclusiveRange(200, 500));
+      }
+    });
+
+    test('quiet days after a new window: day by day it holds', () {
+      final began = now;
+      for (final used in [0.01, 0.34]) {
+        double? cap = 390;
+        for (var d = 0; d < 7; d++) {
+          final at = began.add(Duration(days: d, hours: 1));
+          cap = capacity([AccountWeek('a', used: used, resetsAt: began.add(AccountWeek.week))], [spent('a', began, 0.003), spent('a', began.subtract(const Duration(days: 1)), 300)], last: cap, at: at);
+          expect(cap, 390, reason: 'day $d, $used used');
+        }
+      }
+    });
+
+    test('everything else: the average of 7 whole days of his, without last resorts; no account counts in full', () {
+      final accounts = [account('a', 0.5), account('spare', 0.5, lastResort: true)];
+      final midnight = DateTime.utc(2026, 12, 13, 16);
+      final costs = [
+        spent('a', midnight.subtract(const Duration(days: 7)), 7), spent('a', midnight.subtract(const Duration(seconds: 1)), 14), spent(null, midnight.subtract(const Duration(days: 3)), 21),
+        spent('spare', midnight.subtract(const Duration(days: 2)), 700), spent('a', midnight, 700), spent('a', midnight.subtract(const Duration(days: 7, seconds: 1)), 700),
+      ];
+      expect(ClaudeRoom.averageDay(accounts, costs, now), 6);
+    });
   });
 
   test('the accounts, as agent_mesh keeps them: only with a token; all marked last resort is none', () {
@@ -151,10 +223,16 @@ void main() {
         'accounts': [{'id': 'a', 'tokenRef': 'x'}],
         'usage': {'a': {'sevenDay': {'utilization': used, 'resetsAt': now.add(const Duration(days: 4)).toIso8601String()}}},
       })});
-      for (final d in ['2026-12-12', '2026-12-13']) {
-        await db.set('usage_days/$d', {'costUsd': 5.0});
-      }
-      await usage(0.1);
+      // The window began 3 days ago: 12 of replies, 8 of Ironforge's own.
+      Future<void> reply(String id, int daysAgo, Object usd, {String? account = 'a'}) => db.set('messages/$id',
+          {'role': 'agent', 'text': 'x', 'createdAt': now.subtract(Duration(days: daysAgo)), 'costUsd': usd, 'accountId': ?account});
+      await reply('r1', 1, 7.0);
+      await reply('r2', 2, 5);
+      await reply('before', 5, 2.0);
+      await db.set('messages/q', {'role': 'operator', 'text': 'x', 'createdAt': now, 'costUsd': null});
+      await db.set('forge_sessions/f', {'state': 'running', 'project': 'x', 'costUsd': 8.0, 'account': 'a', 'updatedAt': now.subtract(const Duration(hours: 3)).toIso8601String()});
+      await db.set(IfsScheduler.statusPath, {'capUsd': 0.0026});
+      await usage(0.2);
       final store = PlanStore(db, clock: () => now);
       final ifs = IfsScheduler(db, store, clock: () => now);
       final dry = await ifs.run(dryRun: true);
@@ -163,6 +241,9 @@ void main() {
 
       // 100 a week holds 85; a guessed hour is 24.
       final r = await ifs.run();
+      final status = (await db.get(IfsScheduler.statusPath))!.data;
+      expect([status['capUsd'], status['otherPerDayUsd']], [closeTo(100, 1e-9), 2.0]);
+      expect((status['accounts'] as Map)['a'], {'costUsd': 20.0, 'used': 0.2, 'since': now.subtract(const Duration(days: 3)), 'capUsd': 100.0});
       expect((r['planned'] as List).length + (r['unplaced'] as List).length, 3);
       final placed = [for (final x in r['planned'] as List) (x as Map)['sessionId'] as String];
       expect(placed, isNotEmpty);
@@ -176,15 +257,62 @@ void main() {
       expect(await db.list(PlanCollections.changes), hasLength(1), reason: 'nothing moved');
 
       // Everything else uses it all up: no room; said once, pushed to nobody.
-      for (var i = 1; i <= 14; i++) {
-        await db.set('usage_days/${ClaudeRoom.dayOf(now.subtract(Duration(days: i)))}', {'costUsd': 900.0});
+      for (var i = 1; i <= 7; i++) {
+        await reply('busy$i', i, 900.0, account: null);
       }
+      final messages = (await db.list('messages')).length;
       await ifs.run();
       await ifs.run();
       final said = await db.list('agent_updates');
       expect(said, hasLength(1));
       expect((said.single.data['from'], said.single.data['kind'], said.single.data['doneAt']), ('tucson', 'update', null));
-      expect(await db.list('messages'), isEmpty);
+      expect(await db.list('messages'), hasLength(messages));
+    });
+
+    test('read whole, page by page, only what is asked for; since a time, that moment included', () async {
+      db = Firestore(emulator.client());
+      // Several at one moment, across the pages.
+      for (var i = 0; i < 7; i++) {
+        await db.set('messages/m$i', {'createdAt': now.add(Duration(seconds: i ~/ 4)), 'costUsd': i, 'text': 'long'});
+      }
+      await db.set('messages/early', {'createdAt': now.subtract(const Duration(microseconds: 1)), 'costUsd': 9});
+      for (final size in [1, 3, 7, 500]) {
+        final since = await db.readAll('messages', fields: ['costUsd'], since: ('createdAt', now), pageSize: size);
+        expect([for (final d in since) d.id], [for (var i = 0; i < 7; i++) 'm$i']);
+        expect(since.first.data.keys, unorderedEquals(['costUsd', 'createdAt']));
+        expect(await db.readAll('messages', fields: ['costUsd'], pageSize: size), hasLength(8));
+      }
+      expect(await db.readAll('none', fields: ['x']), isEmpty);
+    });
+
+    test('messages or sessions not read to the end: the run fails and the stored figures stay', () async {
+      final good = emulator.client();
+      db = Firestore(good);
+      Map<String, Object?> message(int i) => db.createWrite('messages/m$i', {'createdAt': now, 'costUsd': 1.0, 'accountId': 'a'});
+      await db.commit([for (var i = 0; i < 500; i++) message(i)]);
+      await db.commit([message(500)]);
+      await db.set('agent_mesh/state', {'json': jsonEncode({
+        'accounts': [{'id': 'a', 'tokenRef': 'x'}],
+        'usage': {'a': {'sevenDay': {'utilization': 0.5, 'resetsAt': now.add(const Duration(days: 4)).toIso8601String()}}},
+      })});
+      await db.set(IfsScheduler.statusPath, {'capUsd': 900.0});
+      IfsScheduler failingAt(int? nth) {
+        var n = 0;
+        final broken = Firestore(GoogleRest(project: good.project, tokens: good.tokens,
+            rewrite: (u) => good.rewrite!(u.path.endsWith(':runQuery') && ++n == nth ? u.replace(path: '/nowhere') : u)));
+        return IfsScheduler(broken, PlanStore(broken, clock: () => now), clock: () => now);
+      }
+
+      // The sessions, the first page of messages, the second.
+      for (final nth in [1, 2, 3]) {
+        await expectLater(failingAt(nth).run(), throwsA(anything), reason: 'read $nth');
+        expect((await db.get(IfsScheduler.statusPath))!.data, {'capUsd': 900.0});
+      }
+      await failingAt(null).run();
+      expect((await db.get(IfsScheduler.statusPath))!.data['capUsd'], 1002.0);
+
+      await db.set('forge_sessions/f', {'state': 'closed', 'costUsd': 5.0, 'account': 'a'});
+      await expectLater(failingAt(null).run(), throwsStateError, reason: 'a cost without a time');
     });
   });
 }

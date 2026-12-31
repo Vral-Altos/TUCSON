@@ -25,3 +25,7 @@ Everything else always loads; one range query, no composite index; Firestore's p
 ## 25/12/26: agents' work takes no calendar time
 
 `executor: ironforge` is left out of scheduling, reminders, processing and the audit.
+
+## 31/12/26: what a Claude account's week holds is told per account
+
+From each account's own window: the cost charged to it since the window began (replies in `messages`, Ironforge's sessions in `forge_sessions`), over the share used; then the median. `usage_days` has no account and no Ironforge sessions, and one cost over all windows once gave US$0.0026 a week. Thin windows tell nothing and the stored figure holds. A figure under US$20 a week, stored or new, counts as not known: use that our costs do not explain is somebody else's. An incomplete read fails the run.

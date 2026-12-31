@@ -501,7 +501,7 @@ base class TucsonServer extends MCPServer with ToolsSupport {
       _tool('ifs_plan',
           "Plans Ironforge's Sessions (executor ironforge): a start and length in a lane of their own, no Google event, none of his time. In the "
           "Standing Order's order, spread over the days and, where there is not enough, over the weeks by the room in the Claude accounts "
-          '(weeks: roomUsd and plannedUsd, at API prices); never more than there is. guess: too few finished sessions to know what it uses. '
+          '(weeks: roomUsd and plannedUsd, at API prices); never more than there is. guess: too few finished sessions to know what it uses; guessedCapUsd: what an account\'s week holds is a first figure. '
           'Runs by itself daily and when there are new ones. A planned start is not a start: Ironforge begins only under a signed Deliverable.',
           {'dryRun': Schema.bool(description: 'Only say what it would plan. Default false.')}): (a) => ifs.run(dryRun: a['dryRun'] == true),
       _tool('tucson_reminder_settings',

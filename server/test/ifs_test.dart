@@ -81,11 +81,19 @@ void main() {
   });
 
   test('use not known: nothing is planned, and why is said', () {
-    for (final r in [room([]), room([account('a', null)]), room([account('spare', 0, lastResort: true)]), room([account('a', 0)], cap: null)]) {
+    for (final r in [room([]), room([account('a', null)]), room([account('spare', 0, lastResort: true)])]) {
       final p = run(plan(2), r);
       expect([p.planned, p.unplaced.length], [isEmpty, 2]);
       expect(p.unplaced.values, everyElement(contains('not known')));
     }
+  });
+
+  test('what a week holds not known: a cautious first figure, said to be a guess; a known one is used as it is', () {
+    final guessed = room([account('a', 0)], cap: null), known = room([account('a', 0)], cap: 20);
+    expect([guessed.isGuess, guessed.weekUsd, guessed.capUsd, guessed.unknown], [true, 250, null, null]);
+    expect([known.isGuess, known.weekUsd], [false, 20]);
+    expect(run(plan(2), guessed).planned, hasLength(2));
+    expect(run(plan(2), room([account('a', null)], cap: null)).planned, isEmpty);
   });
 
   test('order, dependencies and due dates; run again nothing moves; one that was missed is planned again', () {
@@ -268,6 +276,56 @@ void main() {
       expect((said.single.data['from'], said.single.data['kind'], said.single.data['doneAt']), ('tucson', 'update', null));
       expect(await db.list('messages'), hasLength(messages));
     });
+
+    for (final (other, fits) in [(27.0, true), (167.0, false)]) {
+      test('first run just after all windows were reset, US\$$other a day of other use: ${fits ? 'a start for each' : 'no room'}', () async {
+        db = Firestore(emulator.client());
+        final data = plan(2);
+        for (final n in data.nodes.values) {
+          await db.set('${PlanCollections.nodes}/${n.id}', n.toFields());
+        }
+        for (final l in data.links.values) {
+          await db.set('${PlanCollections.links}/${l.id}', l.toFields());
+        }
+        Future<void> windows(Map<String, (double, DateTime)> of) => db.set('agent_mesh/state', {'json': jsonEncode({
+          'accounts': [for (final id in of.keys) {'id': id, 'tokenRef': id}],
+          'usage': {for (final MapEntry(:key, value: (used, resetsAt)) in of.entries) key: {'sevenDay': {'utilization': used, 'resetsAt': resetsAt.toIso8601String()}}},
+        })});
+        final reset = now.subtract(const Duration(hours: 1));
+        await windows({'a': (0.73, reset), 'b': (0.34, reset), 'spare': (0.98, reset)});
+        await db.set('agent_mesh/account_policy', {'lastResort': ['spare']});
+        for (var i = 1; i <= 7; i++) {
+          await db.set('messages/m$i', {'createdAt': now.subtract(Duration(days: i)), 'costUsd': other, 'accountId': 'a'});
+        }
+        await db.set(IfsScheduler.statusPath, {'capUsd': 0.0026});
+        IfsScheduler at(DateTime t) => IfsScheduler(db, PlanStore(db, clock: () => t), clock: () => t);
+
+        final r = await at(now).run();
+        final status = (await db.get(IfsScheduler.statusPath))!.data;
+        for (final said in [r, status]) {
+          expect([said['room'], said['guessedCapUsd']], [contains('guess'), 250.0]);
+        }
+        expect([status['capUsd'], status['otherPerDayUsd']], [null, other], reason: 'a guess is not stored as known');
+        expect([(r['planned'] as List).length, (r['unplaced'] as List).length], fits ? [2, 0] : [0, 2]);
+        for (final id in ['s0', 's1']) {
+          expect((await db.get('${PlanCollections.nodes}/$id'))!.data['startAt'], fits ? isA<DateTime>() : isNull);
+        }
+        if (!fits) {
+          expect([for (final w in r['weeks'] as List) (w as Map)['roomUsd']], everyElement(0));
+          expect([for (final x in r['unplaced'] as List) (x as Map)['why']], everyElement(contains('no room')));
+          return;
+        }
+
+        // The first real estimate counts at once, not a quarter step from 250.
+        final later = now.add(const Duration(days: 3));
+        await windows({'a': (0.25, now.add(AccountWeek.week)), 'b': (0.01, now.add(AccountWeek.week)), 'spare': (0, reset)});
+        await db.set('messages/new', {'createdAt': now.add(const Duration(days: 1)), 'costUsd': 150.0, 'accountId': 'a'});
+        final next = await at(later).run();
+        final known = (await db.get(IfsScheduler.statusPath))!.data;
+        expect([known['capUsd'], known['room'], next['room']], [600.0, 'known', 'known']);
+        expect([known, next].any((x) => x.containsKey('guessedCapUsd')), isFalse);
+      });
+    }
 
     test('read whole, page by page, only what is asked for; since a time, that moment included', () async {
       db = Firestore(emulator.client());

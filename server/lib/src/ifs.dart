@@ -68,7 +68,7 @@ class WeekEstimate {
 /// How much Claude use Ironforge Sessions may be planned for, day by day, in
 /// US$ at API prices (what sessions and turns are counted in).
 ///
-/// An account's week holds [capUsd]. New work leaves an account at [limit] of
+/// An account's week holds [weekUsd]. New work leaves an account at [limit] of
 /// its week (agent_mesh's `AccountPool.nearLimitAt`), so that is all there is;
 /// a last resort is no room, nor is an account whose use is not known. What
 /// everything else uses on an average day ([otherPerDay]) comes off.
@@ -76,8 +76,21 @@ class ClaudeRoom {
   ClaudeRoom({required this.accounts, required this.capUsd, required this.otherPerDay, this.estimates = const []});
 
   final List<AccountWeek> accounts;
+
+  /// What an account's week holds, as [capacity] tells it (null: not known).
   final double? capUsd;
   final double otherPerDay;
+
+  /// Stands in for [capUsd] while that is not known, as just after all windows
+  /// were reset: a cautious first figure, just under the lowest of the live
+  /// estimates of 31/12/26 (US$254, 347 and 393). A guess, never stored as
+  /// [capUsd], so the first real estimate replaces it at once.
+  static const firstCap = 250.0;
+
+  bool get isGuess => capUsd == null;
+
+  /// What the room is worked out with.
+  double get weekUsd => capUsd ?? firstCap;
 
   /// Where [capUsd] came from, per account.
   final List<WeekEstimate> estimates;
@@ -87,11 +100,7 @@ class ClaudeRoom {
   List<AccountWeek> get _counted => [for (final a in accounts) if (!a.lastResort && a.used != null && a.resetsAt != null) a];
 
   /// Why the room is not known, or null.
-  String? get unknown => _counted.isEmpty
-      ? 'the Claude accounts\' use is not known'
-      : capUsd == null || capUsd! <= 0
-          ? 'how much a Claude account\'s week holds is not known yet'
-          : null;
+  String? get unknown => _counted.isEmpty ? 'the Claude accounts\' use is not known' : null;
 
   /// Room between [from] and [to].
   double between(DateTime from, DateTime to, DateTime now) {
@@ -102,11 +111,11 @@ class ClaudeRoom {
       final reset = a.isCurrent(now) ? a.resetsAt! : now;
       final before = to.isBefore(reset) ? to : reset;
       if (before.isAfter(from) && reset.isAfter(now)) {
-        final left = (limit - a.usedAt(now)!).clamp(0.0, 1.0) * capUsd!;
+        final left = (limit - a.usedAt(now)!).clamp(0.0, 1.0) * weekUsd;
         sum += left * days(before.difference(from)) / days(reset.difference(now));
       }
       final after = from.isAfter(reset) ? from : reset;
-      if (to.isAfter(after)) sum += limit * capUsd! / 7 * days(to.difference(after));
+      if (to.isAfter(after)) sum += limit * weekUsd / 7 * days(to.difference(after));
     }
     return (sum - otherPerDay * days(to.difference(from))).clamp(0.0, double.infinity);
   }
@@ -120,7 +129,7 @@ class ClaudeRoom {
 
   /// What an account's week holds: the median of what the accounts'
   /// [estimates] say, within a [step] of [last] (told before). When none says
-  /// anything, [last] holds. Null: not known.
+  /// anything, [last] holds. Null: not known ([firstCap] stands in).
   static double? capacity(Iterable<WeekEstimate> estimates, {double? last}) {
     final known = last != null && last >= leastCap ? last : null;
     final caps = [for (final e in estimates) ?e.capUsd]..sort();
@@ -472,7 +481,8 @@ class IfsScheduler {
       ],
       'unplaced': [for (final e in p.unplaced.entries) {'sessionId': e.key, 'title': data.nodes[e.key]!.title, 'why': e.value}],
       'weeks': [for (final w in p.weeks) {'roomUsd': _round(w.room), 'plannedUsd': _round(w.planned)}],
-      'room': r.unknown ?? 'known',
+      'room': r.unknown ?? (r.isGuess ? 'a guess: what an account\'s week holds is not known yet, taken as US\$${ClaudeRoom.firstCap.round()}' : 'known'),
+      if (r.isGuess) 'guessedCapUsd': ClaudeRoom.firstCap,
     };
     if (dryRun) return out;
     if (moved.isNotEmpty) {
@@ -491,7 +501,7 @@ class IfsScheduler {
               'do${short.length == 1 ? 'es' : ''} not fit in the Claude accounts\' room for the next ${IfsPlanner.weeks} weeks. Fewer, smaller or later: the Standing Order decides who goes first.');
     }
     await db.set(statusPath, {
-      'at': now, 'capUsd': r.capUsd, 'otherPerDayUsd': _round(r.otherPerDay), 'room': out['room'], 'weeks': out['weeks'],
+      'at': now, 'capUsd': r.capUsd, if (r.isGuess) 'guessedCapUsd': ClaudeRoom.firstCap, 'otherPerDayUsd': _round(r.otherPerDay), 'room': out['room'], 'weeks': out['weeks'],
       'accounts': {
         for (final e in r.estimates)
           e.account.id: {'costUsd': _round(e.costUsd), 'used': e.account.used, 'since': e.account.since, 'capUsd': e.capUsd == null ? null : _round(e.capUsd!), 'why': ?e.why},

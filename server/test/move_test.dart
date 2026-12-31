@@ -14,7 +14,9 @@ void main() {
   late FirestoreEmulator emulator;
   late Firestore db;
   late Directory tmp;
-  final now = DateTime.utc(2026, 12, 25, 4), at = DateTime.utc(2026, 12, 28, 2), to = at.add(const Duration(hours: 1));
+  // Ahead of the real clock, which the move runs by: a reminder that has passed is not set.
+  final today = DateTime.now().toUtc();
+  final now = DateTime.utc(2026, 12, 25, 4), at = DateTime.utc(today.year, today.month, today.day + 3, 2), to = at.add(const Duration(hours: 1));
 
   setUpAll(() async => emulator = await FirestoreEmulator.start());
   tearDownAll(() => emulator.stop());
